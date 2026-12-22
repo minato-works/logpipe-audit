@@ -103,7 +103,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（46件＋G001/G002）
+## ルール（47件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -173,7 +173,11 @@ F024 storage.pause_on_chunks_overlimit 有効（入力側設定。pause 中の
 ローテーション損失とディスク有界化のトレードオフ提示、info） /
 F025 kafka rdkafka.* の喪失設定（rdkafka.request.required.acks=0 は
 配送確認なしで medium、公式推奨例の 1 は info、message.timeout.ms
-30秒未満は low。--dry-run は通る、5.2.2 実測）
+30秒未満は low。--dry-run は通る、5.2.2 実測） /
+F026 classic 形式の行内コメント（classic に行内コメントはなく値として
+読まれる。Match に付けると全件削除・Retry_Limit に付けると警告のみで
+既定1に戻るため high、storage.type は起動エラーで medium。5.2.2 実測。
+YAML 形式の行内コメントは正常処理され、指摘しない）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

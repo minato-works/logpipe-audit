@@ -2409,3 +2409,200 @@ data:
         self.assertFalse([f for f in findings
                           if f.severity in ("high", "medium")],
                          [(f.rule, f.severity) for f in findings])
+
+
+class TestInlineCommentsAndEnv20261223(unittest.TestCase):
+    """Measured 2026-12-23: YAML inline comments are accepted by
+    Vector 0.64.0 validate and Fluent Bit 5.2.2 --dry-run, but the
+    purpose-built parsers kept them in the value (false V001/V002/
+    F001/F003 high). Fluent Bit classic has no inline comment:
+    Match with a comment delivered 0/3, Retry_Limit with a comment
+    falls back to default 1 with one warning, storage.type with a
+    comment is a startup error (F026). Fluent Bit YAML env: map
+    substitutes and wins over the process environment."""
+
+    def test_vector_yaml_inline_comments_not_false_positive(self):
+        text = """
+sources: # inputs
+  in:
+    type: http_server
+    address: 0.0.0.0:8080
+sinks:
+  out: # main sink
+    type: http
+    inputs: [in] # from in
+    uri: http://example.com/logs#frag
+    acknowledgements:
+      enabled: true # ack on
+    buffer: # durable
+      type: disk # not memory
+      when_full: block # never drop
+      max_size: 1073741824
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")],
+                         [(f.rule, f.severity) for f in findings])
+
+    def test_fluent_yaml_inline_comments_not_false_positive(self):
+        text = """
+service:
+  flush: 1
+  storage.path: /var/lib/fb
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      tag: app
+      db: /var/lib/fb.db
+      storage.type: filesystem # durable
+      skip_long_lines: on
+      refresh_interval: 5
+  outputs:
+    - name: http
+      match: app
+      host: example.com
+      retry_limit: false # unlimited
+      storage.total_limit_size: 1G
+"""
+        _, findings = audit(text)
+        rules = {f.rule for f in findings}
+        self.assertNotIn("F003", rules)
+        self.assertNotIn("F001", rules)
+        self.assertNotIn("F026", rules)
+
+    def test_fluent_classic_inline_comment_match_retry_high(self):
+        text = """
+[SERVICE]
+    Flush 1
+[INPUT]
+    Name tail
+    Path /var/log/app.log
+    Tag app
+    DB /var/lib/fb.db
+    storage.type filesystem
+    Skip_Long_Lines On
+    Refresh_Interval 5
+[OUTPUT]
+    Name http
+    Match app # all app logs
+    Host example.com
+    Retry_Limit False # unlimited
+"""
+        _, findings = audit(text)
+        f026 = [f for f in findings if f.rule == "F026"]
+        self.assertEqual(len(f026), 1)
+        self.assertEqual(f026[0].severity, "high")
+
+    def test_fluent_classic_inline_comment_storage_medium(self):
+        text = """
+[SERVICE]
+    Flush 1
+[INPUT]
+    Name tail
+    Path /var/log/app.log
+    Tag app
+    DB /var/lib/fb.db
+    storage.type filesystem # durable
+    Skip_Long_Lines On
+    Refresh_Interval 5
+[OUTPUT]
+    Name http
+    Match app
+    Host example.com
+    Retry_Limit False
+"""
+        _, findings = audit(text)
+        f026 = [f for f in findings if f.rule == "F026"]
+        self.assertEqual(len(f026), 1)
+        self.assertEqual(f026[0].severity, "medium")
+
+    def test_fluent_classic_free_text_hash_not_flagged(self):
+        text = """
+[SERVICE]
+    Flush 1
+[INPUT]
+    Name dummy
+    Dummy {"msg": "a # b"}
+    Tag app
+[OUTPUT]
+    Name stdout
+    Match app
+"""
+        _, findings = audit(text)
+        self.assertNotIn("F026", {f.rule for f in findings})
+
+    def test_fluent_yaml_env_map_resolved(self):
+        text = """
+env:
+  STORAGE: filesystem
+  RETRY: "false"
+service:
+  flush: 1
+  storage.path: /var/lib/fb
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      tag: app
+      db: /var/lib/fb.db
+      storage.type: ${STORAGE}
+      skip_long_lines: on
+      refresh_interval: 5
+  outputs:
+    - name: http
+      match: app
+      host: example.com
+      retry_limit: ${RETRY}
+      storage.total_limit_size: 1G
+"""
+        _, findings = audit(text)
+        rules = {f.rule for f in findings}
+        self.assertNotIn("F003", rules)
+        self.assertNotIn("F001", rules)
+
+    def test_fluent_yaml_env_map_risky_value_still_flagged(self):
+        text = """
+env:
+  STORAGE: memory
+service:
+  flush: 1
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      tag: app
+      db: /var/lib/fb.db
+      storage.type: ${STORAGE}
+      skip_long_lines: on
+      refresh_interval: 5
+  outputs:
+    - name: http
+      match: app
+      host: example.com
+      retry_limit: false
+"""
+        _, findings = audit(text)
+        f003 = [f for f in findings if f.rule == "F003"]
+        self.assertTrue(f003 and f003[0].severity == "high")
+
+    def test_vector_placeholder_notes_interpolation_off(self):
+        text = """
+sources:
+  in:
+    type: http_server
+    address: 0.0.0.0:8080
+sinks:
+  out:
+    type: http
+    inputs: [in]
+    uri: http://example.com
+    buffer:
+      type: "${BUF:-disk}"
+      when_full: block
+      max_size: 1073741824
+"""
+        _, findings = audit(text)
+        v002 = [f for f in findings if f.rule == "V002"]
+        self.assertTrue(v002 and v002[0].severity == "info")
+        self.assertIn("0.57", v002[0].detail)

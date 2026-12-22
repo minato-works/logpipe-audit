@@ -127,7 +127,7 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 22)]
-    + [f"F{i:03d}" for i in range(1, 26)]
+    + [f"F{i:03d}" for i in range(1, 27)]
     + ["G001", "G002"])
 # Fluent Bit kafka output passes rdkafka.{property} through to
 # librdkafka (official kafka output docs; acks=1 is the documented
@@ -144,6 +144,31 @@ OWN_MEASUREMENT_FB_KAFKA = ("自社実測（2026-12-22、Fluent Bit 5.2.2 "
 # load at all.
 OWN_MEASUREMENT_DUP = ("自社実測（2026-12-22、Vector 0.64.0 validate が "
                        "duplicate entry で拒否）")
+# Reproduced 2026-12-23 (00:30 session). YAML inline comments are
+# accepted by both Vector 0.64.0 validate and Fluent Bit 5.2.2
+# --dry-run, but the purpose-built YAML parsers kept " # ..." as part
+# of the value, so `storage.type: filesystem # durable` drew a false
+# F003 high (and V001/V002 high on the Vector side). Fluent Bit
+# classic format is the opposite: there is no inline comment, the
+# whole rest of the line is the value. Measured 5.2.2: `Match app #
+# comment` delivered 0/3 events (plain Match app: 3/3) with no error;
+# `Retry_Limit False # unlimited` only warns "invalid retry_limit.
+# set default" and falls back to the default 1; `storage.type
+# filesystem # durable` is a startup error. Vector env interpolation:
+# buffer.type "${BUF}" / "$BUF" / "${BUF:-disk}" all fail validate
+# (exit 78) on 0.64.0 even with BUF set -- interpolation is off by
+# default since 0.57 (official docs), so a placeholder in an enum /
+# bool position is a load error unless the operator enables it, and
+# in a string position it stays literal. Fluent Bit YAML `env:` map
+# values do substitute (bogus value via env map = startup error) and
+# the file map wins over the process environment (measured).
+OWN_MEASUREMENT_INLINE = ("自社実測（2026-12-23、Fluent Bit 5.2.2 / "
+                          "Vector 0.64.0 実バイナリ再現）")
+VECTOR_ENV_INTERPOLATION = ("Vector 環境変数補間は 0.57 以降既定で無効"
+                            "（公式ドキュメント）。有効化フラグなしでは"
+                            "列挙・真偽値位置のプレースホルダは読み込み"
+                            "エラー、文字列位置ではリテラルのままになる"
+                            "（0.64.0 実測）。")
 # Candidate-13 presentation rules (verified 2026-12-22): librdkafka
 # acks defaults to -1 (all ISR); 0 means the broker sends no response.
 LIBRDKAFKA_CONFIG = ("https://docs.confluent.io/platform/7.7/clients/"
@@ -263,6 +288,29 @@ def _is_placeholder(value) -> bool:
     # "*name" is a YAML alias; a bare "*" is a wildcard, not a placeholder.
     return ("${" in v or "{{" in v or "SECRET[" in v
             or re.fullmatch(r"\*[\w-]+", v) is not None)
+
+
+def _strip_yaml_comment(value: str) -> str:
+    """Strip a YAML inline comment (" # ...") from a scalar value.
+
+    Quote-aware: a # inside quotes is data (VRL source, passwords),
+    and a # with no preceding space is data too (URL fragments).
+    Both Vector and Fluent Bit accept YAML inline comments
+    (measured 0.64.0 / 5.2.2); keeping them in the value made
+    `type: disk # durable` look like an unknown buffer type."""
+    v = value.strip()
+    if v.startswith("#"):
+        return ""
+    quote = None
+    for i, ch in enumerate(v):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and i > 0 and v[i - 1] in " \t":
+            return v[:i].rstrip()
+    return v
 
 
 def detect_kind(text: str) -> str:
@@ -391,7 +439,7 @@ def _vector_components_fallback(text: str):
             global_ack_bool = m.group(1).lower() == "true"
             continue
         # YAML top-level section
-        m = re.match(r"(sources|transforms|sinks|acknowledgements)\s*:\s*$", stripped)
+        m = re.match(r"(sources|transforms|sinks|acknowledgements)\s*:\s*(#.*)?$", stripped)
         if m and not line[:1].isspace():
             yaml_section = m.group(1)
             current, yaml_stack = None, []
@@ -403,7 +451,7 @@ def _vector_components_fallback(text: str):
                 #   inputs:        routes:
                 #     - in           - name: errors
                 parent = yaml_stack[-1][1] if yaml_stack else ""
-                item = stripped[2:].strip()
+                item = _strip_yaml_comment(stripped[2:])
                 if parent == "inputs" or parent.endswith(".inputs"):
                     prev = current.props.get("inputs", "")
                     current.props["inputs"] = (
@@ -427,7 +475,7 @@ def _vector_components_fallback(text: str):
             m = re.match(r"""["']?([\w.-]+)["']?\s*:\s*(.*)$""", stripped)
             if not m:
                 continue
-            key, value = m.group(1).lower(), m.group(2).strip()
+            key, value = m.group(1).lower(), _strip_yaml_comment(m.group(2))
             # Anchor definition: `buffer: &buf` / `out: &sink` -- the
             # anchor token itself is not a value; what follows (nested
             # block or inline table) is the real value.
@@ -584,6 +632,19 @@ def _fluent_label(section: str, props: dict, index: int, seen: dict) -> str:
     return label
 
 
+# Fluent Bit classic keys whose values never legitimately contain
+# " # ..." -- a trailing comment there is read as part of the value.
+_FLUENT_SCALAR_KEYS = frozenset({
+    "name", "match", "tag", "host", "port", "retry_limit",
+    "storage.type", "storage.path", "storage.total_limit_size",
+    "storage.inherit", "mem_buf_limit", "skip_long_lines",
+    "refresh_interval", "db", "path", "flush", "grace",
+    "scheduler.cap", "scheduler.base", "emitter_storage.type",
+    "emitter_mem_buf_limit", "buffer_chunk_size", "buffer_max_size",
+    "read_from_head", "db.sync", "tls", "tls.verify",
+})
+
+
 def _parse_fluent_classic(text: str):
     comps, seen = [], {}
     current_section, current_props = None, None
@@ -614,7 +675,17 @@ def _parse_fluent_classic(text: str):
         m = re.match(r"([\w.]+)\s+(.+)$", stripped) or \
             re.match(r"([\w.]+)\s*[:=]\s*(.+)$", stripped)
         if m:
-            current_props[m.group(1).lower()] = _strip_quotes(m.group(2).strip())
+            key = m.group(1).lower()
+            value = _strip_quotes(m.group(2).strip())
+            current_props[key] = value
+            # Classic format has no inline comments: the rest of the
+            # line is the value (measured 5.2.2, see F026). Only
+            # scalar keys are recorded -- free-text values (regex,
+            # SQL, dummy payloads) may legitimately contain " #".
+            if " #" in value and key in _FLUENT_SCALAR_KEYS:
+                prev = current_props.get("_inline_comment", "")
+                current_props["_inline_comment"] = (
+                    prev + "," if prev else "") + key
     flush()
     return comps
 
@@ -625,6 +696,8 @@ def _parse_fluent_yaml(text: str):
     current: Component | None = None
     service_props: dict = {}
     in_service = False
+    env_map: dict = {}
+    in_env = False
 
     for raw in text.splitlines():
         line = raw.rstrip()
@@ -633,12 +706,14 @@ def _parse_fluent_yaml(text: str):
             continue
         indent = len(line) - len(line.lstrip())
         if indent == 0:
-            m = re.match(r"(service|pipeline|inputs|outputs)\s*:\s*$", stripped)
+            m = re.match(r"(service|pipeline|inputs|outputs|env)\s*:\s*(#.*)?$",
+                         stripped)
             in_service = bool(m and m.group(1) == "service")
+            in_env = bool(m and m.group(1) == "env")
             section = m.group(1) if m and m.group(1) in ("inputs", "outputs") else None
             current = None
             continue
-        m = re.match(r"(inputs|outputs|filters)\s*:\s*$", stripped)
+        m = re.match(r"(inputs|outputs|filters)\s*:\s*(#.*)?$", stripped)
         if m and not stripped.startswith("-"):
             section = m.group(1)
             current = None
@@ -648,7 +723,17 @@ def _parse_fluent_yaml(text: str):
         m = re.match(r"([\w.]+)\s*:\s*(.*)$", body)
         if not m:
             continue
-        key, value = m.group(1).lower(), _strip_quotes(m.group(2).strip())
+        key = m.group(1).lower()
+        value = _strip_quotes(_strip_yaml_comment(m.group(2)))
+        if in_env:
+            # YAML `env:` map: values substitute into ${VAR} in the
+            # same file and win over the process environment
+            # (measured 5.2.2), so resolving them here is exact,
+            # not a guess. Keys are case-sensitive env names.
+            raw_key = m.group(1)
+            if value:
+                env_map[raw_key] = value
+            continue
         if in_service:
             if value:
                 service_props[key] = value
@@ -662,6 +747,19 @@ def _parse_fluent_yaml(text: str):
             comps.append(current)
         if current is not None and value and not (value.startswith("{") and not value.startswith("{{")):
             current.props[key] = value
+    if env_map:
+        def _sub(v: str) -> str:
+            def one(mm):
+                name = mm.group(1)
+                return env_map.get(name, mm.group(0))
+            return re.sub(r"\$\{([A-Za-z_]\w*)(?::-[^}]*)?\}", one, v)
+        for c in comps:
+            for k in list(c.props):
+                if "${" in c.props[k]:
+                    c.props[k] = _sub(c.props[k])
+        for k in list(service_props):
+            if "${" in service_props[k]:
+                service_props[k] = _sub(service_props[k])
     if service_props:
         comps.insert(0, Component("service", "SERVICE", service_props))
     for i, c in enumerate(comps):
@@ -1735,7 +1833,7 @@ def _audit_vector_components(comps, global_ack: bool,
             f.append(Finding("V001", "info" if (ack_placeholder or inherited) else durability_severity,
                              "acknowledgements が有効でない",
                              "ack無効では送信元は受理応答で完了とみなすが、チャネル滞留分（sinkあたり約8,000件＋変換段）がkill/再起動で無言に消える。ackはメモリ膨張の防壁でもある。" + debug_note
-                             + ("ただし値はプレースホルダで、実効値は監査時点では不明なため info とした。展開後の値が true か確認すること。"
+                             + ("ただし値はプレースホルダで、実効値は監査時点では不明なため info とした。展開後の値が true か確認すること。" + VECTOR_ENV_INTERPOLATION
                                 if ack_placeholder else "") + inherited_note,
                              "sink単位（またはglobal）で acknowledgements.enabled = true を設定する。source側の旧設定は0.21でsinkへ移動し0.64で削除された。送信側タイムアウトは最遅グループ到達時間より長くする。",
                              VECTOR_GUARANTEES, "Vector 0.21-0.64", c.label))
@@ -1746,7 +1844,7 @@ def _audit_vector_components(comps, global_ack: bool,
             f.append(Finding("V002", "info" if (buffer_placeholder or inherited) else durability_severity,
                              "メモリバッファ使用",
                              "buffer既定はmemory（500イベント）で、未設定でもメモリバッファになる。プロセス異常終了で滞留分が全て消える。ディスクバッファなら損失は重複（数バッチ）に変換できる。" + debug_note
-                             + ("ただし buffer.type はプレースホルダで実効値は不明なため info とした。展開後の値が disk か確認すること。"
+                             + ("ただし buffer.type はプレースホルダで実効値は不明なため info とした。展開後の値が disk か確認すること。" + VECTOR_ENV_INTERPOLATION
                                 if buffer_placeholder else "") + inherited_note,
                              "buffer.type = \"disk\" にし、max_size は実効容量が max_size-128MiB になる前提で決める。",
                              VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
@@ -1761,7 +1859,7 @@ def _audit_vector_components(comps, global_ack: bool,
             f.append(Finding("V010", "info" if (max_placeholder or inherited) else "medium",
                              "disk buffer に max_size がない",
                              "diskバッファの max_size は必須項目。無い設定は起動時エラーになるか、意図しない容量で動く。"
-                             + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値が公式最小以上か確認すること。"
+                             + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値が公式最小以上か確認すること。" + VECTOR_ENV_INTERPOLATION
                                 if max_placeholder else ""),
                              "max_size を明示する（公式最小は約256MiB、実効容量は max_size-128MiB で見積もる）。",
                              VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
@@ -2116,6 +2214,32 @@ def _audit_fluent_components(comps) -> list[Finding]:
 
     any_filesystem = any(effective_storage(c) == "filesystem"
                          for c in inputs)
+
+    # F026: classic-format inline comments. There is no inline
+    # comment in classic format -- the rest of the line is the
+    # value. Measured 5.2.2: `Match app # comment` delivered 0/3
+    # events with no error (the pattern includes the comment),
+    # `Retry_Limit False # unlimited` warns once and falls back to
+    # the default 1, and `storage.type filesystem # durable` is a
+    # startup error. The first two are silent loss; the third at
+    # least fails loudly, hence the severity split.
+    for c in comps:
+        keys = (c.props.get("_inline_comment") or "").split(",")
+        keys = [k for k in keys if k]
+        if not keys:
+            continue
+        silent = any(k in ("match", "retry_limit", "tag") for k in keys)
+        f.append(Finding(
+            "F026", "high" if silent else "medium",
+            "classic 形式の行内コメントは値として読まれる",
+            "Fluent Bit classic 形式に行内コメントはない。"
+            + "、".join(keys) + " の値は「 #」以降も含めて読まれる"
+            "（5.2.2 実測: Match に付けるとパターン不一致で全件削除、"
+            "Retry_Limit に付けると警告のみで既定1に戻る、"
+            "storage.type に付けると起動エラー）。YAML 形式では"
+            "行内コメントは正常に処理される。",
+            "コメントを独立行に移すか、YAML 形式に移行する。",
+            OWN_MEASUREMENT_INLINE, FLUENT_APPLIES, c.label))
 
     for c in inputs:
         storage = effective_storage(c)

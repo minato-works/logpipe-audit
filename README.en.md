@@ -143,7 +143,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (46 + G001/G002)
+## Rules (47 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -238,7 +238,13 @@ rotation loss during pause vs bounded disk, info presentation) /
 F025 kafka `rdkafka.*` loss settings (`rdkafka.request.required.acks=0`
 is medium -- no delivery confirmation; the documented recommended
 `1` is info; `message.timeout.ms` under 30s is low; `--dry-run`
-passes, measured on 5.2.2).
+passes, measured on 5.2.2) /
+F026 inline comments in classic format (classic has no inline
+comments; the rest of the line is the value. On `Match` every event
+is deleted and on `Retry_Limit` it falls back to the default 1 with
+one warning, so high; on `storage.type` it is a startup error, so
+medium. Measured on 5.2.2. YAML inline comments are handled
+normally and not flagged).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
