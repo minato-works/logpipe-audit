@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "logpipe-audit"
+version = "0.1.0"
+description = "Silent-loss audit for Vector / Fluent Bit log pipeline configs"
+readme = "README.en.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Minato Works" }]
+dependencies = []
+keywords = ["vector", "fluent-bit", "logging", "audit", "ci"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Logging",
+    "Topic :: System :: Monitoring",
+]
+
+[project.urls]
+Homepage = "https://github.com/minato-works/logpipe-audit"
+Repository = "https://github.com/minato-works/logpipe-audit"
+Issues = "https://github.com/minato-works/logpipe-audit/issues"
+
+[project.scripts]
+logpipe-audit = "logpipe_audit.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/logpipe_audit"]

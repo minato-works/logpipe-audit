@@ -1,0 +1,19 @@
+[sources.in]
+type = "http_server"
+address = "0.0.0.0:8080"
+
+[sinks.out]
+type = "http"
+inputs = ["in"]
+uri = "https://example.invalid/logs"
+
+[sinks.out.buffer]
+type = "memory"
+when_full = "drop_newest"
+
+[sinks.out.request]
+concurrency = "adaptive"
+
+[sinks.out.request.adaptive_concurrency]
+decrease_ratio = 1.5
+ewma_alpha = 1.1

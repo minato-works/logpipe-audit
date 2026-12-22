@@ -1,0 +1,8 @@
+- id: logpipe-audit
+  name: logpipe-audit silent-loss audit
+  description: Audit Vector / Fluent Bit configs for silent log loss.
+  entry: logpipe-audit audit
+  language: python
+  require_serial: true
+  types: [file]
+  files: '(?i)(vector|fluent[-_]?bit)[^/]*\.(ya?ml|toml|json|conf)$'

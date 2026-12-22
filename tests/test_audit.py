@@ -1,0 +1,2411 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from logpipe_audit.audit import audit, audit_files, tolerance, tolerance_files  # noqa: E402
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+class TestAudit(unittest.TestCase):
+    def test_vector_risky(self):
+        kind, findings = audit((EXAMPLES / "vector-risky.toml").read_text())
+        self.assertEqual(kind, "vector")
+        rules = {f.rule for f in findings}
+        self.assertTrue({"V001", "V002", "V003", "V005", "V006"} <= rules)
+
+    def test_fluent_bit_risky(self):
+        kind, findings = audit((EXAMPLES / "fluent-bit-risky.conf").read_text())
+        self.assertEqual(kind, "fluent-bit")
+        rules = {f.rule for f in findings}
+        self.assertTrue({"F001", "F002", "F003", "F004"} <= rules)
+
+    def test_vector_safer(self):
+        text = """
+[sources.in]
+type = "http_server"
+[sinks.out]
+type = "http"
+inputs = ["in"]
+acknowledgements.enabled = true
+[sinks.out.buffer]
+type = "disk"
+max_size = 2147483648
+when_full = "block"
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "vector")
+        self.assertFalse([f for f in findings if f.severity == "high"])
+
+
+    def test_defaults_are_flagged(self):
+        # 設定がほぼ空でも既定値の罠を拾う
+        _, vf = audit('[sinks.out]\ntype = "http"\ninputs = ["in"]\n')
+        self.assertTrue({"V001", "V002"} <= {f.rule for f in vf})
+        _, ff = audit("[OUTPUT]\n    Name http\n    Match *\n")
+        self.assertTrue({"F001", "F003"} <= {f.rule for f in ff})
+
+
+class TestSafeExamples(unittest.TestCase):
+    """False-positive guard: safe configs must not raise high/medium."""
+
+    def test_vector_safe_example(self):
+        kind, findings = audit((EXAMPLES / "vector-safe.toml").read_text())
+        self.assertEqual(kind, "vector")
+        self.assertFalse([f for f in findings if f.severity in ("high", "medium")],
+                         [f.rule for f in findings])
+
+    def test_fluent_bit_safe_example(self):
+        kind, findings = audit((EXAMPLES / "fluent-bit-safe.conf").read_text())
+        self.assertEqual(kind, "fluent-bit")
+        self.assertFalse([f for f in findings if f.severity in ("high", "medium")],
+                         [f.rule for f in findings])
+
+
+class TestRegressions(unittest.TestCase):
+    def test_unlimited_retry_is_not_flagged(self):
+        # Retry_Limit False / no_limits used to be read as "unset" -> F001.
+        for value in ("False", "no_limits"):
+            _, findings = audit(f"[OUTPUT]\n    Name http\n    Retry_Limit {value}\n")
+            self.assertNotIn("F001", {f.rule for f in findings}, value)
+
+    def test_filesystem_without_storage_path(self):
+        text = "[INPUT]\n    Name tail\n    DB /tmp/x.db\n    storage.type filesystem\n"
+        _, findings = audit(text)
+        self.assertIn("F007", {f.rule for f in findings})
+
+    def test_memrb_flagged_as_discard(self):
+        text = "[INPUT]\n    Name tail\n    DB /tmp/x.db\n    storage.type memrb\n"
+        _, findings = audit(text)
+        rules = {f.rule for f in findings}
+        self.assertIn("F006", rules)
+        self.assertNotIn("F003", rules)
+
+    def test_disk_buffer_below_official_minimum(self):
+        text = ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                'acknowledgements.enabled = true\n'
+                '[sinks.out.buffer]\ntype = "disk"\nmax_size = 134217728\n')
+        _, findings = audit(text)
+        v004 = [f for f in findings if f.rule == "V004"]
+        self.assertTrue(v004 and v004[0].severity == "high")
+
+    def test_every_finding_has_source_and_applies_to(self):
+        texts = [(EXAMPLES / n).read_text() for n in
+                 ("vector-risky.toml", "fluent-bit-risky.conf",
+                  "vector-safe.toml", "fluent-bit-safe.conf")]
+        texts += ["[OUTPUT]\n    Name http\n", "nonsense"]
+        for text in texts:
+            _, findings = audit(text)
+            for f in findings:
+                self.assertTrue(f.source, f.rule)
+                self.assertTrue(f.applies_to, f.rule)
+
+
+class TestComponentParsing(unittest.TestCase):
+    """One safe component must not mask a risky sibling (the whole-text
+    scan reported the mixed examples below as clean)."""
+
+    def test_vector_mixed_example_flags_only_risky_sink(self):
+        kind, findings = audit((EXAMPLES / "vector-mixed.toml").read_text())
+        self.assertEqual(kind, "vector")
+        flagged = {(f.rule, f.component) for f in findings}
+        self.assertIn(("V001", "sinks.risky"), flagged)
+        self.assertIn(("V002", "sinks.risky"), flagged)
+        self.assertFalse([f for f in findings if f.component == "sinks.safe"])
+
+    def test_fluent_bit_mixed_example_flags_only_risky_side(self):
+        kind, findings = audit((EXAMPLES / "fluent-bit-mixed.conf").read_text())
+        self.assertEqual(kind, "fluent-bit")
+        by_rule = {}
+        for f in findings:
+            by_rule.setdefault(f.rule, []).append(f.component)
+        self.assertEqual(len(by_rule.get("F001", [])), 1)
+        self.assertIn("risky", by_rule["F001"][0])
+        self.assertEqual(len(by_rule.get("F003", [])), 1)
+        self.assertIn("risky", by_rule["F003"][0])
+        self.assertEqual(len(by_rule.get("F004", [])), 1)
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")
+                          and "safe" in f.component])
+
+    def test_vector_yaml_per_sink(self):
+        text = """
+sources:
+  in:
+    type: file
+sinks:
+  safe:
+    type: http
+    inputs: ["in"]
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 2147483648
+      when_full: block
+  risky:
+    type: http
+    inputs: ["in"]
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "vector")
+        flagged = {(f.rule, f.component) for f in findings}
+        self.assertIn(("V001", "sinks.risky"), flagged)
+        self.assertIn(("V002", "sinks.risky"), flagged)
+        self.assertFalse([f for f in findings if f.component == "sinks.safe"])
+
+    def test_vector_json_and_inline_tables(self):
+        text = ('{"sinks": {"out": {"type": "http", "inputs": ["in"],'
+                ' "acknowledgements": {"enabled": true},'
+                ' "buffer": {"type": "disk", "max_size": 2147483648}}}}')
+        kind, findings = audit(text, "vector")
+        self.assertEqual(kind, "vector")
+        self.assertFalse([f for f in findings if f.severity in ("high", "medium")])
+        toml_inline = ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                       'acknowledgements = {enabled = true}\n'
+                       'buffer = {type = "disk", max_size = 2147483648}\n')
+        _, findings = audit(toml_inline)
+        self.assertFalse([f for f in findings if f.severity in ("high", "medium")])
+
+    def test_vector_global_ack_covers_sinks(self):
+        text = ('[acknowledgements]\nenabled = true\n'
+                 '[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                 '[sinks.out.buffer]\ntype = "disk"\nmax_size = 2147483648\n')
+        _, findings = audit(text)
+        self.assertNotIn("V001", {f.rule for f in findings})
+
+    def test_reduce_checked_per_transform(self):
+        text = ('[transforms.good]\ntype = "reduce"\ninputs = ["in"]\n'
+                'max_events = 100\n'
+                '[transforms.bad]\ntype = "reduce"\ninputs = ["in"]\n'
+                '[sinks.out]\ntype = "http"\ninputs = ["good", "bad"]\n'
+                'acknowledgements.enabled = true\n'
+                '[sinks.out.buffer]\ntype = "disk"\nmax_size = 2147483648\n')
+        _, findings = audit(text)
+        v009 = [f.component for f in findings if f.rule == "V009"]
+        self.assertEqual(v009, ["transforms.bad"])
+
+    def test_reduce_default_expire_is_low_not_medium(self):
+        # Idle groups flush at the 30s default expiry (measured on
+        # Vector 0.64.0); only a hot group is unbounded, so default
+        # reduce is low, and the detail must say so honestly.
+        text = ('[transforms.r]\ntype = "reduce"\ninputs = ["in"]\n'
+                '[sinks.out]\ntype = "console"\ninputs = ["r"]\n')
+        _, findings = audit(text)
+        v009 = [f for f in findings if f.rule == "V009"]
+        self.assertEqual(len(v009), 1)
+        self.assertEqual(v009[0].severity, "low")
+        self.assertIn("30,000", v009[0].detail)
+        self.assertIn("ホットグループ", v009[0].detail)
+
+    def test_reduce_large_expire_is_medium(self):
+        text = ('[transforms.r]\ntype = "reduce"\ninputs = ["in"]\n'
+                'expire_after_ms = 3600000\n'
+                '[sinks.out]\ntype = "console"\ninputs = ["r"]\n')
+        _, findings = audit(text)
+        v009 = [f for f in findings if f.rule == "V009"]
+        self.assertEqual(len(v009), 1)
+        self.assertEqual(v009[0].severity, "medium")
+        self.assertIn("3600000", v009[0].detail)
+
+    def test_reduce_ends_when_alone_still_low(self):
+        # ends_when does not bound a hot group; expiry bounds idle only.
+        text = ('[transforms.r]\ntype = "reduce"\ninputs = ["in"]\n'
+                'ends_when = ".done == true"\nexpire_after_ms = 2000\n'
+                '[sinks.out]\ntype = "console"\ninputs = ["r"]\n')
+        _, findings = audit(text)
+        v009 = [f for f in findings if f.rule == "V009"]
+        self.assertEqual(len(v009), 1)
+        self.assertEqual(v009[0].severity, "low")
+
+    def test_reduce_period_bound_is_clean(self):
+        text = ('[transforms.r]\ntype = "reduce"\ninputs = ["in"]\n'
+                'end_every_period_ms = 60000\n'
+                '[sinks.out]\ntype = "console"\ninputs = ["r"]\n')
+        _, findings = audit(text)
+        self.assertNotIn("V009", {f.rule for f in findings})
+
+    def test_v008_detail_carries_measurement(self):
+        text = ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                'request.retry_max_duration_secs = 2\n')
+        _, findings = audit(text)
+        v008 = [f for f in findings if f.rule == "V008"]
+        self.assertEqual(len(v008), 1)
+        self.assertIn("12回", v008[0].detail)
+        self.assertIn("実バイナリ再現", v008[0].source)
+
+    def test_fluent_bit_yaml_per_component(self):
+        text = """
+service:
+  flush: 1
+  storage.path: /var/lib/fluent-bit/storage
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/safe.log
+      db: /var/lib/fluent-bit/safe.db
+      storage.type: filesystem
+    - name: tail
+      path: /var/log/risky.log
+  outputs:
+    - name: http
+      match: safe.*
+      retry_limit: false
+      storage.total_limit_size: 1G
+    - name: http
+      match: risky.*
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "fluent-bit")
+        f001 = [f.component for f in findings if f.rule == "F001"]
+        self.assertEqual(len(f001), 1)
+        self.assertIn("risky", f001[0])
+        self.assertEqual(len([f for f in findings if f.rule == "F003"]), 1)
+
+    def test_comments_do_not_satisfy_rules(self):
+        # A commented-out safe setting must not silence the finding.
+        text = ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                '# acknowledgements.enabled = true\n'
+                '# [sinks.out.buffer]\n# type = "disk"\n')
+        _, findings = audit(text)
+        self.assertTrue({"V001", "V002"} <= {f.rule for f in findings})
+        text = "[OUTPUT]\n    Name http\n    Match *\n#    Retry_Limit False\n"
+        _, findings = audit(text)
+        self.assertIn("F001", {f.rule for f in findings})
+
+
+class TestTolerance(unittest.TestCase):
+    def test_vector_disk_effective_capacity(self):
+        # max_size 2GiB - 128MiB reservation = 1920MiB; at 32MiB/min = 60min.
+        text = (EXAMPLES / "vector-safe.toml").read_text()
+        kind, rows = tolerance(text, 32 * 1024**2)
+        self.assertEqual(kind, "vector")
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["minutes"], 60.0)
+
+    def test_mixed_components_reported_separately(self):
+        text = (EXAMPLES / "vector-mixed.toml").read_text()
+        _, rows = tolerance(text, 32 * 1024**2)
+        by_comp = {r["component"]: r for r in rows}
+        self.assertAlmostEqual(by_comp["sinks.safe"]["minutes"], 60.0)
+        self.assertIsNone(by_comp["sinks.risky"]["minutes"])  # memory buffer
+
+    def test_fluent_total_limit_and_unbounded(self):
+        text = (EXAMPLES / "fluent-bit-mixed.conf").read_text()
+        kind, rows = tolerance(text, 16 * 1024**2)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertEqual(len(rows), 2)
+        bounded = [r for r in rows if r["minutes"] is not None]
+        self.assertEqual(len(bounded), 1)
+        self.assertAlmostEqual(bounded[0]["minutes"], 64.0)  # 1GiB / 16MiB
+
+    def test_rejects_non_positive_rate(self):
+        with self.assertRaises(ValueError):
+            tolerance("[sinks.out]\ntype = \"http\"\n", 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestOfficialSources20261222(unittest.TestCase):
+    """04:30 research: real adaptive_concurrency keys, official ranges,
+    Fluent Bit 5.2 Retry-After change. Regression guard for all three."""
+
+    def _vector_sink(self, adaptive):
+        return ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                'acknowledgements.enabled = true\n'
+                '[sinks.out.buffer]\ntype = "disk"\nmax_size = 2147483648\n'
+                '[sinks.out.request.adaptive_concurrency]\n' + adaptive)
+
+    def test_adaptive_concurrency_real_keys_and_boundaries(self):
+        # 0 and 1 are both outside the documented 0<value<1 range.
+        for key, rule in (("decrease_ratio", "V005"), ("ewma_alpha", "V006")):
+            for bad in ("0", "1", "1.5"):
+                _, findings = audit(self._vector_sink(f"{key} = {bad}\n"))
+                hit = [f for f in findings if f.rule == rule]
+                self.assertTrue(hit, (key, bad))
+                self.assertIn("vector.dev", hit[0].source)
+            _, findings = audit(self._vector_sink(f"{key} = 0.5\n"))
+            self.assertNotIn(rule, {f.rule for f in findings}, key)
+
+    def test_initial_concurrency_zero_applies_from_032(self):
+        _, findings = audit(self._vector_sink("initial_concurrency = 0\n"))
+        v007 = [f for f in findings if f.rule == "V007"]
+        self.assertTrue(v007)
+        self.assertIn("0.32", v007[0].applies_to)
+
+    def test_f005_is_version_aware_and_covers_throttled_outputs(self):
+        for name in ("http", "opensearch", "es"):
+            text = f"[OUTPUT]\n    Name {name}\n    Match *\n    Retry_Limit False\n"
+            _, findings = audit(text)
+            f005 = [f for f in findings if f.rule == "F005"]
+            self.assertTrue(f005, name)
+            self.assertIn("5.2", f005[0].detail)
+            self.assertIn("fluentbit.io/announcements/v5.2.0", f005[0].source)
+        # Non-HTTP-family outputs stay quiet (no noise).
+        _, findings = audit("[OUTPUT]\n    Name stdout\n    Match *\n"
+                            "    Retry_Limit False\n")
+        self.assertNotIn("F005", {f.rule for f in findings})
+
+
+class TestVector064Reproduction20261222(unittest.TestCase):
+    """Real Vector 0.64.0 binary reproduction (the project measurement notes):
+    V006 panic+exit0 and V007 deadlock confirmed, V005 symptom not
+    reproduced (downgraded to medium), bool shorthand rejected (V011)."""
+
+    def _sink(self, extra):
+        return ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n' + extra +
+                '[sinks.out.buffer]\ntype = "disk"\nmax_size = 2147483648\n')
+
+    def test_bool_shorthand_flagged_not_as_missing_ack(self):
+        for extra in ("acknowledgements = true\n", "healthcheck = false\n"):
+            _, findings = audit(self._sink(
+                extra if "acknowledgements" in extra
+                else "acknowledgements.enabled = true\n" + extra))
+            rules = {f.rule for f in findings}
+            self.assertIn("V011", rules, extra)
+            self.assertNotIn("V001", rules, extra)
+        # Global bool shorthand, TOML and YAML spellings.
+        for text in ("acknowledgements = true\n" + self._sink(""),
+                     "acknowledgements: true\nsinks:\n  out:\n"
+                     "    type: http\n    inputs: [\"in\"]\n"
+                     "    buffer:\n      type: disk\n"
+                     "      max_size: 2147483648\n"):
+            _, findings = audit(text)
+            rules = {f.rule for f in findings}
+            self.assertIn("V011", rules, text)
+            self.assertNotIn("V001", rules, text)
+
+    def test_v005_downgraded_v006_v007_confirmed_wording(self):
+        base = "acknowledgements.enabled = true\n"
+        _, f5 = audit(self._sink(base + "[sinks.out.request.adaptive_concurrency]\n"
+                                 "decrease_ratio = 1.5\n"))
+        v005 = [f for f in f5 if f.rule == "V005"]
+        self.assertTrue(v005 and v005[0].severity == "medium")
+        self.assertIn("再現しなかった", v005[0].detail)
+        _, f6 = audit(self._sink(base + "[sinks.out.request.adaptive_concurrency]\n"
+                                 "ewma_alpha = 1.5\n"))
+        v006 = [f for f in f6 if f.rule == "V006"]
+        self.assertTrue(v006 and v006[0].severity == "high")
+        self.assertIn("0.64.0", v006[0].source)
+        _, f7 = audit(self._sink(base + "[sinks.out.request.adaptive_concurrency]\n"
+                                 "initial_concurrency = 0\n"))
+        v007 = [f for f in f7 if f.rule == "V007"]
+        self.assertTrue(v007 and "配送0" in v007[0].detail)
+
+
+class TestFluentBit52Reproduction20261222(unittest.TestCase):
+    """Real Fluent Bit 5.2.2 / 5.1.5 reproduction (the measurement notes (
+    fluent-bit-5.2-20261222.md): 400/403/413 dropped after one attempt
+    despite Retry_Limit 5; 408/429/5xx retried; Retry-After ignored by
+    default on BOTH versions and honoured on 5.2.2 only with the
+    per-output opt-in `throttle On` (throttle.base/cap alone: no)."""
+
+    def _f005(self, extra):
+        text = ("[OUTPUT]\n    Name http\n    Match *\n"
+                "    Retry_Limit 5\n" + extra)
+        _, findings = audit(text)
+        hit = [f for f in findings if f.rule == "F005"]
+        self.assertTrue(hit)
+        return hit[0]
+
+    def test_default_retry_after_ignored_even_on_52(self):
+        f = self._f005("")
+        self.assertIn("既定では無視", f.detail)
+        self.assertIn("throttle On", f.fix)
+        self.assertIn("5.2.2/5.1.5 実バイナリ再現", f.source)
+
+    def test_throttle_base_cap_alone_do_not_enable(self):
+        f = self._f005("    throttle.base 1\n    throttle.cap 60\n")
+        self.assertIn("既定では無視", f.detail)
+
+    def test_throttle_on_acknowledged(self):
+        f = self._f005("    throttle On\n")
+        self.assertIn("throttle が有効", f.detail)
+        self.assertNotIn("既定では無視", f.detail)
+
+    def test_throttle_yaml_true(self):
+        text = ("pipeline:\n  outputs:\n    - name: http\n"
+                "      match: '*'\n      retry_limit: 5\n"
+                "      throttle: true\n")
+        _, findings = audit(text)
+        hit = [f for f in findings if f.rule == "F005"]
+        self.assertTrue(hit)
+        self.assertIn("throttle が有効", hit[0].detail)
+
+    def _f005_for(self, name, extra=""):
+        text = (f"[OUTPUT]\n    Name {name}\n    Match *\n"
+                "    Retry_Limit 5\n" + extra)
+        _, findings = audit(text)
+        hit = [f for f in findings if f.rule == "F005"]
+        self.assertTrue(hit, name)
+        return hit[0]
+
+    def test_es_opensearch_retry_4xx_not_instant_discard(self):
+        # 12:30 session, 5.2.2: es/opensearch retry 400/403/413 up to
+        # Retry_Limit and retry per-item bulk errors in a 200 response.
+        # Claiming instant discard for them (the old wording) was wrong.
+        for name in ("es", "opensearch"):
+            f = self._f005_for(name)
+            self.assertIn("即破棄せず", f.detail, name)
+            self.assertIn("errors:true", f.detail, name)
+            self.assertNotIn("1回で恒久", f.detail, name)
+            self.assertIn("既定では無視", f.detail, name)
+
+    def test_http_opentelemetry_discard_4xx(self):
+        for name in ("http", "opentelemetry"):
+            f = self._f005_for(name)
+            self.assertIn("1回で恒久", f.detail, name)
+            self.assertNotIn("即破棄せず", f.detail, name)
+
+    def test_es_throttle_on_acknowledged(self):
+        f = self._f005_for("es", "    throttle On\n")
+        self.assertIn("throttle が有効", f.detail)
+        self.assertIn("即破棄せず", f.detail)
+
+
+class TestRealWorldShapes20261222(unittest.TestCase):
+    """08:30 session: realistic public config shapes (official Helm chart
+    defaults, vendor docs with a stdout/console debug side-output,
+    ConfigMap/Helm-embedded Vector YAML). Before this, debug outputs
+    raised high findings on safe configs, and an embedded Vector config
+    fell back to the whole-text scan where one safe sink masked a risky
+    sibling completely (zero findings)."""
+
+    def test_console_debug_sink_downgraded_not_silenced(self):
+        text = """
+sinks:
+  debug:
+    type: console
+    inputs: ["in"]
+  prod:
+    type: http
+    inputs: ["in"]
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 1073741824
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.severity == "high"])
+        debug = [f for f in findings if f.component == "sinks.debug"]
+        self.assertTrue(debug and all(f.severity == "info" for f in debug))
+        self.assertIn("本番経路なら high", debug[0].detail)
+
+    def test_blackhole_is_info_only(self):
+        text = ('[sinks.discard]\ntype = "blackhole"\ninputs = ["in"]\n')
+        _, findings = audit(text)
+        self.assertEqual([(f.rule, f.severity) for f in findings],
+                         [("V012", "info")])
+        self.assertIn("vector.dev", findings[0].source)
+
+    def test_stdout_debug_output_downgraded(self):
+        text = """
+service:
+  storage.path: /var/lib/fluent-bit/buffer
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      db: /var/lib/fluent-bit/tail.db
+      mem_buf_limit: 10MB
+      storage.type: filesystem
+  outputs:
+    - name: stdout
+      match: "*"
+    - name: opentelemetry
+      match: "*"
+      retry_limit: no_limits
+      storage.total_limit_size: 512M
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.severity == "high"],
+                         [(f.rule, f.component) for f in findings])
+        f001 = [f for f in findings if f.rule == "F001"]
+        self.assertTrue(f001 and f001[0].severity == "info")
+
+    def test_null_output_is_info_only(self):
+        text = ("[SERVICE]\n    storage.path /var/lib/fluent-bit/buffer\n"
+                "[INPUT]\n    Name tail\n    DB /tmp/x.db\n"
+                "    Mem_Buf_Limit 10MB\n    storage.type filesystem\n"
+                "    Buffer_Max_Size 1M\n"
+                "[OUTPUT]\n    Name null\n    Match *\n")
+        _, findings = audit(text)
+        # F015 low: Mem_Buf_Limit on a filesystem input does not pause
+        # it (false assurance). F010 info: null output itself.
+        self.assertEqual(sorted((f.rule, f.severity) for f in findings),
+                         [("F010", "info"), ("F015", "low")])
+
+    def test_fluent_helm_values_true_positives_kept(self):
+        # Official-chart shape: classic config embedded in Helm values.
+        # No storage.type and no Retry_Limit are real risks, keep high.
+        text = """
+config:
+  inputs: |
+    [INPUT]
+        Name tail
+        Path /var/log/containers/*.log
+        Tag kube.*
+        Mem_Buf_Limit 5MB
+        Skip_Long_Lines On
+        DB /var/log/flb_kube.db
+  outputs: |
+    [OUTPUT]
+        Name loki
+        Match *
+        Host loki.logging.svc
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "fluent-bit")
+        high = {f.rule for f in findings if f.severity == "high"}
+        self.assertTrue({"F001", "F003"} <= high)
+
+    def test_vector_configmap_embedded_per_sink(self):
+        # Safe sibling must not mask the risky one inside a ConfigMap.
+        text = """
+apiVersion: v1
+kind: ConfigMap
+data:
+  vector.yaml: |
+    sinks:
+      safe:
+        type: http
+        inputs: ["in"]
+        acknowledgements:
+          enabled: true
+        buffer:
+          type: disk
+          max_size: 1073741824
+      risky:
+        type: http
+        inputs: ["in"]
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "vector")
+        flagged = {(f.rule, f.component) for f in findings}
+        self.assertIn(("V001", "sinks.risky"), flagged)
+        self.assertIn(("V002", "sinks.risky"), flagged)
+        self.assertFalse([f for f in findings if f.component == "sinks.safe"])
+
+    def test_vector_helm_custom_config_embedded(self):
+        text = """
+customConfig:
+  sources:
+    in:
+      type: kubernetes_logs
+  sinks:
+    prod:
+      type: http
+      inputs: ["in"]
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "vector")
+        flagged = {(f.rule, f.component) for f in findings}
+        self.assertIn(("V001", "sinks.prod"), flagged)
+        self.assertIn(("V002", "sinks.prod"), flagged)
+
+
+class TestPlaceholderValues20261222(unittest.TestCase):
+    """Env-var / Helm-template placeholders: effective value unknown is
+    not the same as unsafe, so downgrade to info instead of asserting
+    the risky default. (Helm `{{ ... }}` also used to be misread as an
+    inline table and dropped entirely.)"""
+
+    def test_vector_placeholders_downgraded(self):
+        for text in (
+                '[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                'acknowledgements.enabled = ${ACK}\n'
+                '[sinks.out.buffer]\ntype = "disk"\nmax_size = ${MAX}\n',
+                'sinks:\n  out:\n    type: http\n    inputs: ["in"]\n'
+                '    acknowledgements:\n      enabled: {{ .Values.ack }}\n'
+                '    buffer:\n      type: disk\n'
+                '      max_size: {{ .Values.maxSize }}\n'):
+            _, findings = audit(text)
+            self.assertTrue(findings, text)
+            self.assertFalse([f for f in findings
+                              if f.severity in ("high", "medium")],
+                             [(f.rule, f.severity) for f in findings])
+            self.assertTrue(any("プレースホルダ" in f.detail
+                                for f in findings))
+
+    def test_fluent_placeholders_downgraded(self):
+        text = ("[SERVICE]\n    storage.path /tmp/buf\n"
+                "[INPUT]\n    Name tail\n    DB /tmp/x.db\n"
+                "    Mem_Buf_Limit 5MB\n    storage.type ${STORAGE}\n"
+                "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Retry_Limit ${RETRY}\n")
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.severity == "high"],
+                         [(f.rule, f.severity) for f in findings])
+
+
+class TestMultiFile20261222(unittest.TestCase):
+    """Split configs are the normal deployment shape. Before this,
+    a safe Fluent Bit config split via @INCLUDE got high false
+    positives (include targets unread), and a Vector global
+    acknowledgements in a separate file was invisible."""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, rel, text):
+        path = self.dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return str(path)
+
+    def test_fluent_include_safe_split_no_false_positive(self):
+        main = self.write("main.conf",
+                          "[SERVICE]\n    storage.path /var/lib/fb\n"
+                          "@INCLUDE inputs.conf\n@INCLUDE outputs.conf\n")
+        self.write("inputs.conf",
+                   "[INPUT]\n    Name tail\n    Path /var/log/a.log\n"
+                   "    DB /var/lib/fb/a.db\n"
+                   "    storage.type filesystem\n"
+                   "    Buffer_Max_Size 1M\n")
+        self.write("outputs.conf",
+                   "[OUTPUT]\n    Name http\n    Match *\n"
+                   "    Retry_Limit False\n"
+                   "    storage.total_limit_size 1G\n")
+        kind, findings = audit_files([main])
+        self.assertEqual(kind, "fluent-bit")
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")],
+                         [(f.rule, f.severity, f.component)
+                          for f in findings])
+
+    def test_fluent_include_risky_split_component_level(self):
+        main = self.write("main.conf",
+                          "[SERVICE]\n    Flush 1\n"
+                          "@INCLUDE inputs.conf\n@INCLUDE outputs.conf\n")
+        self.write("inputs.conf",
+                   "[INPUT]\n    Name tail\n    Path /var/log/a.log\n")
+        self.write("outputs.conf",
+                   "[OUTPUT]\n    Name http\n    Match *\n")
+        _, findings = audit_files([main])
+        flagged = {(f.rule, f.component) for f in findings}
+        self.assertTrue(any(r == "F003" and c.startswith("inputs.conf:")
+                            for r, c in flagged), flagged)
+        self.assertTrue(any(r == "F001" and c.startswith("outputs.conf:")
+                            for r, c in flagged), flagged)
+
+    def test_fluent_include_missing_is_g002_high(self):
+        main = self.write("main.conf",
+                          "[SERVICE]\n    Flush 1\n@INCLUDE nope.conf\n")
+        _, findings = audit_files([main])
+        g002 = [f for f in findings if f.rule == "G002"]
+        self.assertTrue(g002 and all(f.severity == "high" for f in g002))
+
+    def test_fluent_include_wildcard_and_cycle(self):
+        main = self.write("main.conf", "@INCLUDE conf.d/*.conf\n")
+        self.write("conf.d/a.conf",
+                   "[INPUT]\n    Name tail\n    Path /var/log/a.log\n")
+        self.write("conf.d/b.conf",
+                   "[OUTPUT]\n    Name http\n    Match *\n")
+        _, findings = audit_files([main])
+        self.assertIn("F001", {f.rule for f in findings})
+        self.assertNotIn("G002", {f.rule for f in findings})
+        loop = self.write("loop.conf", "@INCLUDE loop.conf\n")
+        _, findings = audit_files([loop])
+        self.assertIn("G002", {f.rule for f in findings})
+
+    def test_fluent_yaml_includes(self):
+        main = self.write("fluent-bit.yaml",
+                          "includes:\n  - inputs.yaml\n"
+                          "service:\n  flush: 1\n")
+        self.write("inputs.yaml",
+                   "pipeline:\n  inputs:\n    - name: tail\n"
+                   "      path: /var/log/a.log\n"
+                   "  outputs:\n    - name: http\n"
+                   "      match: '*'\n")
+        kind, findings = audit_files([main])
+        self.assertEqual(kind, "fluent-bit")
+        self.assertIn("F001", {f.rule for f in findings})
+        self.assertNotIn("G002", {f.rule for f in findings})
+
+    def test_fluent_include_placeholder_is_g002(self):
+        main = self.write("main.conf", "@INCLUDE ${CONF_DIR}/x.conf\n")
+        _, findings = audit_files([main])
+        self.assertIn("G002", {f.rule for f in findings})
+
+    def test_text_audit_notes_unfollowed_include(self):
+        _, findings = audit("[SERVICE]\n    Flush 1\n@INCLUDE x.conf\n")
+        self.assertIn("G002", {f.rule for f in findings})
+
+    def test_vector_global_ack_in_separate_file(self):
+        globals_ = self.write("globals.yaml",
+                              "acknowledgements:\n  enabled: true\n")
+        sinks = self.write("sinks.yaml",
+                           "sinks:\n  out:\n    type: http\n"
+                           "    inputs: [\"in\"]\n    buffer:\n"
+                           "      type: disk\n"
+                           "      max_size: 2147483648\n"
+                           "      when_full: block\n")
+        _, findings = audit_files([globals_, sinks])
+        self.assertNotIn("V001", {f.rule for f in findings})
+        _, findings = audit_files([sinks])
+        self.assertIn("V001", {f.rule for f in findings})
+
+    def test_vector_config_dir_namespaced_and_directory_arg(self):
+        self.write("vector.yaml", "data_dir: /var/lib/vector\n")
+        self.write("sinks/out.yaml",
+                   "type: http\ninputs: [\"in\"]\n")
+        _, findings = audit_files([str(self.dir)])
+        flagged = {(f.rule, f.component) for f in findings}
+        self.assertTrue(any(r == "V001" and "sinks.out" in c
+                            for r, c in flagged), flagged)
+        self.assertTrue(any(r == "V002" and "sinks.out" in c
+                            for r, c in flagged), flagged)
+
+    def test_missing_path_and_empty_dir_are_g002(self):
+        _, findings = audit_files([str(self.dir / "nope.yaml")])
+        self.assertTrue(any(f.rule == "G002" and f.severity == "high"
+                            for f in findings))
+        empty = self.dir / "empty"
+        empty.mkdir()
+        _, findings = audit_files([str(empty)])
+        self.assertIn("G002", {f.rule for f in findings})
+
+    def test_tolerance_files_follows_include(self):
+        main = self.write("main.conf", "@INCLUDE outputs.conf\n")
+        self.write("outputs.conf",
+                   "[OUTPUT]\n    Name http\n    Match *\n"
+                   "    Retry_Limit False\n"
+                   "    storage.total_limit_size 1G\n")
+        kind, rows = tolerance_files([main], 1024**2)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertEqual(len(rows), 1)
+        self.assertIsNotNone(rows[0]["minutes"])
+
+
+class TestRoutingDeadEnds20261222(unittest.TestCase):
+    """11:30 session: configs that validate cleanly while a whole stream
+    is deleted at routing time. Fluent Bit 5.2.2: Tag kube.app with only
+    Match app.* delivered 0/3, --dry-run exit 0, no warning. Vector
+    0.64.0: route _unmatched unwired dropped 2/3, validate warned
+    "has no consumers" but exited 0. Before F011/V013 logpipe-audit also
+    exited 0 on both."""
+
+    FB = ("[SERVICE]\n    storage.path /tmp/buf\n"
+          "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+          "    Tag {tag}\n    DB /tmp/app.db\n"
+          "    storage.type filesystem\n"
+          "[OUTPUT]\n    Name http\n    {match}\n"
+          "    Retry_Limit False\n    storage.total_limit_size 1G\n")
+
+    def fb(self, tag, match):
+        _, findings = audit(self.FB.format(tag=tag, match=match))
+        return [f for f in findings if f.rule == "F011"]
+
+    def test_fluent_tag_with_no_matching_output_is_high(self):
+        hit = self.fb("kube.app", "Match app.*")
+        self.assertEqual([f.severity for f in hit], ["high"])
+        self.assertIn("kube.app", hit[0].detail)
+        # Wildcard tag pattern provably disjoint from every Match.
+        self.assertEqual([f.severity for f in self.fb("kube.*", "Match app.*")],
+                         ["high"])
+
+    def test_fluent_matched_and_partial_overlap_not_flagged(self):
+        self.assertEqual(self.fb("kube.app", "Match kube.*"), [])
+        self.assertEqual(self.fb("kube.app", "Match *"), [])
+        # Selective routing: some kube.* tags are picked up. Partial
+        # overlap is a design choice, not provable total loss.
+        self.assertEqual(self.fb("kube.*", "Match kube.prod.*"), [])
+        self.assertEqual(self.fb("app.prod.log", "Match *.log"), [])
+
+    def test_fluent_match_regex_and_unknowns_downgraded(self):
+        self.assertEqual(self.fb("kube.app", "Match_Regex ^kube\\."), [])
+        self.assertEqual(
+            [f.severity for f in self.fb("kube.app", "Match_Regex ^app\\.")] ,
+            ["high"])
+        # Placeholder Match: effective pattern unknown -> info, not high.
+        self.assertEqual(
+            [f.severity for f in self.fb("kube.app", "Match ${MATCH}")],
+            ["info"])
+        # Match_Regex against a wildcard Tag cannot be decided here.
+        self.assertEqual(
+            [f.severity for f in self.fb("kube.*", "Match_Regex ^app\\.")] ,
+            ["info"])
+
+    def test_fluent_rewrite_tag_and_fragments_suppressed(self):
+        text = self.FB.format(tag="kube.app", match="Match app.*").replace(
+            "[OUTPUT]",
+            "[FILTER]\n    Name rewrite_tag\n    Match kube.*\n"
+            "    Rule $level ^error$ app.error false\n[OUTPUT]")
+        _, findings = audit(text)
+        self.assertNotIn("F011", {f.rule for f in findings})
+        # No INPUT (fragment) or no Tag: do not guess.
+        _, findings = audit("[OUTPUT]\n    Name http\n    Match app.*\n")
+        self.assertNotIn("F011", {f.rule for f in findings})
+        text = self.FB.format(tag="kube.app", match="Match app.*").replace(
+            "    Tag kube.app\n", "")
+        _, findings = audit(text)
+        self.assertNotIn("F011", {f.rule for f in findings})
+
+    def test_fluent_yaml_routing(self):
+        text = """
+service:
+  storage.path: /tmp/buf
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      tag: kube.app
+      db: /tmp/app.db
+      storage.type: filesystem
+  outputs:
+    - name: http
+      match: app.*
+      retry_limit: false
+      storage.total_limit_size: 1G
+"""
+        _, findings = audit(text)
+        hit = [f for f in findings if f.rule == "F011"]
+        self.assertEqual([f.severity for f in hit], ["high"])
+
+    VEC_ROUTE = """
+[sources.in]
+type = "stdin"
+[transforms.split]
+type = "route"
+inputs = ["in"]
+{extra}
+[transforms.split.route]
+errors = '.level == "error"'
+[sinks.out]
+type = "console"
+inputs = {sink_inputs}
+encoding.codec = "json"
+"""
+
+    def vec_route(self, sink_inputs, extra=""):
+        _, findings = audit(self.VEC_ROUTE.format(
+            sink_inputs=sink_inputs, extra=extra))
+        return [f for f in findings if f.rule == "V013"]
+
+    def test_vector_unmatched_unwired_is_high(self):
+        hit = self.vec_route('["split.errors"]')
+        self.assertEqual([f.severity for f in hit], ["high"])
+        self.assertIn("split._unmatched", hit[0].detail)
+
+    def test_vector_unmatched_wired_or_wildcard_not_flagged(self):
+        self.assertEqual(
+            self.vec_route('["split.errors", "split._unmatched"]'), [])
+        self.assertEqual(self.vec_route('["split.*"]'), [])
+        self.assertEqual(self.vec_route('["*"]'), [])
+
+    def test_vector_reroute_unmatched_false_is_info_only(self):
+        hit = self.vec_route('["split.errors"]',
+                             extra="reroute_unmatched = false")
+        self.assertEqual([f.severity for f in hit], ["info"])
+
+    def test_vector_branch_unwired_is_high(self):
+        hit = self.vec_route('["split._unmatched"]')
+        self.assertEqual([f.severity for f in hit], ["high"])
+        self.assertIn("split.errors", hit[0].detail)
+
+    def test_vector_exclusive_route_toml_and_yaml(self):
+        toml = """
+[sources.in]
+type = "stdin"
+[transforms.split]
+type = "exclusive_route"
+inputs = ["in"]
+[[transforms.split.routes]]
+name = "errors"
+condition = '.level == "error"'
+[sinks.out]
+type = "console"
+inputs = ["split.errors"]
+encoding.codec = "json"
+"""
+        _, findings = audit(toml)
+        hit = [f for f in findings if f.rule == "V013"]
+        self.assertEqual([f.severity for f in hit], ["high"])
+        self.assertIn("_unmatched", hit[0].detail)
+        yaml = """
+sources:
+  in:
+    type: stdin
+transforms:
+  split:
+    type: exclusive_route
+    inputs:
+      - in
+    routes:
+      - name: errors
+        condition: '.level == "error"'
+sinks:
+  out:
+    type: console
+    inputs:
+      - split.errors
+      - split._unmatched
+    encoding:
+      codec: json
+"""
+        _, findings = audit(yaml)
+        self.assertNotIn("V013", {f.rule for f in findings})
+
+    def test_vector_orphan_source_and_dead_transform(self):
+        text = """
+[sources.used]
+type = "stdin"
+[sources.orphan]
+type = "demo_logs"
+format = "json"
+[transforms.dead]
+type = "remap"
+inputs = ["used"]
+source = ".x = 1"
+[sinks.out]
+type = "console"
+inputs = ["used"]
+encoding.codec = "json"
+"""
+        _, findings = audit(text)
+        hit = {(f.component, f.severity) for f in findings
+               if f.rule == "V013"}
+        self.assertEqual(hit, {("sources.orphan", "high"),
+                               ("transforms.dead", "medium")})
+
+    def test_vector_remap_dropped_unwired_is_high(self):
+        text = """
+[sources.in]
+type = "stdin"
+[transforms.parse]
+type = "remap"
+inputs = ["in"]
+source = ". = parse_json!(.message)"
+drop_on_error = true
+reroute_dropped = true
+[sinks.out]
+type = "console"
+inputs = ["parse"]
+encoding.codec = "json"
+"""
+        _, findings = audit(text)
+        hit = [f for f in findings if f.rule == "V013"]
+        self.assertEqual([f.severity for f in hit], ["high"])
+        self.assertIn("parse.dropped", hit[0].detail)
+
+    def test_vector_fragment_without_sink_not_flagged(self):
+        text = """
+[sources.in]
+type = "stdin"
+[transforms.split]
+type = "route"
+inputs = ["in"]
+[transforms.split.route]
+errors = '.level == "error"'
+"""
+        _, findings = audit(text)
+        self.assertNotIn("V013", {f.rule for f in findings})
+
+    def test_vector_yaml_block_list_inputs_consumed(self):
+        # Block-list inputs used to be invisible to the YAML fallback
+        # parser, which would have made every producer look orphaned.
+        text = """
+sources:
+  in:
+    type: stdin
+sinks:
+  out:
+    type: console
+    inputs:
+      - in
+    encoding:
+      codec: json
+"""
+        _, findings = audit(text)
+        self.assertNotIn("V013", {f.rule for f in findings})
+
+    def test_glob_intersection(self):
+        from logpipe_audit.audit import _glob_intersects
+        self.assertTrue(_glob_intersects("kube.*", "kube.prod.*"))
+        self.assertTrue(_glob_intersects("app.*", "*.log"))
+        self.assertTrue(_glob_intersects("*", "anything"))
+        self.assertTrue(_glob_intersects("a*", "*b"))
+        self.assertFalse(_glob_intersects("kube.*", "app.*"))
+        self.assertFalse(_glob_intersects("a*b", "a*c"))
+        self.assertFalse(_glob_intersects("kube.app", "kube.*.log"))
+
+
+class TestPrometheusExporter20261222(unittest.TestCase):
+    """Official Vector Helm chart default pairs internal_metrics ->
+    prometheus_exporter; scrape-type metrics sinks must not fail CI."""
+
+    def test_prometheus_exporter_only_no_high_medium(self):
+        text = """
+[sources.internal]
+type = "internal_metrics"
+[sinks.prom]
+type = "prometheus_exporter"
+inputs = ["internal"]
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.severity in ("high", "medium")])
+
+    def test_safe_log_sink_plus_prometheus_exporter(self):
+        text = """
+[sources.in]
+type = "stdin"
+[sources.internal]
+type = "internal_metrics"
+[sinks.out]
+type = "http"
+inputs = ["in"]
+uri = "https://example.com"
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 1073741824
+[sinks.prom]
+type = "prometheus_exporter"
+inputs = ["internal"]
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.severity in ("high", "medium")])
+
+    def test_risky_log_sink_still_flagged_with_prometheus_exporter(self):
+        text = """
+[sources.in]
+type = "stdin"
+[sources.internal]
+type = "internal_metrics"
+[sinks.out]
+type = "http"
+inputs = ["in"]
+uri = "https://example.com"
+[sinks.prom]
+type = "prometheus_exporter"
+inputs = ["internal"]
+"""
+        _, findings = audit(text)
+        high = {f.rule for f in findings if f.severity == "high"}
+        self.assertIn("V001", high)
+        self.assertIn("V002", high)
+
+
+class TestFalsePositiveClasses20261222(unittest.TestCase):
+    """Parallel-research handoff: anchor inheritance, statsd,
+    fluentbit_metrics, Fluent YAML lowercase keys."""
+
+    def test_yaml_merge_key_inheritance_downgraded(self):
+        text = """
+sources:
+  in:
+    type: stdin
+sinks:
+  base: &base
+    type: http
+    inputs: ["in"]
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 1073741824
+  out:
+    <<: *base
+    inputs: ["in"]
+"""
+        _, findings = audit(text)
+        bad = [f for f in findings if f.severity in ("high", "medium")]
+        self.assertFalse(bad, [(f.rule, f.component) for f in bad])
+
+    def test_yaml_anchor_on_buffer_and_alias_sink(self):
+        text = """
+sources:
+  in:
+    type: stdin
+sinks:
+  out: &out
+    type: http
+    inputs: ["in"]
+    acknowledgements:
+      enabled: true
+    buffer: &buf
+      type: disk
+      max_size: 1073741824
+  out2: *out
+"""
+        _, findings = audit(text)
+        bad = [f for f in findings if f.severity in ("high", "medium")]
+        self.assertFalse(bad, [(f.rule, f.component) for f in bad])
+
+    def test_statsd_downgraded_but_remote_write_not(self):
+        text = """
+[sources.internal]
+type = "internal_metrics"
+[sinks.sd]
+type = "statsd"
+inputs = ["internal"]
+[sinks.rw]
+type = "prometheus_remote_write"
+inputs = ["internal"]
+"""
+        _, findings = audit(text)
+        sd = [f for f in findings if f.component == "sinks.sd"]
+        rw = [f for f in findings if f.component == "sinks.rw"
+              and f.severity == "high"]
+        self.assertFalse([f for f in sd if f.severity in ("high", "medium")])
+        self.assertTrue(rw)
+
+    def test_secret_reference_placeholder_downgraded(self):
+        text = """
+sources:
+  in:
+    type: stdin
+sinks:
+  out:
+    type: http
+    inputs: ["in"]
+    acknowledgements:
+      enabled: "SECRET[ext.ack]"
+    buffer:
+      type: "SECRET[ext.buf]"
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")])
+
+    def test_fluentbit_metrics_unmatched_is_info(self):
+        text = """
+[INPUT]
+    Name fluentbit_metrics
+    Tag internal_metrics
+[INPUT]
+    Name tail
+    Path /var/log/app.log
+    Tag app.log
+    DB /var/lib/fb.db
+    storage.type filesystem
+    Skip_Long_Lines On
+    Buffer_Max_Size 1M
+[OUTPUT]
+    Name http
+    Match app.*
+    Retry_Limit False
+"""
+        _, findings = audit(text)
+        f011 = [f for f in findings if f.rule == "F011"]
+        self.assertTrue(f011)
+        self.assertTrue(all(f.severity == "info" for f in f011))
+
+    def test_fluent_yaml_lowercase_keys_parsed(self):
+        text = """
+service:
+  storage.path: /var/lib/fluent-bit/storage
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      tag: app.log
+      db: /var/lib/fb.db
+      storage.type: filesystem
+      mem_buf_limit: 15MB
+      skip_long_lines: On
+      buffer_max_size: 1M
+  outputs:
+    - name: loki
+      match: "*"
+      retry_limit: 10
+      storage.total_limit_size: 1G
+"""
+        _, findings = audit(text)
+        bad = [f for f in findings if f.severity in ("high", "medium")]
+        self.assertFalse(bad, [(f.rule, f.component) for f in bad])
+
+
+class TestNewRules20261222(unittest.TestCase):
+    def test_es_retry_partial_unset_high_explicit_medium(self):
+        base = """
+[sources.in]
+type = "stdin"
+[sinks.es]
+type = "elasticsearch"
+inputs = ["in"]
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 1073741824
+"""
+        _, f1 = audit(base)
+        v014 = [f for f in f1 if f.rule == "V014"]
+        self.assertEqual([f.severity for f in v014], ["high"])
+        _, f2 = audit(base + "request_retry_partial = false\n")
+        self.assertEqual([f.severity for f in f2 if f.rule == "V014"],
+                         ["medium"])
+        _, f3 = audit(base + "request_retry_partial = true\n"
+                             "id_key = \"id\"\n")
+        self.assertFalse([f for f in f3 if f.rule == "V014"])
+        _, f4 = audit(base + "request_retry_partial = true\n")
+        self.assertEqual([f.severity for f in f4 if f.rule == "V014"],
+                         ["low"])
+
+    def test_discovery_interval_vector(self):
+        tmpl = """
+[sources.kube]
+type = "kubernetes_logs"
+%s
+[sinks.out]
+type = "http"
+inputs = ["kube"]
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 1073741824
+"""
+        _, f1 = audit(tmpl % "")
+        self.assertIn("V015", {f.rule for f in f1})
+        _, f2 = audit(tmpl % "glob_minimum_cooldown_ms = 1000")
+        self.assertNotIn("V015", {f.rule for f in f2})
+        # plain file source defaults to 1000ms: no finding when unset
+        _, f3 = audit((tmpl % "").replace("kubernetes_logs", "file")
+                      + "")
+        self.assertNotIn("V015", {f.rule for f in f3})
+
+    def test_discovery_and_long_line_fluent(self):
+        text = """
+[SERVICE]
+    storage.path /var/lib/fluent-bit/storage
+[INPUT]
+    Name tail
+    Path /var/log/containers/*.log
+    Tag kube.*
+    DB /var/lib/fb.db
+    storage.type filesystem
+[OUTPUT]
+    Name http
+    Match *
+    Retry_Limit False
+    storage.total_limit_size 1G
+"""
+        _, findings = audit(text)
+        rules = {f.rule for f in findings}
+        self.assertIn("F012", rules)
+        self.assertIn("F013", rules)
+        fixed = text.replace("storage.type filesystem",
+                             "storage.type filesystem\n"
+                             "    Refresh_Interval 1\n"
+                             "    Skip_Long_Lines On\n"
+                             "    Buffer_Max_Size 1M")
+        _, f2 = audit(fixed)
+        self.assertFalse({"F012", "F013"} & {f.rule for f in f2})
+
+
+class TestSession1630(unittest.TestCase):
+    """F004 correction, F014 shared DB, F015 Mem_Buf_Limit false
+    assurance, V016 remap drop paths. All measured 2026-12-22 against
+    Fluent Bit 5.2.2 / Vector 0.64.0 real binaries."""
+
+    FB_HEAD = ("[SERVICE]\n    storage.path /var/lib/fluent-bit/storage\n")
+    FB_OUT = ("[OUTPUT]\n    Name http\n    Match *\n"
+              "    Retry_Limit False\n    storage.total_limit_size 1G\n")
+
+    def fb(self, inputs):
+        return audit(self.FB_HEAD + inputs + self.FB_OUT)[1]
+
+    def test_f004_no_db_default_high(self):
+        findings = self.fb(
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    storage.type filesystem\n    Skip_Long_Lines On\n"
+            "    Buffer_Max_Size 1M\n")
+        f004 = [f for f in findings if f.rule == "F004"]
+        self.assertEqual([f.severity for f in f004], ["high"])
+        self.assertIn("停止中", f004[0].title)
+
+    def test_f004_no_db_read_from_head_medium(self):
+        findings = self.fb(
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    Read_From_Head On\n"
+            "    storage.type filesystem\n    Skip_Long_Lines On\n"
+            "    Buffer_Max_Size 1M\n")
+        f004 = [f for f in findings if f.rule == "F004"]
+        self.assertEqual([f.severity for f in f004], ["medium"])
+        self.assertIn("重複", f004[0].title)
+
+    def test_f014_shared_db_high_unique_ok(self):
+        tail = ("[INPUT]\n    Name tail\n    Path /var/log/%s.log\n"
+                "    DB %s\n    storage.type filesystem\n"
+                "    Skip_Long_Lines On\n    Buffer_Max_Size 1M\n")
+        shared = self.fb(tail % ("a", "/var/lib/shared.db")
+                         + tail % ("b", "/var/lib/shared.db"))
+        f014 = [f for f in shared if f.rule == "F014"]
+        self.assertEqual([f.severity for f in f014], ["high"])
+        unique = self.fb(tail % ("a", "/var/lib/a.db")
+                         + tail % ("b", "/var/lib/b.db"))
+        self.assertFalse([f for f in unique if f.rule == "F014"])
+        placeholder = self.fb(tail % ("a", "${DB_PATH}")
+                              + tail % ("b", "${DB_PATH}"))
+        f014p = [f for f in placeholder if f.rule == "F014"]
+        self.assertEqual([f.severity for f in f014p], ["info"])
+
+    def test_f015_mem_buf_limit_placement(self):
+        findings = self.fb(
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    DB /var/lib/fb.db\n    Mem_Buf_Limit 10MB\n"
+            "    storage.type filesystem\n    Skip_Long_Lines On\n"
+            "    Buffer_Max_Size 1M\n")
+        f015 = [f for f in findings if f.rule == "F015"]
+        self.assertEqual([f.severity for f in f015], ["low"])
+        # memory input: Mem_Buf_Limit is the real control, no F015
+        mem = self.fb(
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    DB /var/lib/fb.db\n    Mem_Buf_Limit 10MB\n"
+            "    Skip_Long_Lines On\n    Buffer_Max_Size 1M\n")
+        self.assertFalse([f for f in mem if f.rule == "F015"])
+        # OUTPUT side: input-only setting, startup error (measured)
+        out = audit(self.FB_HEAD
+                    + "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+                      "    DB /var/lib/fb.db\n"
+                      "    storage.type filesystem\n"
+                      "    Skip_Long_Lines On\n    Buffer_Max_Size 1M\n"
+                    + "[OUTPUT]\n    Name http\n    Match *\n"
+                      "    Retry_Limit False\n    Mem_Buf_Limit 5MB\n")[1]
+        f015o = [f for f in out if f.rule == "F015"]
+        self.assertEqual([f.severity for f in f015o], ["medium"])
+
+    def vec_remap(self, extra="", source=". = parse_json!(.message)",
+                  sink_inputs='"parse"'):
+        text = f"""
+[sources.in]
+type = "stdin"
+[transforms.parse]
+type = "remap"
+inputs = ["in"]
+source = '{source}'
+{extra}
+[sinks.out]
+type = "http"
+inputs = [{sink_inputs}]
+acknowledgements.enabled = true
+buffer.type = "disk"
+buffer.max_size = 1073741824
+"""
+        return audit(text)[1]
+
+    def test_v016_drop_on_error_medium(self):
+        findings = self.vec_remap("drop_on_error = true")
+        v016 = [f for f in findings if f.rule == "V016"]
+        self.assertEqual([f.severity for f in v016], ["medium"])
+
+    def test_v016_fallible_default_is_info_not_loss(self):
+        findings = self.vec_remap()
+        v016 = [f for f in findings if f.rule == "V016"]
+        self.assertEqual([f.severity for f in v016], ["info"])
+
+    def test_v016_abort_default_low_explicit_false_none(self):
+        src = 'if .message == "x" { abort }'
+        findings = self.vec_remap(source=src)
+        v016 = [f for f in findings if f.rule == "V016"]
+        self.assertEqual([f.severity for f in v016], ["low"])
+        findings2 = self.vec_remap("drop_on_abort = false", source=src)
+        self.assertFalse([f for f in findings2 if f.rule == "V016"])
+
+    def test_v016_dlq_wired_none_unwired_is_v013(self):
+        wired = self.vec_remap(
+            "drop_on_error = true\nreroute_dropped = true",
+            sink_inputs='"parse", "parse.dropped"')
+        self.assertFalse([f for f in wired if f.rule == "V016"])
+        self.assertFalse([f for f in wired if f.rule == "V013"])
+        unwired = self.vec_remap(
+            "drop_on_error = true\nreroute_dropped = true")
+        self.assertFalse([f for f in unwired if f.rule == "V016"])
+        v013 = [f for f in unwired if f.rule == "V013"]
+        self.assertTrue(any(f.severity == "high" for f in v013))
+
+
+class TestSarif(unittest.TestCase):
+    def _log(self):
+        from logpipe_audit.sarif import to_sarif
+        _, findings = audit((EXAMPLES / "vector-risky.toml").read_text())
+        return findings, to_sarif(findings, ["vector-risky.toml"], "vector")
+
+    def test_sarif_structure(self):
+        findings, log = self._log()
+        self.assertEqual(log["version"], "2.1.0")
+        run = log["runs"][0]
+        self.assertEqual(run["tool"]["driver"]["name"], "logpipe-audit")
+        self.assertEqual(len(run["results"]), len(findings))
+        rule_ids = {r["id"] for r in run["tool"]["driver"]["rules"]}
+        self.assertEqual(rule_ids, {f.rule for f in findings})
+        for r in run["results"]:
+            self.assertIn(r["ruleId"], rule_ids)
+            loc = r["locations"][0]["physicalLocation"]
+            self.assertEqual(loc["artifactLocation"]["uri"],
+                             "vector-risky.toml")
+            self.assertGreaterEqual(loc["region"]["startLine"], 1)
+            self.assertTrue(r["partialFingerprints"]["logpipe-audit/v1"])
+
+    def test_sarif_levels_and_fingerprint_stability(self):
+        from logpipe_audit.audit import Finding
+        from logpipe_audit.sarif import to_sarif
+        fs = [Finding("V001", sev, "t", "d", "fix",
+                      source="https://example.com/", component="sinks.x")
+              for sev in ("high", "medium", "low", "info")]
+        log = to_sarif(fs, ["a.toml"], "vector")
+        levels = [r["level"] for r in log["runs"][0]["results"]]
+        self.assertEqual(levels, ["error", "warning", "note", "note"])
+        # Same input -> same fingerprint (host-side dedup across runs).
+        again = to_sarif(fs, ["a.toml"], "vector")
+        fp = lambda lg: [r["partialFingerprints"]["logpipe-audit/v1"]
+                         for r in lg["runs"][0]["results"]]
+        self.assertEqual(fp(log), fp(again))
+        rule = log["runs"][0]["tool"]["driver"]["rules"][0]
+        self.assertEqual(rule["helpUri"], "https://example.com/")
+
+    def test_sarif_empty_findings(self):
+        from logpipe_audit.sarif import to_sarif
+        log = to_sarif([], ["safe.toml"], "vector")
+        self.assertEqual(log["runs"][0]["results"], [])
+        self.assertEqual(log["runs"][0]["tool"]["driver"]["rules"], [])
+
+    def test_cli_sarif_flag_and_format(self):
+        import contextlib
+        import io
+        import json as _json
+        from logpipe_audit.cli import main
+        for extra in (["--sarif"], ["--format", "sarif"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["audit", str(EXAMPLES / "vector-risky.toml")]
+                          + extra)
+            self.assertEqual(rc, 1)  # high findings still fail CI
+            self.assertEqual(_json.loads(buf.getvalue())["version"],
+                             "2.1.0")
+
+
+class TestF016TotalLimit(unittest.TestCase):
+    def _out(self, extra, name="http"):
+        text = ("[SERVICE]\n    storage.path /var/lib/flb\n"
+                "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+                "    DB /var/lib/flb/app.db\n"
+                "    storage.type filesystem\n"
+                "    Skip_Long_Lines On\n"
+                "[OUTPUT]\n    Name " + name + "\n    Match *\n"
+                "    Retry_Limit False\n" + extra)
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == "F016"]
+
+    def test_normal_limit_is_info_policy_note(self):
+        got = self._out("    storage.total_limit_size 1G\n")
+        self.assertEqual([f.severity for f in got], ["info"])
+
+    def test_tiny_limit_is_medium(self):
+        got = self._out("    storage.total_limit_size 2M\n")
+        self.assertEqual([f.severity for f in got], ["medium"])
+
+    def test_s3_total_limit_is_false_assurance(self):
+        got = self._out("    storage.total_limit_size 1G\n", name="s3")
+        self.assertEqual([f.severity for f in got], ["medium"])
+        got2 = self._out("    storage.total_limit_size 1G\n"
+                         "    store_dir_limit_size 1G\n", name="s3")
+        self.assertEqual([f.severity for f in got2], ["info"])
+
+    def test_no_limit_no_f016(self):
+        self.assertEqual(self._out(""), [])
+
+
+class TestF017Emitter(unittest.TestCase):
+    BASE = ("[SERVICE]\n    storage.path /var/lib/flb\n"
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    DB /var/lib/flb/app.db\n    storage.type filesystem\n"
+            "    Skip_Long_Lines On\n"
+            "[OUTPUT]\n    Name http\n    Match *\n    Retry_Limit False\n")
+
+    def _f017(self, text):
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == "F017"]
+
+    def test_rewrite_tag_memory_emitter_medium_when_filesystem(self):
+        got = self._f017(self.BASE + "[FILTER]\n    Name rewrite_tag\n"
+                         "    Match app.*\n    Rule $msg ^x$ newtag false\n")
+        self.assertEqual([f.severity for f in got], ["medium"])
+
+    def test_rewrite_tag_filesystem_emitter_clean(self):
+        got = self._f017(self.BASE + "[FILTER]\n    Name rewrite_tag\n"
+                         "    Match app.*\n"
+                         "    Emitter_Storage.type filesystem\n")
+        self.assertEqual(got, [])
+
+    def test_multiline_needs_explicit_buffer(self):
+        self.assertEqual(self._f017(
+            self.BASE + "[FILTER]\n    Name multiline\n    Match *\n"), [])
+        got = self._f017(self.BASE + "[FILTER]\n    Name multiline\n"
+                         "    Match *\n    Buffer On\n")
+        self.assertEqual([f.severity for f in got], ["medium"])
+
+    def test_yaml_rewrite_tag(self):
+        text = ("service:\n  storage.path: /var/lib/flb\n"
+                "pipeline:\n  inputs:\n    - name: tail\n"
+                "      path: /var/log/app.log\n      db: /var/lib/flb/a.db\n"
+                "      storage.type: filesystem\n      skip_long_lines: on\n"
+                "  filters:\n    - name: rewrite_tag\n      match: app.*\n"
+                "  outputs:\n    - name: http\n      match: '*'\n"
+                "      retry_limit: false\n")
+        self.assertEqual([f.severity for f in self._f017(text)], ["medium"])
+
+
+class TestF018Grace(unittest.TestCase):
+    def _f018(self, grace_line):
+        text = ("[SERVICE]\n    storage.path /var/lib/flb\n" + grace_line +
+                "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+                "    DB /var/lib/flb/app.db\n    storage.type filesystem\n"
+                "    Skip_Long_Lines On\n"
+                "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Retry_Limit False\n")
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == "F018"]
+
+    def test_grace_0_and_1_medium_2_low(self):
+        self.assertEqual([f.severity for f in self._f018("    Grace 0\n")],
+                         ["medium"])
+        self.assertEqual([f.severity for f in self._f018("    Grace 1\n")],
+                         ["medium"])
+        self.assertEqual([f.severity for f in self._f018("    Grace 2\n")],
+                         ["low"])
+
+    def test_default_and_large_grace_clean(self):
+        self.assertEqual(self._f018(""), [])
+        self.assertEqual(self._f018("    Grace 30\n"), [])
+
+
+class TestV017RetryWindow(unittest.TestCase):
+    def _v017(self, sink_extra):
+        text = ("sources:\n  in:\n    type: http_server\n"
+                "sinks:\n  out:\n    type: http\n    inputs: [in]\n"
+                "    uri: http://example.invalid/\n"
+                "    acknowledgements:\n      enabled: true\n"
+                "    buffer:\n      type: disk\n"
+                "      max_size: 2147483648\n      when_full: block\n"
+                + sink_extra)
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == "V017"]
+
+    def test_strategy_none_high(self):
+        got = self._v017("    retry_strategy:\n      type: none\n")
+        self.assertEqual([f.severity for f in got], ["high"])
+
+    def test_attempts_window_severity(self):
+        self.assertEqual([f.severity for f in self._v017(
+            "    request:\n      retry_attempts: 2\n")], ["high"])
+        self.assertEqual([f.severity for f in self._v017(
+            "    request:\n      retry_attempts: 5\n")], ["medium"])
+        self.assertEqual(self._v017(
+            "    request:\n      retry_attempts: 100\n"), [])
+        self.assertEqual(self._v017(""), [])
+
+    def test_ignored_request_strategy_low(self):
+        got = self._v017("    request:\n      retry_strategy:\n"
+                         "        type: none\n")
+        self.assertEqual([f.severity for f in got], ["low"])
+
+
+class TestF019F020(unittest.TestCase):
+    BASE = ("[SERVICE]\n    storage.path /var/lib/flb\n"
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    DB /var/lib/flb/app.db\n    storage.type filesystem\n"
+            "    Skip_Long_Lines On\n"
+            "[OUTPUT]\n    Name http\n    Match *\n"
+            "    Retry_Limit False\n    storage.total_limit_size 1G\n")
+
+    def _rules(self, text, rule):
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == rule]
+
+    def test_f019_info_by_default_clean_when_on(self):
+        self.assertEqual([f.severity for f in
+                          self._rules(self.BASE, "F019")], ["info"])
+        on = self.BASE.replace(
+            "storage.path /var/lib/flb\n",
+            "storage.path /var/lib/flb\n"
+            "    storage.backlog.flush_on_shutdown On\n")
+        self.assertEqual(self._rules(on, "F019"), [])
+
+    def test_f019_not_for_memory_or_stdout_only(self):
+        mem = self.BASE.replace("storage.type filesystem",
+                                "storage.type memory")
+        self.assertEqual(self._rules(mem, "F019"), [])
+        stdout = self.BASE.replace("Name http", "Name stdout")
+        self.assertEqual(self._rules(stdout, "F019"), [])
+
+    def test_f020_low_for_unlimited_retry_default_cap(self):
+        got = self._rules(self.BASE, "F020")
+        self.assertEqual([f.severity for f in got], ["low"])
+        self.assertIn("33", got[0].detail)
+
+    def test_f020_clean_with_small_cap_or_small_retry_limit(self):
+        capped = self.BASE.replace(
+            "storage.path /var/lib/flb\n",
+            "storage.path /var/lib/flb\n    scheduler.cap 60\n")
+        self.assertEqual(self._rules(capped, "F020"), [])
+        small = self.BASE.replace("Retry_Limit False", "Retry_Limit 3")
+        self.assertEqual(self._rules(small, "F020"), [])
+        nine = self.BASE.replace("Retry_Limit False", "Retry_Limit 9")
+        self.assertEqual([f.severity for f in
+                          self._rules(nine, "F020")], ["low"])
+
+
+class TestV018TemplateFields(unittest.TestCase):
+    BASE = ("sources:\n  in:\n    type: file\n"
+            "    include: [\"/var/log/app.log\"]\n%s"
+            "sinks:\n  out:\n    type: file\n    inputs: [%s]\n"
+            "    path: \"/tmp/{{ tenant }}.log\"\n"
+            "    encoding:\n      codec: json\n")
+
+    def _v018(self, text):
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == "V018"]
+
+    def test_unassigned_field_high(self):
+        got = self._v018(self.BASE % ("", "in"))
+        self.assertEqual([f.severity for f in got], ["high"])
+
+    def test_yaml_block_scalar_assignment_is_clean(self):
+        # Regression: `source: |` bodies were invisible to the parser.
+        text = self.BASE % (
+            "transforms:\n  enrich:\n    type: remap\n"
+            "    inputs: [in]\n    source: |\n"
+            "      .tenant = \"acme\"\n", "enrich")
+        self.assertEqual(self._v018(text), [])
+
+    def test_conditional_assignment_medium_guard_clean(self):
+        cond = self.BASE % (
+            "transforms:\n  enrich:\n    type: remap\n"
+            "    inputs: [in]\n    source: |\n"
+            "      if .level == \"error\" {\n"
+            "        .tenant = \"acme\"\n      }\n", "enrich")
+        self.assertEqual([f.severity for f in self._v018(cond)],
+                         ["medium"])
+        guard = self.BASE % (
+            "transforms:\n  enrich:\n    type: remap\n"
+            "    inputs: [in]\n    source: |\n"
+            "      if !exists(.tenant) {\n"
+            "        .tenant = \"unknown\"\n      }\n", "enrich")
+        self.assertEqual(self._v018(guard), [])
+
+    def test_payload_parse_low_standard_and_helm_clean(self):
+        payload = self.BASE % (
+            "transforms:\n  enrich:\n    type: remap\n"
+            "    inputs: [in]\n    source: |\n"
+            "      . = parse_json!(.message)\n", "enrich")
+        self.assertEqual([f.severity for f in self._v018(payload)],
+                         ["low"])
+        self.assertEqual(self._v018(
+            (self.BASE % ("", "in")).replace("{{ tenant }}",
+                                             "{{ host }}")), [])
+        self.assertEqual(self._v018(
+            (self.BASE % ("", "in")).replace("{{ tenant }}",
+                                             "{{ .Values.tenant }}")),
+            [])
+        self.assertEqual(self._v018(
+            (self.BASE % ("", "in")).replace("{{ tenant }}",
+                                             "%Y-%m-%d")), [])
+
+    def test_loki_label_degrades_not_drops(self):
+        text = ("sources:\n  in:\n    type: file\n"
+                "    include: [\"/var/log/app.log\"]\n"
+                "sinks:\n  out:\n    type: loki\n    inputs: [in]\n"
+                "    endpoint: http://example.invalid\n"
+                "    labels:\n      app: \"{{ app }}\"\n"
+                "      host: \"{{ host }}\"\n")
+        got = self._v018(text)
+        self.assertEqual([f.severity for f in got], ["medium"])
+        self.assertIn("ラベルだけが省略", got[0].detail)
+
+    def test_aggregator_unknown_upstream_medium(self):
+        text = (self.BASE % ("", "in")).replace(
+            "type: file\n    include: [\"/var/log/app.log\"]",
+            "type: vector\n    address: 0.0.0.0:6000")
+        self.assertEqual([f.severity for f in self._v018(text)],
+                         ["medium"])
+
+    def test_yaml_block_scalar_abort_visible_to_v016(self):
+        text = ("sources:\n  in:\n    type: file\n"
+                "    include: [\"/var/log/app.log\"]\n"
+                "transforms:\n  f:\n    type: remap\n"
+                "    inputs: [in]\n    source: |\n"
+                "      if .level == \"debug\" {\n        abort\n"
+                "      }\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [f]\n    encoding:\n      codec: json\n")
+        _, findings = audit(text)
+        self.assertIn("V016", {f.rule for f in findings})
+
+    def test_f017_keep_true_downgrades(self):
+        text = ("[SERVICE]\n    storage.path /var/lib/flb\n"
+                "[INPUT]\n    Name tail\n    Path /var/log/a.log\n"
+                "    DB /var/lib/flb/a.db\n"
+                "    storage.type filesystem\n"
+                "    Skip_Long_Lines On\n"
+                "[FILTER]\n    Name rewrite_tag\n    Match *\n"
+                "    Rule $log ^.*Error.* INC true\n"
+                "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Retry_Limit False\n"
+                "    storage.total_limit_size 1G\n")
+        _, findings = audit(text)
+        got = [f for f in findings if f.rule == "F017"]
+        self.assertEqual([f.severity for f in got], ["low"])
+
+
+class TestV019F021DiscardTransforms(unittest.TestCase):
+    def _rules(self, text, rule):
+        _, findings = audit(text)
+        return [f for f in findings if f.rule == rule]
+
+    def test_sample_extreme_only(self):
+        tpl = ("sources:\n  in: {type: stdin}\ntransforms:\n  sa:\n"
+               "    type: sample\n    inputs: [in]\n    ratio: %s\n"
+               "sinks:\n  out: {type: console, inputs: [sa], "
+               "encoding: {codec: json}}\n")
+        self.assertEqual([f.severity for f in
+                          self._rules(tpl % "0.001", "V019")],
+                         ["medium"])
+        self.assertEqual(self._rules(tpl % "0.1", "V019"), [])
+
+    def test_dedupe_match_low_default_clean(self):
+        text = ("sources:\n  in: {type: stdin}\ntransforms:\n  dd:\n"
+                "    type: dedupe\n    inputs: [in]\n    fields:\n"
+                "      match: [tenant]\n"
+                "sinks:\n  out: {type: console, inputs: [dd], "
+                "encoding: {codec: json}}\n")
+        self.assertEqual([f.severity for f in
+                          self._rules(text, "V019")], ["low"])
+        self.assertEqual(self._rules(
+            text.replace("    fields:\n      match: [tenant]\n", ""),
+            "V019"), [])
+
+    def test_grep_log_after_keep_log_off(self):
+        base = ("[SERVICE]\n    storage.path /var/lib/flb\n"
+                "[INPUT]\n    Name tail\n"
+                "    Path /var/log/containers/a.log\n"
+                "    DB /var/lib/flb/a.db\n"
+                "    storage.type filesystem\n"
+                "    Skip_Long_Lines On\n%s"
+                "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Retry_Limit False\n"
+                "    storage.total_limit_size 1G\n")
+        k8s = ("[FILTER]\n    Name kubernetes\n    Match kube.*\n"
+               "    Merge_Log On\n    Keep_Log Off\n")
+        grep = ("[FILTER]\n    Name grep\n    Match kube.*\n"
+                "    Regex log error\n")
+        self.assertEqual([f.severity for f in
+                          self._rules(base % (k8s + grep), "F021")],
+                         ["medium"])
+        self.assertEqual(self._rules(base % (grep + k8s), "F021"), [])
+
+
+class TestSuppressions(unittest.TestCase):
+    CFG = ("suppressions:\n"
+           "  - rule: F016\n"
+           "    component: OUTPUT http\n"
+           "    reason: \"1G is the documented discard policy\"\n"
+           "    expires: 2999-01-01\n")
+
+    def test_parse_and_match_component_prefix(self):
+        from logpipe_audit.audit import Finding
+        from logpipe_audit.suppress import (apply_suppressions,
+                                        parse_suppressions)
+        sups = parse_suppressions(self.CFG)
+        f = Finding("F016", "info", "t", "d", "fix",
+                    component="OUTPUT http (Match *)")
+        other = Finding("F016", "info", "t", "d", "fix",
+                        component="OUTPUT es (Match *)")
+        kept, suppressed, warnings = apply_suppressions(
+            [f, other], sups)
+        self.assertEqual(kept, [other])
+        self.assertEqual([x[0] for x in suppressed], [f])
+        self.assertEqual(warnings, [])
+
+    def test_reason_required_and_unknown_rule_is_error(self):
+        from logpipe_audit.suppress import (SuppressionError,
+                                        parse_suppressions)
+        with self.assertRaises(SuppressionError):
+            parse_suppressions("suppressions:\n  - rule: F016\n")
+        with self.assertRaises(SuppressionError):
+            parse_suppressions(
+                "suppressions:\n  - rule: X999\n    reason: typo\n")
+        with self.assertRaises(SuppressionError):
+            parse_suppressions(
+                "suppressions:\n  - rule: F016\n    reason: r\n"
+                "    expires: next-year\n")
+
+    def test_expired_and_unused_warn(self):
+        import datetime
+        from logpipe_audit.audit import Finding
+        from logpipe_audit.suppress import (apply_suppressions,
+                                        parse_suppressions)
+        sups = parse_suppressions(
+            "suppressions:\n"
+            "  - rule: F016\n    reason: old\n"
+            "    expires: 2020-01-01\n"
+            "  - rule: V012\n    reason: stale\n")
+        f = Finding("F016", "info", "t", "d", "fix",
+                    component="OUTPUT http (Match *)")
+        kept, suppressed, warnings = apply_suppressions(
+            [f], sups, today=datetime.date(2026, 12, 22))
+        self.assertEqual(kept, [f])  # expired: finding is back
+        self.assertEqual(suppressed, [])
+        self.assertEqual(len(warnings), 2)
+
+    def test_cli_suppression_exit_code_and_json(self):
+        import contextlib
+        import io
+        import json as _json
+        import tempfile
+        from pathlib import Path as _P
+        from logpipe_audit.cli import main
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _P(td) / ".pipewatch.yaml"
+            # Suppress every high rule in vector-risky.toml by rule.
+            _, findings = audit(
+                (EXAMPLES / "vector-risky.toml").read_text())
+            highs = sorted({f.rule for f in findings
+                            if f.severity == "high"})
+            cfg.write_text("suppressions:\n" + "".join(
+                f"  - rule: {r}\n    reason: accepted for test\n"
+                for r in highs))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["audit", str(EXAMPLES / "vector-risky.toml"),
+                           "--config", str(cfg), "--json"])
+            self.assertEqual(rc, 0)
+            out = _json.loads(buf.getvalue())
+            self.assertFalse([f for f in out["findings"]
+                              if f["severity"] == "high"])
+            self.assertTrue(out["suppressed"])
+            self.assertTrue(all(s["suppression_reason"]
+                                for s in out["suppressed"]))
+
+    def test_cli_bad_config_exit_2(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path as _P
+        from logpipe_audit.cli import main
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _P(td) / "bad.yaml"
+            cfg.write_text("suppressions:\n  - rule: F016\n")
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = main(["audit", str(EXAMPLES / "vector-risky.toml"),
+                           "--config", str(cfg)])
+            self.assertEqual(rc, 2)
+
+
+class TestCandidate13AndHelmDefaults20261222(unittest.TestCase):
+    """21:30 session: candidate-13 presentation rules + Aggregator
+    Helm-chart default false-positive check (real chart templates,
+    chart 0.65.0 / appVersion 0.64.0: every default source is wired
+    to the console or prometheus_exporter sink, so V013 must not
+    fire and no high/medium may appear)."""
+
+    AGGREGATOR_DEFAULT = """
+sources:
+  datadog_agent:
+    type: datadog_agent
+    address: 0.0.0.0:8282
+  fluent:
+    type: fluent
+    address: 0.0.0.0:24224
+  logstash:
+    type: logstash
+    address: 0.0.0.0:5044
+  splunk_hec:
+    type: splunk_hec
+    address: 0.0.0.0:8080
+  statsd:
+    type: statsd
+    address: 0.0.0.0:8125
+    mode: tcp
+  syslog:
+    type: syslog
+    address: 0.0.0.0:9000
+    mode: tcp
+  vector:
+    type: vector
+    address: 0.0.0.0:6000
+    version: "2"
+  internal_metrics:
+    type: internal_metrics
+sinks:
+  stdout:
+    type: console
+    inputs: [datadog_agent, fluent, logstash, splunk_hec, statsd, syslog, vector]
+    encoding:
+      codec: json
+  prom_exporter:
+    type: prometheus_exporter
+    inputs: [internal_metrics]
+    address: 0.0.0.0:9090
+"""
+
+    AGENT_DEFAULT = """
+sources:
+  kubernetes_logs:
+    type: kubernetes_logs
+    glob_minimum_cooldown_ms: 1000
+  host_metrics:
+    type: host_metrics
+  internal_metrics:
+    type: internal_metrics
+sinks:
+  stdout:
+    type: console
+    inputs: [kubernetes_logs]
+    encoding:
+      codec: json
+  prom_exporter:
+    type: prometheus_exporter
+    inputs: [host_metrics, internal_metrics]
+    address: 0.0.0.0:9090
+"""
+
+    def test_aggregator_default_no_v013_no_high_medium(self):
+        _, findings = audit(self.AGGREGATOR_DEFAULT)
+        self.assertNotIn("V013", {f.rule for f in findings})
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")],
+                         [(f.rule, f.severity, f.component)
+                          for f in findings])
+
+    def test_agent_default_no_v013(self):
+        _, findings = audit(self.AGENT_DEFAULT)
+        self.assertNotIn("V013", {f.rule for f in findings})
+
+    def test_kafka_acks_zero_medium_toml_and_yaml(self):
+        toml = """
+[sources.in]
+type = "demo_logs"
+format = "json"
+[sinks.out]
+type = "kafka"
+inputs = ["in"]
+bootstrap_servers = "127.0.0.1:9092"
+topic = "t"
+encoding.codec = "json"
+acknowledgements.enabled = true
+[sinks.out.buffer]
+type = "disk"
+max_size = 2147483648
+[sinks.out.librdkafka_options]
+acks = "0"
+"message.timeout.ms" = "5000"
+"""
+        _, findings = audit(toml)
+        v020 = [f for f in findings if f.rule == "V020"]
+        self.assertEqual({f.severity for f in v020}, {"medium", "low"})
+        yaml = """
+sources:
+  in:
+    type: demo_logs
+    format: json
+sinks:
+  out:
+    type: kafka
+    inputs: [in]
+    bootstrap_servers: 127.0.0.1:9092
+    topic: t
+    librdkafka_options:
+      acks: "0"
+      "message.timeout.ms": "5000"
+"""
+        _, findings = audit(yaml)
+        self.assertIn("V020", {f.rule for f in findings})
+
+    def test_kafka_acks_all_clean_acks_one_info(self):
+        base = """
+sources:
+  in:
+    type: demo_logs
+    format: json
+sinks:
+  out:
+    type: kafka
+    inputs: [in]
+    bootstrap_servers: 127.0.0.1:9092
+    topic: t
+    librdkafka_options:
+      acks: "%s"
+"""
+        _, findings = audit(base % "all")
+        self.assertNotIn("V020", {f.rule for f in findings})
+        _, findings = audit(base % "1")
+        v020 = [f for f in findings if f.rule == "V020"]
+        self.assertEqual([f.severity for f in v020], ["info"])
+
+    def test_loki_drop_low_deny_medium_accept_clean(self):
+        base = """
+sources:
+  in:
+    type: demo_logs
+    format: json
+sinks:
+  out:
+    type: loki
+    inputs: [in]
+    endpoint: http://127.0.0.1:3100
+    out_of_order_action: %s
+    labels:
+      job: x
+"""
+        for value, severity in (("drop", "low"), ("deny", "medium")):
+            _, findings = audit(base % value)
+            v021 = [f for f in findings if f.rule == "V021"]
+            self.assertEqual([f.severity for f in v021], [severity], value)
+        for value in ("accept", "rewrite_timestamp"):
+            _, findings = audit(base % value)
+            self.assertNotIn("V021", {f.rule for f in findings}, value)
+
+    def test_log_level_off_low_error_info_info_clean(self):
+        base = "[SERVICE]\n    Log_Level %s\n[INPUT]\n    Name tail\n" \
+               "    Path /var/log/app.log\n    DB /tmp/x.db\n" \
+               "    storage.type filesystem\n    Skip_Long_Lines On\n" \
+               "    Buffer_Max_Size 1M\n[OUTPUT]\n    Name stdout\n" \
+               "    Match *\n"
+        for value, severity in (("off", "low"), ("error", "info")):
+            _, findings = audit(base % value)
+            f022 = [f for f in findings if f.rule == "F022"]
+            self.assertEqual([f.severity for f in f022], [severity], value)
+        _, findings = audit(base % "info")
+        self.assertNotIn("F022", {f.rule for f in findings})
+
+    def test_ignore_older_thresholds(self):
+        base = "[INPUT]\n    Name tail\n    Path /var/log/app.log\n" \
+               "    DB /tmp/x.db\n    Ignore_Older %s\n%s" \
+               "[OUTPUT]\n    Name stdout\n    Match *\n"
+        cases = (("60", "", "medium"), ("30m", "", "low"),
+                 ("30m", "    ignore_active_older_files true\n", "medium"),
+                 ("1d", "", None), ("2h", "", None))
+        for value, extra, severity in cases:
+            _, findings = audit(base % (value, extra))
+            f023 = [f for f in findings if f.rule == "F023"]
+            if severity is None:
+                self.assertFalse(f023, value)
+            else:
+                self.assertEqual([f.severity for f in f023], [severity],
+                                 value)
+
+    def test_pause_on_chunks_overlimit_info_tail_filesystem_only(self):
+        text = "[INPUT]\n    Name tail\n    Path /var/log/app.log\n" \
+               "    DB /tmp/x.db\n    storage.type filesystem\n" \
+               "    storage.pause_on_chunks_overlimit On\n" \
+               "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(text)
+        f024 = [f for f in findings if f.rule == "F024"]
+        self.assertEqual([f.severity for f in f024], ["info"])
+        _, findings = audit(text.replace("filesystem", "memory"))
+        self.assertNotIn("F024", {f.rule for f in findings})
+
+    def test_memrb_medium_not_high(self):
+        text = "[INPUT]\n    Name tail\n    DB /tmp/x.db\n" \
+               "    storage.type memrb\n"
+        _, findings = audit(text)
+        f006 = [f for f in findings if f.rule == "F006"]
+        self.assertEqual([f.severity for f in f006], ["medium"])
+
+
+class TestStorageInheritAndCrd(unittest.TestCase):
+    """2026-12-22 corpus addendum shapes, verified against the code.
+
+    storage.inherit (official manual, service section): inputs without
+    their own storage.type inherit the SERVICE-level value when
+    storage.inherit is on. The documented filesystem-for-all shape
+    must not draw F003. A Fluent Operator CRD is recognized but not
+    parsed, so it must fail as incomplete audit (G002), not pass as
+    info. The Vector OTLP named-output partial connection is normal
+    operation and must not draw V013.
+    """
+
+    INHERIT = """
+[SERVICE]
+    Flush 1
+    storage.path /var/log/flb-storage/
+    storage.inherit on
+    storage.type filesystem
+[INPUT]
+    Name tail
+    Path /var/log/containers/*.log
+    Tag kube.*
+    DB /var/log/flb_kube.db
+    Skip_Long_Lines On
+    Refresh_Interval 5
+[OUTPUT]
+    Name http
+    Match *
+    Host example.com
+    Retry_Limit False
+    storage.total_limit_size 1G
+"""
+
+    def test_inherit_filesystem_no_f003(self):
+        _, findings = audit(self.INHERIT)
+        self.assertNotIn("F003", {f.rule for f in findings})
+
+    def test_inherit_off_still_f003(self):
+        _, findings = audit(self.INHERIT.replace("storage.inherit on",
+                                                  "storage.inherit off"))
+        self.assertIn("F003", {f.rule for f in findings})
+
+    def test_inherit_own_type_overrides(self):
+        text = self.INHERIT.replace(
+            "    Skip_Long_Lines On",
+            "    storage.type memory\n    Skip_Long_Lines On")
+        _, findings = audit(text)
+        self.assertIn("F003", {f.rule for f in findings})
+
+    def test_inherit_memrb_is_f006_not_f003(self):
+        _, findings = audit(self.INHERIT.replace(
+            "storage.type filesystem", "storage.type memrb"))
+        rules = {f.rule for f in findings}
+        self.assertIn("F006", rules)
+        self.assertNotIn("F003", rules)
+
+    def test_fluent_operator_crd_is_g002_high(self):
+        text = """
+apiVersion: fluentbit.fluent.io/v1alpha2
+kind: ClusterOutput
+metadata:
+  name: es
+spec:
+  es:
+    host: elasticsearch
+    port: 9200
+  match: "*"
+"""
+        kind, findings = audit(text)
+        self.assertEqual(kind, "unknown")
+        self.assertTrue(any(f.rule == "G002" and f.severity == "high"
+                            for f in findings))
+
+    def test_otlp_named_output_partial_connection_no_v013(self):
+        text = """
+sources:
+  otlp:
+    type: opentelemetry
+    grpc:
+      address: 0.0.0.0:4317
+sinks:
+  logs_out:
+    type: http
+    inputs: ["otlp.logs"]
+    uri: https://example.com
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 2147483648
+      when_full: block
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")],
+                         [(f.rule, f.severity) for f in findings])
+
+    def test_kafka_rdkafka_acks_zero_medium_classic_and_yaml(self):
+        classic = """
+[SERVICE]
+    storage.path /var/lib/flb
+[INPUT]
+    Name tail
+    Path /var/log/app.log
+    Tag app
+    DB /var/lib/flb/app.db
+    storage.type filesystem
+    Skip_Long_Lines On
+    Buffer_Max_Size 1MB
+    Refresh_Interval 5
+[OUTPUT]
+    Name kafka
+    Match app
+    Brokers kafka:9092
+    Topics logs
+    Retry_Limit False
+    storage.total_limit_size 1G
+    rdkafka.request.required.acks 0
+"""
+        _, findings = audit(classic)
+        self.assertTrue(any(f.rule == "F025" and f.severity == "medium"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+        yaml_text = """
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      tag: app
+      db: /var/lib/flb/app.db
+      storage.type: filesystem
+      skip_long_lines: on
+      buffer_max_size: 1MB
+      refresh_interval: 5
+  outputs:
+    - name: kafka
+      match: app
+      brokers: kafka:9092
+      topics: logs
+      retry_limit: false
+      storage.total_limit_size: 1G
+      rdkafka.request.required.acks: 1
+"""
+        _, findings = audit(yaml_text)
+        self.assertTrue(any(f.rule == "F025" and f.severity == "info"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+        self.assertFalse([f for f in findings
+                          if f.rule == "F025" and f.severity == "medium"])
+
+    def test_kafka_rdkafka_acks_all_clean(self):
+        text = """
+[INPUT]
+    Name tail
+    Path /var/log/app.log
+    Tag app
+    DB /var/lib/flb/app.db
+    storage.type filesystem
+    Skip_Long_Lines On
+    Buffer_Max_Size 1MB
+    Refresh_Interval 5
+[OUTPUT]
+    Name kafka
+    Match app
+    Brokers kafka:9092
+    Retry_Limit False
+    storage.total_limit_size 1G
+    rdkafka.request.required.acks -1
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.rule == "F025"])
+
+    def test_vector_duplicate_component_is_g002_high(self):
+        # Safe first definition must not hide the risky second one;
+        # Vector 0.64.0 validate rejects the duplicate outright.
+        text = """
+sources:
+  app:
+    type: file
+    include: ["/var/log/app.log"]
+    glob_minimum_cooldown_ms: 1000
+sinks:
+  out:
+    type: http
+    inputs: ["app"]
+    uri: https://example.com
+    acknowledgements: {enabled: true}
+    buffer: {type: disk, max_size: 1073741824, when_full: block}
+  out:
+    type: http
+    inputs: ["app"]
+    uri: https://example.com
+"""
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002" and f.severity == "high"
+                            and f.component == "sinks.out"
+                            for f in findings),
+                        [(f.rule, f.severity, f.component)
+                         for f in findings])
+
+    def test_vector_duplicate_key_inside_component_is_g002_high(self):
+        text = """
+sources:
+  app: {type: file, include: ["/var/log/app.log"]}
+sinks:
+  out:
+    type: http
+    type: blackhole
+    inputs: ["app"]
+    uri: https://example.com
+"""
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002" and f.severity == "high"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+
+    def test_vector_toml_subtable_headers_not_duplicate(self):
+        text = """
+[sources.in]
+type = "file"
+include = ["/var/log/app.log"]
+glob_minimum_cooldown_ms = 1000
+[sinks.out]
+type = "http"
+inputs = ["in"]
+uri = "https://example.com"
+[sinks.out.buffer]
+type = "disk"
+max_size = 1073741824
+when_full = "block"
+[sinks.out.acknowledgements]
+enabled = true
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.rule == "G002"],
+                         [(f.rule, f.severity) for f in findings])
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")])
+
+    def test_fluent_lowercase_classic_keys_parsed(self):
+        text = """
+[service]
+    storage.path /var/lib/flb
+[input]
+    name tail
+    path /var/log/app.log
+    tag app
+    db /var/lib/flb/app.db
+    storage.type filesystem
+    skip_long_lines on
+    buffer_max_size 1mb
+    refresh_interval 5
+[output]
+    name http
+    match app
+    host example.com
+    retry_limit false
+    storage.total_limit_size 1g
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")],
+                         [(f.rule, f.severity) for f in findings])
+
+    def test_fluent_configmap_parsers_sibling_not_flagged(self):
+        text = """
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        storage.path /var/lib/flb
+    [INPUT]
+        Name tail
+        Path /var/log/app.log
+        Tag app
+        DB /var/lib/flb/app.db
+        storage.type filesystem
+        Skip_Long_Lines On
+        Buffer_Max_Size 1MB
+        Refresh_Interval 5
+    [OUTPUT]
+        Name http
+        Match app
+        Host example.com
+        Retry_Limit False
+        storage.total_limit_size 1G
+  parsers.conf: |
+    [PARSER]
+        Name json
+        Format json
+        Time_Key time
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if f.severity in ("high", "medium")],
+                         [(f.rule, f.severity) for f in findings])

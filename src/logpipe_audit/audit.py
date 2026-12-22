@@ -1,0 +1,3309 @@
+"""Static checks for Vector / Fluent Bit configs.
+
+Rules encode silent-loss failure modes: settings (or defaults) under which
+logs disappear without an error the sender can see. Every rule carries a
+source: official documentation where the behaviour is documented, or an
+explicit "own measurement" marker where it was measured in practice and is
+not (yet) backed by a public reference.
+
+Documentation checked 2026-12-22 against Vector 0.64 and Fluent Bit 5.2.
+That is a documentation check, not a claim that every rule was executed
+against every release in between.
+
+Parsing is per component (each Vector sink/transform, each Fluent Bit
+INPUT/OUTPUT): one safe component must not mask a risky sibling. Vector
+TOML is parsed with tomllib and JSON with json; Vector YAML and Fluent Bit
+classic/YAML use small purpose-built parsers (stdlib only, no PyYAML).
+Environment-variable expansion is not followed. Include files are
+followed by audit_files() (Fluent Bit classic @INCLUDE and YAML includes:,
+recursively, with wildcards; Vector multi-file configs are merged the way
+`vector --config a --config b` merges them, including --config-dir style
+namespaced component files). An include that cannot be resolved is a
+high-severity G002 finding: an incomplete audit must not look clean.
+When no component structure can be found at all, the audit falls back to a
+whole-text scan so fragments still get the default-value traps flagged.
+Configs embedded in another YAML file (Kubernetes ConfigMap block scalars,
+Helm values) are retried dedented so per-component rules still apply.
+Routing dead ends are checked too: a Fluent Bit Tag that no OUTPUT can
+match (F011) and Vector outputs that cannot reach any sink (V013).
+Intentional-discard components (Vector blackhole, Fluent Bit null) get an
+info note instead of durability findings, and debug side-outputs (console
+/ stdout) are downgraded to info with the production caveat stated.
+"""
+from __future__ import annotations
+
+import glob as _glob
+import json
+import os
+import re
+from pathlib import Path
+from dataclasses import dataclass, asdict
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    tomllib = None
+
+VECTOR_GUARANTEES = "https://vector.dev/docs/architecture/guarantees/"
+VECTOR_BUFFERING = "https://vector.dev/docs/architecture/buffering-model/"
+# request.* (adaptive_concurrency / retry) fields are documented per sink;
+# the S3 sink page carries the shared request section.
+VECTOR_REQUEST = "https://vector.dev/docs/reference/sinks/s3/"
+VECTOR_REDUCE = "https://vector.dev/docs/reference/configuration/transforms/reduce/"
+VECTOR_ROUTE = "https://vector.dev/docs/reference/configuration/transforms/route/"
+VECTOR_REMAP = "https://vector.dev/docs/reference/configuration/transforms/remap/"
+VECTOR_ES = "https://vector.dev/docs/reference/configuration/sinks/elasticsearch/"
+VECTOR_FILE_SOURCE = "https://vector.dev/docs/reference/configuration/sources/kubernetes_logs/"
+# File-discovery defaults (60s both sides) vs kubelet rotation: measured
+# 62% (Vector) / 85% (Fluent Bit) loss with no error, full delivery at
+# 1-2s intervals (2026 benchmark, checked 2026-12-22).
+DISCOVERY_MEASUREMENT = "https://victoriametrics.com/blog/log-collectors-benchmark-2026/"
+FLUENT_5_2 = "https://fluentbit.io/announcements/v5.2.0/"
+# Fluent Bit's manual is served as a single-page app; the stable entry point
+# is cited rather than a guessed deep link. Section names are given in text.
+FLUENT_MANUAL = "https://docs.fluentbit.io"
+# Blackhole: "Send observability events nowhere, which can be useful for
+# debugging purposes" (official components index, checked 2026-12-22).
+VECTOR_COMPONENTS = "https://vector.dev/components/"
+OWN_MEASUREMENT = "自社実測（2026-12、前身実験。公開出典は未確認）"
+# Reproduced 2026-12-22 against the real Vector 0.64.0 binary; procedure
+# and raw outcomes in the measurement notes (vector-0.64-20261222.md.
+OWN_MEASUREMENT_064 = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ再現）"
+# Reproduced 2026-12-22 against real Fluent Bit 5.2.2 / 5.1.5 binaries;
+# procedure and raw outcomes in the measurement notes (fluent-bit-5.2-20261222.md.
+OWN_MEASUREMENT_FLUENT = "自社実測（2026-12-22、Fluent Bit 5.2.2/5.1.5 実バイナリ再現）"
+# Reproduced 2026-12-22: Fluent Bit 5.2.2 (Tag with no matching OUTPUT is
+# deleted, --dry-run passes, no warning) and Vector 0.64.0 (route /
+# exclusive_route _unmatched and other unconsumed outputs: validate warns
+# "has no consumers" but exits 0, events are dropped).
+OWN_MEASUREMENT_ROUTING = "自社実測（2026-12-22、Fluent Bit 5.2.2 / Vector 0.64.0 実バイナリ再現）"
+# Reproduced 2026-12-22 (16:30 session): Fluent Bit 5.2.2 tail without DB
+# skips lines appended while down (Read_From_Head default off); with DB
+# they are delivered; Read_From_Head On without DB duplicates instead.
+# Two tails sharing one DB file: one side's downtime lines were lost on
+# restart, --dry-run passes. Mem_Buf_Limit on an OUTPUT is an unknown
+# property (dry-run exit 1, startup failure; measured on stdout).
+# Vector 0.64.0 remap: parse_json! failure forwards the original event by
+# default (drop_on_error default false) and drops it with
+# drop_on_error = true; explicit abort drops the event by default
+# (drop_on_abort defaults to dropping; only explicit false forwards).
+OWN_MEASUREMENT_TAIL_DB = "自社実測（2026-12-22、Fluent Bit 5.2.2 実バイナリ再現）"
+OWN_MEASUREMENT_REMAP = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ再現）"
+# Reproduced 2026-12-22 (18:30 session): Vector 0.64.0 http sink against
+# a 500-returning server -- retry_attempts 0/2/5 dropped the batch after
+# 1/3/6 attempts (attempts=2 exhausted within ~0.3s under full jitter),
+# retry_strategy {type: none} at sink level dropped after 1 attempt,
+# the string form retry_strategy: none failed validate (exit 78), and
+# request.retry_strategy was ignored with a deprecation warning.
+# Fluent Bit 5.2.2 Grace: Flush 15 / Grace 0-5 still delivered on
+# SIGTERM (shutdown flush is immediate), and an in-flight HTTP request
+# outlived Grace 0/5 (engine stopped with 1 pending task but the worker
+# finished and delivered) -- so Flush > Grace alone is NOT a rule.
+OWN_MEASUREMENT_RETRY_GRACE = "自社実測（2026-12-22、Vector 0.64.0 / Fluent Bit 5.2.2 実バイナリ再現）"
+# Reproduced 2026-12-22 (19:30 session), Fluent Bit 5.2.2: with a
+# filesystem tail input and an http output whose server hangs,
+# Grace 3, SIGTERM -- shutdown took 21.6s (worker outlived Grace until
+# the request resolved) and the chunk was delivered 100/100 after a
+# restart with the same storage.path, with
+# storage.backlog.flush_on_shutdown both off (default) and on. The
+# docs issue #2350 report (off discards retrying chunks after grace)
+# did not reproduce in this shape, so F019 is info, not medium.
+OWN_MEASUREMENT_BACKLOG = "自社実測（2026-12-22、Fluent Bit 5.2.2 実バイナリ再現）"
+VECTOR_TEMPLATES = "https://vector.dev/docs/reference/templates/"
+# Reproduced 2026-12-22 (20:30 session), Vector 0.64.0: a missing
+# template field drops the event for file path and http uri/headers
+# (component_events_dropped, exit 0), but a missing loki label value
+# only warns and the event is delivered without that label -- an
+# exception to the generic "missing fields drop the event" doc text.
+# A field assigned null renders as the literal "<null>" (not missing).
+# There is no fallback syntax: {{ field | default: "x" }} fails
+# validate (exit 78). Top-level elasticsearch `index` is an unknown
+# field on 0.64 (bulk.index is the current spelling).
+OWN_MEASUREMENT_TEMPLATE = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ再現）"
+FLUENT_REWRITE_TAG = "https://docs.fluentbit.io/manual/pipeline/filters/rewrite-tag"
+FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multiline-stacktrace.md"
+
+# Every rule ID the audit can emit; suppression config validates
+# against this so a typo'd rule ID is an error, not a silent no-op.
+KNOWN_RULES = frozenset(
+    [f"V{i:03d}" for i in range(1, 22)]
+    + [f"F{i:03d}" for i in range(1, 26)]
+    + ["G001", "G002"])
+# Fluent Bit kafka output passes rdkafka.{property} through to
+# librdkafka (official kafka output docs; acks=1 is the documented
+# recommended example). Measured 2026-12-22 (23:30 session): Fluent
+# Bit 5.2.2 --dry-run accepts rdkafka.request.required.acks 0.
+FLUENT_KAFKA = "https://docs.fluentbit.io/manual/data-pipeline/outputs/kafka.md"
+OWN_MEASUREMENT_FB_KAFKA = ("自社実測（2026-12-22、Fluent Bit 5.2.2 "
+                            "--dry-run で rdkafka.* 受理を確認）")
+# Measured 2026-12-22 (23:30 session), Vector 0.64.0 validate rejects
+# a duplicated component name and a duplicated key inside a component
+# ("duplicate entry with key ...", exit 78). The fallback parser used
+# to merge the two definitions, so a safe first sink hid a risky
+# second one and the audit came back clean on a config that does not
+# load at all.
+OWN_MEASUREMENT_DUP = ("自社実測（2026-12-22、Vector 0.64.0 validate が "
+                       "duplicate entry で拒否）")
+# Candidate-13 presentation rules (verified 2026-12-22): librdkafka
+# acks defaults to -1 (all ISR); 0 means the broker sends no response.
+LIBRDKAFKA_CONFIG = ("https://docs.confluent.io/platform/7.7/clients/"
+                     "librdkafka/html/md_CONFIGURATION.html")
+VECTOR_LOKI = "https://vector.dev/docs/reference/configuration/sinks/loki/"
+# 0.39.0 changed the loki out_of_order_action default deny -> accept.
+VECTOR_RELEASE_039 = "https://vector.dev/releases/0.39.0/"
+# Reproduced 2026-12-22 (21:30 session), Vector 0.64.0 validate:
+# loki out_of_order_action drop/accept/rewrite_timestamp pass, the old
+# spelling deny is rejected (exit 78); kafka librdkafka_options
+# acks="0" + "message.timeout.ms"="5000" passes validate.
+OWN_MEASUREMENT_CAND13 = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ validate）"
+
+VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
+FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
+
+# Vector disk buffers: documented minimum max_size (~256MiB).
+VECTOR_DISK_MIN_BYTES = 268435488
+# Own measurement: the next segment reservation eats ~128MiB of max_size.
+VECTOR_SEGMENT_RESERVATION = 128 * 1024**2
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str  # high | medium | low | info
+    title: str
+    detail: str
+    fix: str
+    source: str = ""
+    applies_to: str = ""
+    component: str = ""  # e.g. "sinks.risky", "OUTPUT http (Match risky.*)"
+
+    def to_dict(self):
+        return asdict(self)
+
+
+@dataclass
+class Component:
+    kind: str  # sink | transform | source | input | output | service
+    label: str
+    props: dict  # flat, dotted, lower-case keys -> string values
+
+    def get(self, *keys):
+        for k in keys:
+            if k in self.props:
+                return self.props[k]
+        return None
+
+    def has_suffix(self, suffix: str) -> bool:
+        return any(k == suffix or k.endswith("." + suffix) for k in self.props)
+
+
+def _has(text: str, pattern: str) -> bool:
+    return re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None
+
+
+def _num(text: str, key: str):
+    m = re.search(rf"{re.escape(key)}\s*[:=\s]\s*\"?([0-9]*\.?[0-9]+)", text, re.IGNORECASE)
+    return float(m.group(1)) if m else None
+
+
+def _size_bytes(text: str, key: str):
+    m = re.search(rf"{re.escape(key)}\s*[:=]\s*\"?([0-9]+)\s*(KiB|MiB|GiB|KB|MB|GB|bytes)?",
+                  text, re.IGNORECASE)
+    if not m:
+        return None
+    mult = {"kib": 1024, "mib": 1024**2, "gib": 1024**3,
+            "kb": 1000, "mb": 1000**2, "gb": 1000**3, "bytes": 1, None: 1}
+    return int(m.group(1)) * mult[(m.group(2) or "").lower() or None]
+
+
+def _parse_size_value(value):
+    """'2147483648' / '2GiB' / '1G' -> bytes, or None."""
+    if value is None:
+        return None
+    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*(KiB|MiB|GiB|KB|MB|GB|K|M|G|bytes)?\s*",
+                     str(value), re.IGNORECASE)
+    if not m:
+        return None
+    mult = {"kib": 1024, "mib": 1024**2, "gib": 1024**3, "k": 1024,
+            "m": 1024**2, "g": 1024**3, "kb": 1000, "mb": 1000**2,
+            "gb": 1000**3, "bytes": 1, None: 1}
+    return int(float(m.group(1)) * mult[(m.group(2) or "").lower() or None])
+
+
+def _to_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_duration_secs(value):
+    """'60' / '5m' / '1h' / '1d' -> seconds (Fluent Bit time syntax)."""
+    if value is None:
+        return None
+    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([smhd])?\s*",
+                     str(value), re.IGNORECASE)
+    if not m:
+        return None
+    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400, None: 1}
+    return float(m.group(1)) * mult[(m.group(2) or "").lower() or None]
+
+
+def _truthy(value) -> bool:
+    return str(value).strip().strip("\"'").lower() in ("true", "on", "yes", "1")
+
+
+def _is_placeholder(value) -> bool:
+    """Env-var / Helm-template placeholder (${VAR}, {{ .Values.x }}):
+    the effective value is unknown at audit time, which is not the same
+    as unsafe -- downgrade instead of asserting the risky default."""
+    if value is None:
+        return False
+    v = str(value).strip()
+    # "*name" is a YAML alias; a bare "*" is a wildcard, not a placeholder.
+    return ("${" in v or "{{" in v or "SECRET[" in v
+            or re.fullmatch(r"\*[\w-]+", v) is not None)
+
+
+def detect_kind(text: str) -> str:
+    if _has(text, r"\[SERVICE\]|\[INPUT\]|\[OUTPUT\]|fluent-bit|mem_buf_limit|Retry_Limit"):
+        return "fluent-bit"
+    if _has(text, r"\[sources\.|\[sinks\.|sources:|sinks:|acknowledgements|when_full"):
+        return "vector"
+    # Fluent Bit YAML has no classic markers; pipeline + inputs/outputs is
+    # distinctive enough (Vector YAML uses sources/sinks/transforms).
+    if _has(text, r"^pipeline\s*:") and _has(text, r"^\s+(inputs|outputs)\s*:"):
+        return "fluent-bit"
+    return "unknown"
+
+
+# --------------------------------------------------------------------------
+# Component parsing
+# --------------------------------------------------------------------------
+
+def _flatten(obj, prefix="") -> dict:
+    props = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key = f"{prefix}.{str(k).lower()}" if prefix else str(k).lower()
+            if isinstance(v, dict):
+                props.update(_flatten(v, key))
+            elif isinstance(v, bool):
+                props[key] = "true" if v else "false"
+            elif isinstance(v, (list, tuple)):
+                props[key] = ",".join(str(x) for x in v)
+            elif v is not None:
+                props[key] = str(v)
+    return props
+
+
+def _vector_components_from_mapping(data: dict):
+    """Shared by TOML / JSON. Returns (components, global_ack) or None."""
+    if not isinstance(data, dict):
+        return None
+    comps = []
+    for section, kind in (("sources", "source"), ("transforms", "transform"),
+                          ("sinks", "sink")):
+        table = data.get(section)
+        if isinstance(table, dict):
+            for name, body in table.items():
+                comps.append(Component(kind, f"{section}.{name}",
+                                       _flatten(body if isinstance(body, dict) else {})))
+    if not any(c.kind in ("sink", "transform") for c in comps):
+        return None
+    ack = data.get("acknowledgements")
+    global_ack = isinstance(ack, dict) and ack.get("enabled") is True
+    # acknowledgements = true (bool shorthand): intended-on, but Vector
+    # 0.64.0 rejects it at load time (measured; V011).
+    return comps, global_ack, ack is True
+
+
+def _strip_quotes(value: str) -> str:
+    value = value.strip().rstrip(",")
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _parse_inline_table(value: str) -> dict:
+    """'{type = \"disk\", max_size = 123}' / '{enabled: true}' -> flat props."""
+    props = {}
+    for part in value.strip().strip("{}").split(","):
+        m = re.match(r"""\s*["']?([\w.]+)["']?\s*[:=]\s*(.+?)\s*$""", part)
+        if m:
+            props[m.group(1).lower()] = _strip_quotes(m.group(2))
+    return props
+
+
+def _vector_components_fallback(text: str):
+    """Section-split TOML-ish / YAML-ish Vector config when tomllib cannot
+    be used (invalid TOML, placeholders, YAML). Returns (comps, global_ack)
+    or None."""
+    comps: dict[str, Component] = {}
+    global_ack = False
+    global_ack_bool = False
+    current: Component | None = None
+    prefix = ""          # dotted prefix inside current component
+    yaml_section = None  # sources | transforms | sinks
+    yaml_stack: list[tuple[int, str]] = []  # (indent, key) inside component
+    yaml_defined: set[str] = set()   # component labels defined in YAML
+    toml_defined: set[str] = set()   # exact TOML table headers seen
+
+    def get_comp(section: str, name: str) -> Component:
+        label = f"{section}.{name}"
+        if label not in comps:
+            kind = {"sources": "source", "transforms": "transform",
+                    "sinks": "sink"}[section]
+            comps[label] = Component(kind, label, {})
+        return comps[label]
+
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        raw = lines[idx]
+        idx += 1
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # TOML section header: [sinks.out.buffer]
+        m = re.match(r"\[\s*(sources|transforms|sinks)\.([^\].]+)((?:\.[^\]]+)?)\s*\]", stripped)
+        if m:
+            current = get_comp(m.group(1), m.group(2).strip("\"'"))
+            prefix = m.group(3).lstrip(".").lower()
+            # [sinks.out] then [sinks.out.buffer] is normal TOML; the
+            # exact same header twice is a duplicate table, which
+            # Vector (and TOML) reject at load time.
+            header = ".".join([m.group(1), m.group(2).strip("\"'"), prefix])
+            if header in toml_defined:
+                current.props["_duplicate_definition"] = "true"
+            toml_defined.add(header)
+            yaml_section = None
+            continue
+        if re.match(r"\[\s*acknowledgements\s*\]", stripped):
+            current, prefix = None, "acknowledgements"
+            continue
+        if stripped.startswith("["):
+            current, prefix, yaml_section = None, "", None
+            continue
+        m = re.match(r"acknowledgements\s*[:=]\s*(true|false)\s*$", stripped, re.IGNORECASE)
+        if m and current is None and not line[:1].isspace():
+            global_ack_bool = m.group(1).lower() == "true"
+            continue
+        # YAML top-level section
+        m = re.match(r"(sources|transforms|sinks|acknowledgements)\s*:\s*$", stripped)
+        if m and not line[:1].isspace():
+            yaml_section = m.group(1)
+            current, yaml_stack = None, []
+            continue
+        if yaml_section:
+            indent = len(line) - len(line.lstrip())
+            if stripped.startswith("- ") and current is not None:
+                # Block-list items the key:value scan cannot see:
+                #   inputs:        routes:
+                #     - in           - name: errors
+                parent = yaml_stack[-1][1] if yaml_stack else ""
+                item = stripped[2:].strip()
+                if parent == "inputs" or parent.endswith(".inputs"):
+                    prev = current.props.get("inputs", "")
+                    current.props["inputs"] = (
+                        prev + "," if prev else "") + _strip_quotes(item)
+                elif parent == "routes" or parent.endswith(".routes"):
+                    m = re.match(r"name\s*:\s*(.+)$", item)
+                    if m:
+                        prev = current.props.get("routes.names", "")
+                        current.props["routes.names"] = (
+                            prev + "," if prev else "") + _strip_quotes(
+                                m.group(1).strip())
+                continue
+            if stripped.startswith("<<:"):
+                # YAML merge key: buffer/ack may be inherited from an
+                # anchor this parser does not resolve. Mark the component
+                # so durability rules downgrade to info (unknown effective
+                # value) instead of asserting the risky default.
+                if current is not None:
+                    current.props["_inherited_unknown"] = "true"
+                continue
+            m = re.match(r"""["']?([\w.-]+)["']?\s*:\s*(.*)$""", stripped)
+            if not m:
+                continue
+            key, value = m.group(1).lower(), m.group(2).strip()
+            # Anchor definition: `buffer: &buf` / `out: &sink` -- the
+            # anchor token itself is not a value; what follows (nested
+            # block or inline table) is the real value.
+            am = re.match(r"&[\w-]+(?:\s+(.*))?$", value)
+            if am:
+                value = (am.group(1) or "").strip()
+            elif value.startswith("*"):
+                # Alias: effective value lives at the anchor definition,
+                # which may be outside this component. Unknown here.
+                if current is not None and indent > 2:
+                    current.props["_inherited_unknown"] = "true"
+            if yaml_section == "acknowledgements":
+                if key == "enabled" and _truthy(value):
+                    global_ack = True
+                continue
+            if indent <= 2 and current is None or (indent <= 2 and (value == ""
+                                                   or value.startswith("*"))
+                                                   and key not in ("buffer", "request",
+                                                                   "acknowledgements")):
+                # component name at the shallowest level under the section
+                if indent <= 2:
+                    current = get_comp(yaml_section, key)
+                    # Same component name twice in one YAML mapping is a
+                    # duplicate key: Vector rejects it at load time
+                    # (measured 0.64.0), and merging the definitions
+                    # here would let a safe first definition hide a
+                    # risky second one.
+                    label = f"{yaml_section}.{key}"
+                    if label in yaml_defined:
+                        current.props["_duplicate_definition"] = "true"
+                    yaml_defined.add(label)
+                    yaml_stack = [(indent, "")]
+                    if value.startswith("*"):
+                        current.props["_inherited_unknown"] = "true"
+                    continue
+            if current is None:
+                continue
+            while yaml_stack and yaml_stack[-1][0] >= indent:
+                yaml_stack.pop()
+            parent = yaml_stack[-1][1] if yaml_stack else ""
+            full = f"{parent}.{key}" if parent else key
+            # A repeated key inside one component (two `type:` lines,
+            # two `buffer:` blocks) is also a duplicate entry Vector
+            # rejects at load time (measured 0.64.0); last-wins merging
+            # here would audit a config that never runs.
+            if full in current.props or (
+                    value == "" and any(k.startswith(full + ".")
+                                        for k in current.props)):
+                current.props["_duplicate_key"] = "true"
+            if value in ("|", ">", "|-", ">-", "|+", ">+"):
+                # YAML block scalar (the usual remap `source: |` shape):
+                # capture the indented body so VRL assignments / abort
+                # are visible to V016 / V018. Without this the parser
+                # stored "|" and every YAML remap looked empty.
+                body_lines = []
+                while idx < len(lines):
+                    nxt = lines[idx]
+                    if nxt.strip() and (len(nxt) - len(nxt.lstrip())
+                                         <= indent):
+                        break
+                    body_lines.append(nxt.strip())
+                    idx += 1
+                current.props[full] = "\n".join(body_lines)
+            elif value == "":
+                yaml_stack.append((indent, full))
+            elif value.startswith("{") and not value.startswith("{{"):
+                for k, v in _parse_inline_table(value).items():
+                    current.props[f"{full}.{k}"] = v
+            elif not value.startswith("-"):
+                current.props[full] = _strip_quotes(value)
+            continue
+        # key = value (TOML-ish) inside a component / global ack table
+        m = re.match(r"([\w.]+)\s*=\s*(.+)$", stripped)
+        if not m:
+            continue
+        key, value = m.group(1).lower(), m.group(2).strip()
+        if prefix == "acknowledgements" and current is None:
+            if key == "enabled" and _truthy(value):
+                global_ack = True
+            continue
+        if current is None:
+            if key == "acknowledgements.enabled" and _truthy(value):
+                global_ack = True
+            continue
+        full = f"{prefix}.{key}" if prefix else key
+        if value.startswith("{") and not value.startswith("{{"):
+            for k, v in _parse_inline_table(value).items():
+                current.props[f"{full}.{k}"] = v
+        else:
+            current.props[full] = _strip_quotes(value)
+
+    result = list(comps.values())
+    if not any(c.kind in ("sink", "transform") for c in result):
+        return None
+    return result, global_ack, global_ack_bool
+
+
+def _dedented_variants(text: str):
+    """Yield dedented copies for configs embedded in another YAML file:
+    a Kubernetes ConfigMap block scalar (`data: vector.yaml: |` + indented
+    config) or Helm values (`customConfig:` + indented sources/sinks).
+    Without this, such files fell back to the whole-text scan, where one
+    safe sink masked a risky sibling completely (measured 2026-12-22 on
+    realistic ConfigMap/Helm shapes)."""
+    indents = sorted({
+        len(m.group(1)) for m in re.finditer(
+            r"^([ ]+)(?:sources|transforms|sinks|acknowledgements)\s*:\s*$",
+            text, re.MULTILINE)})
+    for indent in indents:
+        lines = []
+        for line in text.splitlines():
+            cut = min(indent, len(line) - len(line.lstrip(" ")))
+            lines.append(line[cut:])
+        yield "\n".join(lines)
+
+
+def _parse_vector(text: str):
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            parsed = _vector_components_from_mapping(json.loads(text))
+            if parsed:
+                return parsed
+        except (ValueError, TypeError):
+            pass
+    if tomllib is not None:
+        try:
+            parsed = _vector_components_from_mapping(tomllib.loads(text))
+            if parsed:
+                return parsed
+        except Exception:
+            pass  # YAML or placeholder-laden TOML: use the fallback parser
+    parsed = _vector_components_fallback(text)
+    if parsed:
+        return parsed
+    for variant in _dedented_variants(text):
+        parsed = _vector_components_fallback(variant)
+        if parsed:
+            return parsed
+    return None
+
+
+def _fluent_label(section: str, props: dict, index: int, seen: dict) -> str:
+    name = props.get("name", "?")
+    hint = ""
+    for key in ("match", "tag", "path"):
+        if props.get(key):
+            hint = f" ({key.capitalize()} {props[key]})"
+            break
+    label = f"{section} {name}{hint}"
+    seen[label] = seen.get(label, 0) + 1
+    if seen[label] > 1:
+        label = f"{label} #{seen[label]}"
+    return label
+
+
+def _parse_fluent_classic(text: str):
+    comps, seen = [], {}
+    current_section, current_props = None, None
+
+    def flush():
+        if current_section is None:
+            return
+        kind = {"SERVICE": "service", "INPUT": "input",
+                "OUTPUT": "output", "FILTER": "filter"}.get(current_section)
+        if kind is None:
+            return
+        label = ("SERVICE" if kind == "service"
+                 else _fluent_label(current_section, current_props,
+                                    len(comps) + 1, seen))
+        comps.append(Component(kind, label, dict(current_props)))
+
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"\[\s*([A-Za-z]+)\s*\]", stripped)
+        if m:
+            flush()
+            current_section, current_props = m.group(1).upper(), {}
+            continue
+        if current_section is None:
+            continue
+        m = re.match(r"([\w.]+)\s+(.+)$", stripped) or \
+            re.match(r"([\w.]+)\s*[:=]\s*(.+)$", stripped)
+        if m:
+            current_props[m.group(1).lower()] = _strip_quotes(m.group(2).strip())
+    flush()
+    return comps
+
+
+def _parse_fluent_yaml(text: str):
+    comps, seen = [], {}
+    section = None       # service | inputs | outputs
+    current: Component | None = None
+    service_props: dict = {}
+    in_service = False
+
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            m = re.match(r"(service|pipeline|inputs|outputs)\s*:\s*$", stripped)
+            in_service = bool(m and m.group(1) == "service")
+            section = m.group(1) if m and m.group(1) in ("inputs", "outputs") else None
+            current = None
+            continue
+        m = re.match(r"(inputs|outputs|filters)\s*:\s*$", stripped)
+        if m and not stripped.startswith("-"):
+            section = m.group(1)
+            current = None
+            continue
+        is_item = stripped.startswith("- ")
+        body = stripped[2:].strip() if is_item else stripped
+        m = re.match(r"([\w.]+)\s*:\s*(.*)$", body)
+        if not m:
+            continue
+        key, value = m.group(1).lower(), _strip_quotes(m.group(2).strip())
+        if in_service:
+            if value:
+                service_props[key] = value
+            continue
+        if section is None:
+            continue
+        if is_item:
+            kind = {"inputs": "input", "outputs": "output",
+                    "filters": "filter"}[section]
+            current = Component(kind, "", {})
+            comps.append(current)
+        if current is not None and value and not (value.startswith("{") and not value.startswith("{{")):
+            current.props[key] = value
+    if service_props:
+        comps.insert(0, Component("service", "SERVICE", service_props))
+    for i, c in enumerate(comps):
+        if c.kind in ("input", "output", "filter"):
+            c.label = _fluent_label(c.kind.upper(), c.props, i + 1, seen)
+    return comps
+
+
+def _parse_fluent(text: str):
+    comps = _parse_fluent_classic(text)
+    if not any(c.kind in ("input", "output") for c in comps):
+        yaml_comps = _parse_fluent_yaml(text)
+        if any(c.kind in ("input", "output") for c in yaml_comps):
+            return yaml_comps
+    return comps
+
+
+# --------------------------------------------------------------------------
+# Routing dead ends (F011 / V013)
+# --------------------------------------------------------------------------
+# Fluent Bit: "If some data has a Tag that doesn't match upon routing
+# time, the data is deleted" (official manual, Router; checked
+# 2026-12-22). Reproduced on 5.2.2: Tag kube.app + Match app.* delivers
+# 0/3, --dry-run exits 0, no warning. Vector: route / exclusive_route
+# send unmatched events to `<id>._unmatched` (reroute_unmatched defaults
+# true for route; exclusive_route has no such option, measured: setting
+# it is a load error). An output nobody consumes drops its events;
+# `vector validate` warns "has no consumers" but still exits 0
+# (0.64.0 measured), so CI passes while logs disappear.
+#
+# Both rules are deliberately conservative to protect trust:
+# - F011 fires high only when the input Tag pattern and every OUTPUT
+#   Match pattern are provably disjoint (glob intersection). Partial
+#   overlap (selective routing) is not flagged. Match_Regex, placeholders,
+#   a missing Match, or a rewrite_tag filter that may retag the input
+#   downgrade to info / suppress instead of asserting loss.
+# - V013 fires only when at least one sink is in the audited set and
+#   every sink's inputs were parsed; otherwise the topology may simply
+#   be a fragment whose consumers live in a file that was not audited.
+
+
+def _glob_match(pattern: str, value: str) -> bool:
+    """Wildcard match where only `*` is special (Fluent Bit Match /
+    Vector wildcard inputs). Case-sensitive, like both routers."""
+    rx = ".*".join(re.escape(part) for part in pattern.split("*"))
+    return re.fullmatch(rx, value, re.DOTALL) is not None
+
+
+def _glob_intersects(a: str, b: str) -> bool:
+    """True iff some string matches both `*`-glob patterns.
+
+    BFS over (i, j) pattern positions. `*` may match empty (epsilon
+    step) or consume one character: a literal the other side requires,
+    or an arbitrary character when both sides are `*` (that step makes
+    no progress, so skipping one `*` covers it)."""
+    seen = {(0, 0)}
+    stack = [(0, 0)]
+    while stack:
+        i, j = stack.pop()
+        if i == len(a) and j == len(b):
+            return True
+        nxt = []
+        if i < len(a) and a[i] == "*":
+            nxt.append((i + 1, j))          # * matches empty
+            if j < len(b) and b[j] != "*":
+                nxt.append((i, j + 1))      # * consumes b's literal
+        if j < len(b) and b[j] == "*":
+            nxt.append((i, j + 1))
+            if i < len(a) and a[i] != "*":
+                nxt.append((i + 1, j))
+        if (i < len(a) and j < len(b) and a[i] != "*" and b[j] != "*"
+                and a[i] == b[j]):
+            nxt.append((i + 1, j + 1))
+        for state in nxt:
+            if state not in seen:
+                seen.add(state)
+                stack.append(state)
+    return False
+
+
+def _vector_component_id(comp: Component) -> str:
+    """'sinks.out' / 'file.yaml: sinks.out' -> 'out'."""
+    label = comp.label.rsplit(": ", 1)[-1]
+    return label.split(".", 1)[1] if "." in label else label
+
+
+def _vector_inputs(comp: Component):
+    """Parsed inputs list, or None when the prop is absent/unparsed.
+    Handles TOML/JSON flattening ('a,b'), inline lists ('["a", "b"]')
+    and YAML block lists (joined by the fallback parser)."""
+    raw = comp.get("inputs")
+    if raw is None:
+        return None
+    raw = raw.strip().strip("[]")
+    if not raw:
+        return []
+    return [_strip_quotes(part.strip()) for part in raw.split(",")
+            if part.strip()]
+
+
+def _vector_named_outputs(comp: Component):
+    """[(output_id, kind)] for a transform. kind: branch | unmatched |
+    dropped | plain. Branch names come from route.* props (TOML/YAML/
+    JSON) or exclusive_route routes (flattened list repr / YAML names)."""
+    cid = _vector_component_id(comp)
+    ttype = (comp.get("type") or "").lower()
+    if ttype == "route":
+        branches = sorted(k[len("route."):] for k in comp.props
+                          if k.startswith("route.") and "." not in k[6:])
+        outs = [(f"{cid}.{b}", "branch") for b in branches]
+        if (comp.get("reroute_unmatched") or "true").lower() != "false":
+            outs.append((f"{cid}._unmatched", "unmatched"))
+        return outs
+    if ttype == "exclusive_route":
+        names = []
+        if comp.get("routes.names"):
+            names = comp.props["routes.names"].split(",")
+        elif comp.get("routes"):
+            names = re.findall(r"'name':\s*'([^']+)'", comp.props["routes"])
+        outs = [(f"{cid}.{n}", "branch") for n in names if n]
+        outs.append((f"{cid}._unmatched", "unmatched"))
+        return outs
+    if ttype == "remap" and _truthy(comp.get("reroute_dropped") or ""):
+        return [(cid, "plain"), (f"{cid}.dropped", "dropped")]
+    return [(cid, "plain")]
+
+
+def _audit_vector_topology(comps) -> list[Finding]:
+    """V013: producer outputs that cannot reach any sink."""
+    f: list[Finding] = []
+    sinks = [c for c in comps if c.kind == "sink"]
+    if not sinks:
+        return f  # fragment: consumers may live outside the audited set
+    consumers = [c for c in comps if c.kind in ("transform", "sink")]
+    inputs_by_comp = {}
+    for c in consumers:
+        inputs = _vector_inputs(c)
+        if c.kind == "sink" and inputs is None:
+            return f  # unparsed sink inputs: topology not trustworthy
+        inputs_by_comp[id(c)] = inputs or []
+    placeholder_consumer = any(
+        _is_placeholder(inp)
+        for inputs in inputs_by_comp.values() for inp in inputs)
+
+    # Explicit discard is a design choice, not a silent loss: info only,
+    # mirroring blackhole (V012) / null (F010).
+    for c in comps:
+        if (c.kind == "transform"
+                and (c.get("type") or "").lower() == "route"
+                and (c.get("reroute_unmatched") or "").lower() == "false"):
+            f.append(Finding(
+                "V013", "info", "route の _unmatched を明示破棄",
+                "reroute_unmatched = false により、どの route 条件にも"
+                "一致しないイベントは破棄される（0.64.0 実測: 3件中"
+                "一致した1件のみ配送）。明示設定なので意図した破棄と"
+                "みなすが、条件追加時に想定外の破棄が増えていないか"
+                "確認すること。",
+                "意図した破棄なら対応不要。残したいなら "
+                "reroute_unmatched を戻し、<id>._unmatched を sink に接続する。",
+                VECTOR_ROUTE + "（reroute_unmatched）／"
+                + OWN_MEASUREMENT_ROUTING,
+                VECTOR_APPLIES, c.label))
+
+    # Graph: output node -> consumer component -> its output nodes.
+    # A node is safe iff it can reach a sink component.
+    producers = []  # (output_id, kind, comp)
+    for c in comps:
+        if c.kind == "source":
+            producers.append((_vector_component_id(c), "source", c))
+        elif c.kind == "transform":
+            for oid, okind in _vector_named_outputs(c):
+                producers.append((oid, okind, c))
+    if not producers:
+        return f
+    output_ids = {oid for oid, _, _ in producers}
+    edges: dict[str, set] = {}  # node -> downstream nodes
+
+    def add_edge(src, dst):
+        edges.setdefault(src, set()).add(dst)
+
+    for c in consumers:
+        cnode = f"comp:{c.kind}:{_vector_component_id(c)}"
+        for inp in inputs_by_comp[id(c)]:
+            if _is_placeholder(inp):
+                continue
+            if "*" in inp:
+                matched = [oid for oid in output_ids
+                           if _glob_match(inp, oid)]
+            elif inp in output_ids:
+                matched = [inp]
+            else:
+                # Unknown input id is a load error in Vector (validate
+                # exit 78, measured), not a silent loss: not our rule.
+                # A named output of a transform type we do not model
+                # (e.g. <id>.something) still consumes that transform.
+                base = inp.rsplit(".", 1)[0]
+                matched = [base] if base in output_ids else []
+            for oid in matched:
+                add_edge(f"out:{oid}", cnode)
+        if c.kind == "transform":
+            for oid, _ in _vector_named_outputs(c):
+                add_edge(cnode, f"out:{oid}")
+    # Reverse reachability from sinks.
+    reverse: dict[str, set] = {}
+    for src, dsts in edges.items():
+        for dst in dsts:
+            reverse.setdefault(dst, set()).add(src)
+    reaches_sink = {f"comp:sink:{_vector_component_id(c)}" for c in sinks}
+    stack = list(reaches_sink)
+    while stack:
+        node = stack.pop()
+        for prev in reverse.get(node, ()):
+            if prev not in reaches_sink:
+                reaches_sink.add(prev)
+                stack.append(prev)
+
+    severity_note = ("ただし inputs にプレースホルダがあり、展開後に"
+                     "接続される可能性があるため info とした。"
+                     if placeholder_consumer else "")
+    for oid, okind, c in producers:
+        if f"out:{oid}" in reaches_sink:
+            continue
+        if okind == "unmatched":
+            severity, title = "high", "route の _unmatched がどこにも接続されていない"
+            detail = (f"{oid} を消費するコンポーネントが監査対象内に無く、"
+                      "どの route 条件にも一致しないイベントは破棄される。"
+                      "reroute_unmatched の既定は true で、_unmatched を"
+                      "接続し忘れると条件外のログだけが無言で消える"
+                      "（0.64.0 実測: 3件中2件が破棄、validate は警告のみで"
+                      "終了コード0）。")
+            fix = (f"inputs に \"{oid}\" を追加して sink（または意図的破棄なら "
+                   "blackhole sink）に接続する。条件外を捨てる設計なら "
+                   "reroute_unmatched = false で明示する。別ファイルで"
+                   "消費しているなら、そのファイルも一緒に監査する。")
+        elif okind == "branch":
+            severity, title = "high", "route の分岐出力がどこにも接続されていない"
+            detail = (f"{oid} を消費するコンポーネントが監査対象内に無く、"
+                      "この分岐に一致したイベントは破棄される（0.64.0 実測:"
+                      "分岐未接続でも validate は警告のみで終了コード0）。")
+            fix = (f"inputs に \"{oid}\" を追加して接続するか、不要な分岐なら"
+                   "route 条件ごと削除する。別ファイルで消費しているなら、"
+                   "そのファイルも一緒に監査する。")
+        elif okind == "dropped":
+            severity, title = "high", "remap の dropped 出力がどこにも接続されていない"
+            detail = (f"reroute_dropped = true なのに {oid} の消費先が"
+                      "監査対象内に無く、処理に失敗したイベントは結局破棄"
+                      "される（0.64.0 実測: validate は警告のみで終了コード0）。")
+            fix = (f"inputs に \"{oid}\" を追加して失敗イベントの行き先を作るか、"
+                   "reroute_dropped を外して破棄を明示する。")
+        elif okind == "source":
+            severity, title = "high", "source がどの sink にも到達しない"
+            detail = (f"sources.{oid} から到達できる sink が監査対象内に無く、"
+                      "収集したイベントは破棄される（0.64.0 実測: validate は"
+                      "「has no consumers」警告のみで終了コード0）。")
+            fix = ("この source を transform / sink の inputs に接続するか、"
+                   "不要なら source ごと削除する。別ファイルで消費して"
+                   "いるなら、そのファイルも一緒に監査する。")
+        else:
+            severity, title = "medium", "transform の出力がどの sink にも到達しない"
+            detail = (f"transforms.{oid} から到達できる sink が監査対象内に"
+                      "無く、この変換を通ったイベントは破棄される"
+                      "（0.64.0 実測: validate は警告のみで終了コード0）。"
+                      "入力側が別の経路でも sink に届く場合は、この枝だけの"
+                      "損失になる。")
+            fix = ("この transform を sink の inputs に接続するか、不要なら"
+                   "削除する。別ファイルで消費しているなら、そのファイルも"
+                   "一緒に監査する。")
+        f.append(Finding("V013", "info" if placeholder_consumer else severity,
+                         title, detail + severity_note, fix,
+                         VECTOR_ROUTE + "／" + OWN_MEASUREMENT_ROUTING,
+                         VECTOR_APPLIES, c.label))
+    return f
+
+
+def _audit_fluent_routing(comps) -> list[Finding]:
+    """F011: input Tag that no OUTPUT can match is deleted at routing."""
+    f: list[Finding] = []
+    inputs = [c for c in comps if c.kind == "input"]
+    outputs = [c for c in comps if c.kind == "output"]
+    if not inputs or not outputs:
+        return f  # fragment: the other side may be in an unaudited file
+    rewrite_filters = [c for c in comps if c.kind == "filter"
+                       and (c.get("name") or "").lower() == "rewrite_tag"]
+    for c in inputs:
+        tag = c.get("tag")
+        if not tag:
+            continue  # default tag is plugin-specific; do not guess
+        if _is_placeholder(tag):
+            continue
+        # A rewrite_tag filter that may retag this input makes the
+        # routing outcome unknowable from the input Tag alone.
+        retagged = False
+        for flt in rewrite_filters:
+            fmatch, fregex = flt.get("match"), flt.get("match_regex")
+            if fregex:
+                retagged = True
+            elif fmatch and (_is_placeholder(fmatch)
+                             or _glob_intersects(tag, fmatch)):
+                retagged = True
+        if retagged:
+            continue
+        definite, unknown = False, False
+        for out in outputs:
+            regex = out.get("match_regex")
+            match = out.get("match")
+            if regex:
+                # Match_Regex takes precedence over Match (official
+                # manual). Only a concrete tag can be tested against it.
+                if _is_placeholder(regex) or "*" in tag:
+                    unknown = True
+                    continue
+                try:
+                    if re.search(regex, tag):
+                        definite = True
+                except re.error:
+                    unknown = True
+                continue
+            if not match or _is_placeholder(match):
+                unknown = True
+                continue
+            if _glob_intersects(tag, match):
+                definite = True
+        if definite:
+            continue
+        internal_input = (c.get("name") or "").lower() in (
+            "fluentbit_metrics", "fluentbit_metrics".replace("_", "-"))
+        patterns = ", ".join(
+            (o.get("match_regex") or o.get("match") or "(Match なし)")
+            for o in outputs)
+        if unknown:
+            f.append(Finding(
+                "F011", "info", "Tag の行き先を確認できない",
+                f"Tag {tag} に一致する OUTPUT の Match が監査対象内で"
+                f"確認できなかった（Match/Match_Regex: {patterns}）。"
+                "プレースホルダ・Match_Regex・Match 欠落があり、実効値"
+                "次第では一致しうるため info とした。一致しない Tag の"
+                "データはルーティング時に削除される（公式）。",
+                "展開後の Match がこの Tag を拾うか確認する。拾わないなら "
+                "Match を直すか、意図的破棄なら null output で明示する。",
+                FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_ROUTING,
+                FLUENT_APPLIES, c.label))
+        elif internal_input:
+            f.append(Finding(
+                "F011", "info", "内部メトリクス入力の Tag に行き先がない",
+                f"fluentbit_metrics 入力の Tag {tag} に一致する OUTPUT が"
+                "ない。内部メトリクスの欠落はログ損失と同列ではないため "
+                "info とした。メトリクスを収集する設計なら Match を合わせる。",
+                "意図的なら対応不要。収集するなら Match を合わせた OUTPUT を置く。",
+                FLUENT_MANUAL + "（Fluent Bit Metrics input）",
+                FLUENT_APPLIES, c.label))
+        else:
+            f.append(Finding(
+                "F011", "high", "Tag に一致する OUTPUT がない（データ削除）",
+                f"Tag {tag} はどの OUTPUT の Match（{patterns}）にも"
+                "一致し得ない。一致しない Tag のデータはルーティング時に"
+                "削除される（公式）。5.2.2 実測では Tag kube.app / "
+                "Match app.* で3件中0件配送、--dry-run は通過し警告も"
+                "出なかった。入力側の Tag 変更や OUTPUT 追加漏れで"
+                "起きやすい。",
+                "Tag か Match を合わせて行き先を作る。意図的に捨てる入力"
+                "なら Match を合わせた null output で明示する。別ファイルの"
+                "OUTPUT で拾っているなら、そのファイルも一緒に監査する"
+                "（@INCLUDE は自動で追う）。",
+                FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_ROUTING,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
+# --------------------------------------------------------------------------
+# Vector rules
+# --------------------------------------------------------------------------
+
+
+def _v008_finding(component: str = "") -> Finding:
+    return Finding(
+        "V008", "info", "retry_max_duration_secs の意味",
+        "これは総リトライ時間ではなく、リトライ間の待機（バックオフ間隔）の"
+        "上限（公式。既定30秒）。0.64.0 実測では retry_max_duration_secs=2・"
+        "送信先500で14秒間に12回試行が続き（間隔は約2秒以下）、総時間を"
+        "制限したつもりでも試行は止まらない。retry_attempts=2 の対照は"
+        "計3回で終了した。",
+        "総量を制限したい場合は retry_attempts と組み合わせる。",
+        VECTOR_REQUEST + "／" + OWN_MEASUREMENT_064 + "（間隔上限・総時間でない）",
+        VECTOR_APPLIES, component)
+
+
+# reduce: an idle group flushes when expire_after_ms (default 30000)
+# elapses, but a group that keeps receiving events never expires.
+# Only max_events / end_every_period_ms bound a hot group. Measured
+# 2026-12-22 on Vector 0.64.0 (the project measurement notes):
+# default idle flush at 30.3s; hot group (1 event/s, expire 2s) did not
+# flush for 8s; pending group lost on SIGKILL, flushed on SIGTERM;
+# ends_when never true still flushed on expiry.
+REDUCE_EXPIRE_MEDIUM_MS = 300_000
+
+
+def _v009_finding(expire_ms, expire_present: bool,
+                  component: str = "") -> Finding:
+    if expire_ms is not None and expire_ms > REDUCE_EXPIRE_MEDIUM_MS:
+        severity = "medium"
+        title = "reduce の expire_after_ms が大きい／ホットグループは無期限"
+        lead = (f"expire_after_ms={int(expire_ms)} が明示されており、"
+                f"アイドルなグループでも最大約{int(expire_ms // 1000)}秒"
+                "滞留する。")
+    elif expire_present and expire_ms is None:
+        severity = "low"
+        title = "reduce に件数／周期のフラッシュ上限がない"
+        lead = ("expire_after_ms はあるが実効値が読めない（プレースホルダ等）。"
+                "アイドルなグループはその期限で吐き出される。")
+    elif expire_ms is not None:
+        severity = "low"
+        title = "reduce に件数／周期のフラッシュ上限がない"
+        lead = (f"アイドルなグループは expire_after_ms={int(expire_ms)} で"
+                "吐き出される（0.64.0 実測）。")
+    else:
+        severity = "low"
+        title = "reduce に件数／周期のフラッシュ上限がない"
+        lead = ("アイドルなグループは expire_after_ms の既定30,000ms で"
+                "吐き出される（0.64.0 実測: 30.3秒でフラッシュ）。")
+    return Finding(
+        "V009", severity, title,
+        lead + "ただし更新が続くホットグループは期限が延び続け、"
+        "max_events / end_every_period_ms がないと無期限に滞留しうる"
+        "（1秒間隔投入・expire 2秒で8秒間フラッシュなしを実測）。"
+        "滞留分は SIGKILL／クラッシュで消え（実測）、ack 有効時はその"
+        "グループの ack も止まる。正常な SIGTERM ではフラッシュされる"
+        "（実測）。ends_when が真にならなくても期限で吐き出されるが、"
+        "ends_when 自体はホットグループの上限にはならない。",
+        "グループが熱くなりうるなら max_events か end_every_period_ms で"
+        "件数／周期の上限を付ける。短命グループ専用なら無視してよい。",
+        VECTOR_REDUCE + "（end_every_period_ms は0.39で追加）／"
+        + OWN_MEASUREMENT_064 + "（既定30秒・ホットグループ・SIGKILL損失）",
+        VECTOR_APPLIES, component)
+
+
+def _v016_findings(c: Component, dropped_consumers) -> list[Finding]:
+    """V016: remap drop paths with no DLQ (.dropped) wired.
+
+    Measured on Vector 0.64.0 (2026-12-22): the two defaults are
+    asymmetric. A fallible-call failure (parse_json!(...)) forwards the
+    original event by default (drop_on_error defaults to false) and is
+    dropped only with drop_on_error = true. An explicit abort drops
+    the event by default; only drop_on_abort = false forwards it.
+    reroute_dropped = true sends dropped events to <id>.dropped
+    instead of discarding them -- but only if something consumes it
+    (unwired is V013)."""
+    f: list[Finding] = []
+    cid = _vector_component_id(c)
+    dropped_id = f"{cid}.dropped"
+    reroute = _truthy(c.get("reroute_dropped") or "")
+    wired = any(inp == dropped_id
+                or ("*" in inp and _glob_match(inp, dropped_id))
+                for inp in dropped_consumers)
+    if reroute and wired:
+        return f  # DLQ exists; durability of that sink is its own rule
+    if reroute:
+        return f  # unwired .dropped: V013 high already covers it
+    source = c.get("source") or ""
+    has_abort = bool(re.search(r"\babort\b", source))
+    has_fallible = bool(re.search(r"[A-Za-z_]\w*!\s*\(", source))
+    if _truthy(c.get("drop_on_error") or ""):
+        f.append(Finding(
+            "V016", "medium",
+            "remap のエラー破棄に DLQ（.dropped）がない",
+            "drop_on_error = true のため、VRL 実行時エラー（parse_json! の"
+            "失敗等）のイベントは破棄される（0.64.0 実測: 既定では元の"
+            "イベントが素通りし、true で初めて消える）。reroute_dropped が"
+            "無いので失敗イベントの行き先もない。入力フォーマットが変わると"
+            "全量が無言で消えうる。破棄件数"
+            "（component_discarded_events_total 等）を監視しているなら"
+            "その旨を確認すること。",
+            "reroute_dropped = true にして <id>.dropped を DLQ sink に"
+            "接続するか、drop_on_error を外して素通り＋下流で処理する。"
+            "意図的破棄なら破棄メトリクスの監視を入れる。",
+            VECTOR_REMAP + "（drop_on_error / reroute_dropped）／"
+            + OWN_MEASUREMENT_REMAP,
+            VECTOR_APPLIES, c.label))
+    # abort drops by default; only explicit drop_on_abort = false
+    # forwards. Intentional filtering is the primary use, hence low.
+    if has_abort and (c.get("drop_on_abort") or "").lower() != "false":
+        explicit = _truthy(c.get("drop_on_abort") or "")
+        f.append(Finding(
+            "V016", "low",
+            "remap の abort 破棄に DLQ（.dropped）がない",
+            "VRL の abort は既定でイベントを破棄する（0.64.0 実測: "
+            "drop_on_abort 未設定でも消え、明示 false のときだけ元の"
+            "イベントが素通りする）。reroute_dropped が無いので、条件に"
+            "一致したイベントは回収できない。意図的フィルタ（ノイズ除外・"
+            "fail-closed なマスク等）なら正当だが、条件が「必須フィールド"
+            "欠落」型だと入力変化で全量喪失しうる。",
+            "意図的フィルタなら対応不要（破棄メトリクスの監視推奨）。"
+            "回収したいなら reroute_dropped = true ＋ <id>.dropped を"
+            "DLQ sink に接続する。",
+            VECTOR_REMAP + "（drop_on_abort / reroute_dropped）／"
+            + OWN_MEASUREMENT_REMAP,
+            VECTOR_APPLIES, c.label))
+    elif has_fallible and not _truthy(c.get("drop_on_error") or ""):
+        # Not a loss: the original event is forwarded unprocessed.
+        # Surface at info because unmasked/unparsed events leaking
+        # downstream is the mirror-image surprise.
+        f.append(Finding(
+            "V016", "info",
+            "remap の fallible 呼び出し失敗時は元イベントが素通りする",
+            "parse_json! 等の失敗は drop_on_error 既定（false）では破棄"
+            "されず、元のイベントが未加工のまま下流へ流れる（0.64.0 "
+            "実測）。損失ではないが、マスク・整形前の素のイベントが"
+            "sink に届く点に注意。",
+            "素通りでよいか確認する。落とすなら drop_on_error = true、"
+            "回収するなら reroute_dropped = true ＋ .dropped 接続。",
+            VECTOR_REMAP + "（drop_on_error）／" + OWN_MEASUREMENT_REMAP,
+            VECTOR_APPLIES, c.label))
+    return f
+
+
+def _retry_wait_estimate(attempts: int, initial: float, cap: float) -> float:
+    """Upper bound on total backoff wait: delays follow a Fibonacci
+    sequence from retry_initial_backoff_secs, each capped at
+    retry_max_duration_secs (official request docs). Full jitter is
+    the default, so the expected wait is roughly half of this."""
+    total, a, b = 0.0, 1, 1
+    for _ in range(max(0, attempts)):
+        total += min(initial * a, cap)
+        a, b = b, a + b
+    return total
+
+
+def _v017_findings(c: Component, debug_sink: bool,
+                   inherited: bool) -> list[Finding]:
+    """Finite retry window / retry_strategy none (candidate 10).
+
+    retry_attempts defaults to ~9.2e18 (effectively infinite); an
+    explicit small value turns a destination outage longer than the
+    backoff window into silent batch discard. Measured 0.64.0: a
+    500-returning http sink dropped the batch after 1/3/6 attempts
+    for retry_attempts 0/2/5, attempts=2 exhausting in ~0.3s under
+    full jitter. retry_strategy {type: none} (sink level, v0.56+)
+    dropped after 1 attempt; the string form failed validate, and
+    request.retry_strategy was ignored with a warning."""
+    downgrade = "info" if (debug_sink or inherited) else None
+    strategy_type = (c.get("retry_strategy.type") or "").strip().lower()
+    strategy_raw = c.get("retry_strategy")
+    if _is_placeholder(strategy_type) or _is_placeholder(strategy_raw):
+        return [Finding(
+            "V017", "info", "retry_strategy はプレースホルダ",
+            "実効値不明。none だとリトライ対象エラーでも1回でバッチが"
+            "破棄される（0.64.0 実測）ため、展開後の値を確認すること。",
+            "展開後の値が none でないか確認する。",
+            VECTOR_REQUEST + "（retry_strategy）／" + OWN_MEASUREMENT_RETRY_GRACE,
+            "Vector 0.56-0.64（retry_strategy は0.56で追加）", c.label)]
+    if strategy_type == "none":
+        return [Finding(
+            "V017", downgrade or "high",
+            "retry_strategy = none（リトライなしで破棄）",
+            "retry_strategy none では 5xx・接続失敗・timeout でも"
+            "リトライされず、バッチが1回で破棄される（0.64.0 実測: "
+            "500 応答で1回のみ試行し dropping the request）。"
+            "送信先の短い障害・再起動でもその間のログが消える。",
+            "意図的な best-effort でなければ retry_strategy を外す"
+            "（既定 default）か、破棄を許容する設計として明記し"
+            "破棄メトリクスを監視する。",
+            VECTOR_REQUEST + "（retry_strategy）／" + OWN_MEASUREMENT_RETRY_GRACE,
+            "Vector 0.56-0.64（retry_strategy は0.56で追加）", c.label)]
+    if (strategy_raw or "").strip().lower() == "none":
+        return [Finding(
+            "V017", downgrade or "medium",
+            "retry_strategy の文字列記法（読み込み拒否の可能性）",
+            "retry_strategy: none の文字列記法は http sink では "
+            "vector validate が終了コード78で拒否した（0.64.0 実測）。"
+            "正しくは retry_strategy: {type: none} だが、それは"
+            "リトライなし破棄そのもの（V017 high 相当）。sink や"
+            "バージョンにより扱いが違うため medium とした。",
+            "リトライを止めたい意図か確認する。止めるなら "
+            "{type: none} 形式で明示し破棄を許容する設計にする、"
+            "止めないならこの行を外す。",
+            VECTOR_REQUEST + "（retry_strategy）／" + OWN_MEASUREMENT_RETRY_GRACE,
+            "Vector 0.56-0.64（retry_strategy は0.56で追加）", c.label)]
+    if c.has_suffix("request.retry_strategy") or \
+            "request.retry_strategy.type" in c.props:
+        return [Finding(
+            "V017", "low",
+            "request 配下の retry_strategy は無視される",
+            "retry_strategy は sink 直下の設定で、request 配下に書くと"
+            "無視され警告のみになる（0.64.0 実測: ignored configuration "
+            "field）。リトライを止めた／変えたつもりで効いていない。",
+            "sink 直下へ移すか、不要なら外す。none にする場合は"
+            "リトライなし破棄になる点に注意する。",
+            VECTOR_REQUEST + "（retry_strategy）／" + OWN_MEASUREMENT_RETRY_GRACE,
+            "Vector 0.56-0.64（retry_strategy は0.56で追加）", c.label)]
+    attempts_raw = c.get("request.retry_attempts", "retry_attempts")
+    if attempts_raw is None:
+        return []
+    if _is_placeholder(attempts_raw):
+        return [Finding(
+            "V017", "info", "retry_attempts はプレースホルダ",
+            "実効値不明。小さい値だと送信先障害がリトライ窓を超えた"
+            "時点でバッチが破棄されるため、展開後の値を確認すること。",
+            "展開後の値と backoff から総リトライ窓を見積もる。",
+            VECTOR_REQUEST + "（retry_attempts）／" + OWN_MEASUREMENT_RETRY_GRACE,
+            VECTOR_APPLIES, c.label)]
+    attempts = _to_float(attempts_raw)
+    if attempts is None or attempts > 1000:
+        return []
+    initial = _to_float(c.get("request.retry_initial_backoff_secs",
+                              "retry_initial_backoff_secs")) or 1.0
+    cap = _to_float(c.get("request.retry_max_duration_secs",
+                          "retry_max_duration_secs")) or 30.0
+    wait = _retry_wait_estimate(int(attempts), initial, cap)
+    if wait > 60:
+        return []
+    severity = downgrade or ("high" if wait <= 10 else "medium")
+    return [Finding(
+        "V017", severity,
+        "retry_attempts が有限で小さい（障害が窓を超えると破棄）",
+        f"retry_attempts={int(attempts)} の総バックオフ待ちは最大でも"
+        f"約{wait:.0f}秒（Fibonacci 列・間隔上限{cap:g}秒、full jitter "
+        "既定では期待値はその約半分）。既定は約9.2×10^18回＝実質無限"
+        "なので、明示した有限値は「この窓を超える送信先障害では"
+        "バッチを捨てる」という宣言になる（0.64.0 実測: attempts=2 は"
+        "約0.3秒で使い切り破棄、attempts=5 でも約6秒）。",
+        "意図的な上限か確認する。poison payload 対策なら破棄メトリクス"
+        "監視とセットにし、そうでなければ外す（実質無限に戻る）か、"
+        "想定障害時間より窓が長くなる値にする。",
+        VECTOR_REQUEST + "（retry_attempts / backoff 既定値）／"
+        + OWN_MEASUREMENT_RETRY_GRACE,
+        VECTOR_APPLIES, c.label)]
+
+
+# Sink options documented (or measured) as event-field templates.
+# A missing field drops the event, except loki/gcp labels.* where the
+# event is delivered without the label (measured 0.64.0 for loki).
+# Options not in this list (bucket, container_name, ...) are literal:
+# flagging {{ }} there would be a false positive.
+_TEMPLATE_DROP_KEYS = frozenset({
+    "path", "key_prefix", "bulk.index", "index", "topic", "uri",
+    "group_name", "stream_name", "tenant_id", "table", "database",
+    "channel", "queue", "subject", "ssekms_key_id", "sourcetype",
+    "stream", "routing_key", "exchange", "filename", "prefix",
+})
+_TEMPLATE_DEGRADE_PREFIXES = ("labels.",)
+_TEMPLATE_DROP_PREFIXES = ("structured_metadata.", "headers.",
+                           "request.headers.", "tags.", "metadata.")
+_HELM_TOP = frozenset({"values", "chart", "release", "files",
+                       "capabilities", "template"})
+_TEMPLATE_REF = re.compile(
+    r"(?<!\\)\{\{\s*\.?\s*"
+    r"([A-Za-z_@][\w@]*(?:\.(?:[A-Za-z_@][\w@]*|\"[^\"]+\"))*"
+    r"|\"[^\"]+\"(?:\.(?:[A-Za-z_@][\w@]*|\"[^\"]+\"))*)"
+    r"\s*\}\}")
+_STANDARD_FIELDS = frozenset({"host", "message", "timestamp",
+                              "source_type"})
+_K8S_META_FIELDS = frozenset({
+    "pod_name", "pod_namespace", "container_name", "container_image",
+    "pod_uid", "pod_node_name"})
+
+
+def _template_refs(value: str):
+    refs = []
+    for m in _TEMPLATE_REF.finditer(value or ""):
+        ref = m.group(1).replace('"', "")
+        if ref.split(".")[0].lower() in _HELM_TOP:
+            continue  # Helm placeholder, not an event field
+        if ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _remap_field_state(source: str, field: str):
+    """(state, payload_unknown) for one field in one remap source.
+    state: assigned | conditional | deleted | absent.
+    `if !exists(.x) { .x = ... }` is the official default pattern and
+    counts as assigned. `. = parse_json!(...)` whole-event replace
+    makes payload fields unknowable statically."""
+    top = field.split(".")[0]
+    state = "absent"
+    payload_unknown = bool(re.search(r"(?m)^\s*\.\s*=(?!=)", source))
+    depth = 0
+    guard = False
+    for raw in source.splitlines():
+        line = raw.strip()
+        if re.search(r"if\s+!exists\(\s*\." + re.escape(top) + r"\b",
+                     line):
+            guard = True
+        if re.search(r"\bdel\(\s*\." + re.escape(top) + r"\b", line):
+            state = "deleted"
+        m = re.match(r"\.([A-Za-z_@][\w@]*)"
+                     r"((?:\.[A-Za-z_@][\w@]*)*)\s*(\?\?=|=(?!=))", line)
+        if m and m.group(1) == top:
+            if depth == 0 or guard:
+                state = "assigned"
+            elif state != "assigned":
+                state = "conditional"
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            depth, guard = 0, False
+    return state, payload_unknown
+
+
+def _v018_findings(c: Component, comps, debug_sink: bool,
+                   inherited: bool) -> list[Finding]:
+    """V018: sink template references a field nothing guarantees.
+
+    Official docs: a missing template field logs an error and drops
+    the event; there is no fallback syntax. Measured 0.64.0: file
+    path and http uri/headers drop, loki labels only warn and deliver
+    without the label, null renders as "<null>". Severity is staged
+    by what the upstream graph proves: unconditional remap assignment
+    (or a standard field from file/kubernetes_logs) is clean,
+    conditional assignment / payload-parsed fields are lower, and a
+    field nothing assigns from a known source is high."""
+    refs = {}  # field -> (drop_bool, [prop keys], uri_authority_bool)
+    for key, value in c.props.items():
+        if "{{" not in str(value):
+            continue
+        degrade = key.startswith(_TEMPLATE_DEGRADE_PREFIXES)
+        drop = (key in _TEMPLATE_DROP_KEYS
+                or key.rsplit(".", 1)[-1] in _TEMPLATE_DROP_KEYS
+                or key.startswith(_TEMPLATE_DROP_PREFIXES))
+        if not (degrade or drop):
+            continue
+        for ref in _template_refs(str(value)):
+            authority = bool(
+                key.rsplit(".", 1)[-1] == "uri"
+                and re.search(r"://[^/]*\{\{", str(value)))
+            prev = refs.get(ref)
+            if prev is None:
+                refs[ref] = (drop, [key], authority)
+            else:
+                refs[ref] = (prev[0] or drop, prev[1] + [key],
+                             prev[2] or authority)
+    if not refs:
+        return []
+    # Upstream graph: walk inputs back through transforms to sources.
+    by_id = {}
+    for comp in comps:
+        by_id.setdefault(_vector_component_id(comp), comp)
+    upstream, seen, stack = [], set(), list(_vector_inputs(c) or [])
+    unknown_upstream = not stack or any(
+        _is_placeholder(i) for i in stack)
+    while stack:
+        inp = stack.pop()
+        base = inp.split(".")[0]
+        comp = by_id.get(base)
+        if comp is None or base in seen:
+            if comp is None and "*" not in inp \
+                    and not _is_placeholder(inp):
+                unknown_upstream = True
+            continue
+        seen.add(base)
+        upstream.append(comp)
+        if comp.kind == "transform":
+            stack.extend(_vector_inputs(comp) or [])
+    sources = [u for u in upstream if u.kind == "source"]
+    remaps = [u for u in upstream if u.kind == "transform"
+              and (u.get("type") or "").lower() == "remap"]
+    source_types = {(u.get("type") or "").lower() for u in sources}
+    payload_source = any(
+        (u.get("decoding.codec") or "").lower() in ("json", "avro",
+                                                    "protobuf")
+        for u in sources)
+    f: list[Finding] = []
+    for field, (drop, keys, authority) in sorted(refs.items()):
+        top = field.split(".")[0]
+        states = [_remap_field_state(u.get("source") or "", field)
+                  for u in remaps]
+        payload_unknown = payload_source or any(p for _, p in states)
+        state = ("assigned" if any(s == "assigned" for s, _ in states)
+                 else "conditional"
+                 if any(s == "conditional" for s, _ in states)
+                 else "deleted"
+                 if any(s == "deleted" for s, _ in states) else "absent")
+        standard = (
+            (top in _STANDARD_FIELDS
+             and source_types & {"file", "kubernetes_logs"})
+            or (top == "file"
+                and source_types & {"file", "kubernetes_logs"}))
+        k8s_meta = (top == "kubernetes"
+                    and field.split(".")[1:2]
+                    and field.split(".")[1] in _K8S_META_FIELDS
+                    and "kubernetes_logs" in source_types)
+        if state == "assigned" and not authority:
+            continue
+        if standard and state != "deleted" and not payload_unknown:
+            continue
+        if authority:
+            severity = "low"
+            reason = ("URI authority 内のテンプレート参照は v0.58 以降 "
+                      "validate が拒否するが、v0.57 以前では全イベントが"
+                      "黙って破棄されていた。対象バージョンを確認すること。")
+        elif state == "conditional":
+            severity = "medium" if drop else "low"
+            reason = ("上流 remap の代入が条件付き（if の中だけ等）で、"
+                      "条件を満たさないイベントにはこのフィールドが無い。")
+        elif state == "deleted":
+            severity = "high" if drop else "medium"
+            reason = "上流 remap で del() されており、参照時点でフィールドが無い。"
+        elif top == "kubernetes" and "kubernetes_logs" in source_types \
+                and not k8s_meta:
+            severity = "medium" if drop else "low"
+            reason = ("kubernetes 配下でも pod_labels 等はラベルが無い "
+                      "pod では欠落する条件付きフィールドで、全 pod に"
+                      "付く保証は設定内に見えない。")
+        elif k8s_meta:
+            severity = "low"
+            reason = ("kubernetes メタデータは通常付くが、v0.57 以前は "
+                      "pod が見つからない場合にメタデータ無しで送られる"
+                      "ことがあった。pod_labels 配下はラベルが無い pod "
+                      "では欠落する。")
+        elif payload_unknown:
+            severity = "low" if drop else "info"
+            reason = ("フィールドは入力ペイロード由来とみられ静的には"
+                      "保証できない。typo や入力フォーマット変化で"
+                      "欠落した分だけが消える。")
+        elif unknown_upstream or not sources \
+                or source_types <= {"vector"}:
+            severity = "medium" if drop else "low"
+            reason = ("上流（別ファイル／上流 agent 等）が監査対象内で"
+                      "確認できず、このフィールドが常時付く保証が見えない。")
+        else:
+            severity = "high" if drop else "medium"
+            reason = ("監査対象内の上流 source / remap のどこでもこの"
+                      "フィールドを代入しておらず、標準フィールドでも"
+                      "ないため、全イベントで欠落する可能性が高い。")
+        if debug_sink or inherited:
+            severity = "info"
+        outcome = ("フィールドが無いイベントはエラーとなり破棄される"
+                   "（0.64.0 実測: file path / http uri・headers で "
+                   "component_events_dropped、終了コード0）。"
+                   if drop else
+                   "フィールドが無い場合、ラベルだけが省略されて配送"
+                   "される（0.64.0 実測: loki labels は WARN のみ）。"
+                   "宛先側では別ストリーム／検索漏れとして実質見えなくなる。")
+        f.append(Finding(
+            "V018", severity,
+            f"sink テンプレート参照フィールド '{field}' の保証がない",
+            f"{', '.join(sorted(set(keys)))} が {{{{ {field} }}}} を参照"
+            f"している。{reason}{outcome}"
+            "テンプレートにフォールバック記法は無い"
+            "（{{ field | default: ... }} は validate 終了コード78、"
+            "0.64.0 実測）。null 代入は \"<null>\" と描画され欠落には"
+            "ならない。",
+            "上流 remap で既定値を保証する"
+            f"（if !exists(.{top}) {{ .{top} = \"unknown\" }} が公式推奨"
+            "パターン）か、テンプレート参照を外す。意図的に任意"
+            "フィールドで振り分ける設計なら、欠落分が消える／ラベル"
+            "無しになることを明記し template_failed メトリクスを監視する。",
+            VECTOR_TEMPLATES + "（Missing fields / Fallback values）／"
+            + OWN_MEASUREMENT_TEMPLATE,
+            VECTOR_APPLIES, c.label))
+    return f
+
+
+VECTOR_SAMPLE = "https://vector.dev/docs/reference/configuration/transforms/sample/"
+VECTOR_THROTTLE = "https://vector.dev/highlights/2021-11-12-event-throttle-transform/"
+# Reproduced 2026-12-22 (20:30 session): Vector 0.64.0 dedupe with
+# fields.match = ["tenant"] and no tenant on any event passed only
+# the first of three distinct events (missing == missing counts as
+# duplicate). Fluent Bit 5.2.2 grep: Regex on a missing field drops
+# the record, Exclude on a missing field passes it. Sample ratio 0
+# and throttle threshold 0 are rejected by validate (exit 78), so
+# they are not rules.
+OWN_MEASUREMENT_DISCARD = "自社実測（2026-12-22、Vector 0.64.0 / Fluent Bit 5.2.2 実バイナリ再現）"
+_LOW_CARDINALITY = frozenset({"level", "severity", "status", "host",
+                              "service", "env", "environment"})
+
+
+def _v019_findings(c: Component) -> list[Finding]:
+    """V019: discard-type transforms at extreme / structural settings.
+
+    Intentional discard itself is not a finding (sample/throttle/
+    filter are designed to drop, with no dropped-side output). Only
+    settings where the discard is plausibly unintended are flagged:
+    extreme keep rates, and dedupe keyed on fields that collapse
+    distinct events when missing or low-cardinality (measured)."""
+    ttype = (c.get("type") or "").lower()
+    f: list[Finding] = []
+    has_exclude = any(k == "exclude" or k.startswith("exclude.")
+                      for k in c.props)
+    if ttype == "sample" and not has_exclude:
+        ratio = _to_float(c.get("ratio"))
+        rate = _to_float(c.get("rate"))
+        keep = ratio if ratio is not None else (
+            1.0 / rate if rate else None)
+        if keep is not None and 0 < keep <= 0.01:
+            f.append(Finding(
+                "V019", "medium" if keep <= 0.001 else "low",
+                "sample の保持率が極端に小さい",
+                f"保持率は約{keep:.2%}で、残りは破棄される。sample には"
+                "落ちた側の出力がなく回収できない。ratio は保持率"
+                "（rate は「N件に1件保持」）で、破棄率と取り違えると"
+                "意図と逆の全量近くが消える。exclude 条件も無いため、"
+                "エラー等の重要イベントも同じ率で落ちる。",
+                "意図した保持率か確認する。重要イベントは exclude で"
+                "常時通過させ、破棄メトリクス"
+                "（component_discarded_events_total、intentional=true）"
+                "を監視する。",
+                VECTOR_SAMPLE + "（ratio / rate / exclude）",
+                VECTOR_APPLIES, c.label))
+    elif ttype == "throttle" and not has_exclude \
+            and not c.get("key_field"):
+        threshold = _to_float(c.get("threshold"))
+        window = _to_float(c.get("window_secs"))
+        if threshold and window and threshold / window <= 1 / 60:
+            f.append(Finding(
+                "V019", "low", "throttle の許容レートが極端に小さい",
+                f"許容は {threshold:g} 件 / {window:g} 秒（全体で1"
+                "バケット、key_field なし）で、超過分は破棄され落ちた"
+                "側の出力はない。障害時に流量が増えるほど、要るログの"
+                "大半がここで消える形になる。",
+                "意図した上限か確認する。キー別に分けるなら key_field、"
+                "重要イベントを通すなら exclude を付け、破棄メトリクス"
+                "を監視する。",
+                VECTOR_THROTTLE + "（threshold / window_secs）",
+                VECTOR_APPLIES, c.label))
+    elif ttype == "dedupe":
+        match_raw = c.get("fields.match") or ""
+        match = [x.strip().strip("\"'") for x in
+                 match_raw.strip("[]").split(",") if x.strip()]
+        if match:
+            low_card = len(match) == 1 and match[0].lower() \
+                in _LOW_CARDINALITY
+            f.append(Finding(
+                "V019", "low",
+                "dedupe のキーが欠落・低カーディナリティで潰れうる",
+                f"fields.match = {match} で重複判定する。キー"
+                "フィールドが全イベントで欠落すると「欠落同士＝一致」"
+                "となり、2件目以降が全て重複として破棄される"
+                "（0.64.0 実測: tenant 欠落の異なる3件中1件のみ通過）。"
+                + ("単一の低カーディナリティ項目だけのキーでは、"
+                   "別イベントが大量に潰れる。" if low_card else ""),
+                "キーフィールドが全イベントに付く保証（上流 remap の"
+                "既定値代入等）を確認し、識別子として十分な項目を"
+                "組み合わせる。破棄メトリクスを監視する。",
+                OWN_MEASUREMENT_DISCARD + "（dedupe 欠落キー）",
+                VECTOR_APPLIES, c.label))
+    elif ttype == "filter":
+        f.append(Finding(
+            "V019", "info", "filter の不一致イベントに行き先がない",
+            "filter は condition 不一致を破棄し、remap のような "
+            ".dropped 出力は接続できない。条件が「必須フィールド"
+            "欠落」型だと入力変化で全量喪失しうる。",
+            "意図的フィルタなら対応不要（破棄メトリクス監視推奨）。"
+            "落とした側を残すなら route + _unmatched へ書き換える。",
+            VECTOR_ROUTE + "（filter との対比）／"
+            + OWN_MEASUREMENT_DISCARD,
+            VECTOR_APPLIES, c.label))
+    return f
+
+
+def _audit_vector_components(comps, global_ack: bool,
+                             global_ack_bool: bool = False) -> list[Finding]:
+    f: list[Finding] = []
+    # Inputs that consume a remap's .dropped port (exact or wildcard), so
+    # V016 does not flag a DLQ that is actually wired. An unwired
+    # reroute_dropped port is V013's finding, not V016's.
+    dropped_consumers = []
+    for c in comps:
+        if c.kind in ("transform", "sink"):
+            dropped_consumers.extend(_vector_inputs(c) or [])
+    for c in comps:
+        if c.props.get("_duplicate_definition") or \
+                c.props.get("_duplicate_key"):
+            f.append(Finding(
+                "G002", "high",
+                "コンポーネント／キーの重複定義（Vector が読み込み拒否）",
+                "同じコンポーネント名または同じキーが1つの設定内に"
+                "複数回定義されている。Vector 0.64.0 の validate は "
+                "duplicate entry として読み込みを拒否する（実測、"
+                "終了コード78）ため、この設定はそのままでは起動"
+                "しない。定義をマージして監査すると、安全な前定義が"
+                "危険な後定義を隠して「問題なし」に見えるため、"
+                "監査不完全として high にする。",
+                "重複した定義を1つに統合し、意図した値だけを残して"
+                "から再監査する。",
+                OWN_MEASUREMENT_DUP, "Vector 0.64（実測）", c.label))
+    if global_ack_bool:
+        f.append(Finding("V011", "medium", "acknowledgements の bool 省略記法",
+                         "global の acknowledgements = true は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object）。アップグレードでパイプライン自体が起動しなくなる。",
+                         "acknowledgements.enabled = true のオブジェクト形式に書き換える。",
+                         OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
+    for c in comps:
+        if c.kind == "source":
+            stype = (c.get("type") or "").lower()
+            paths = " ".join(str(v) for v in c.props.values())
+            k8s_logs = stype == "kubernetes_logs" or (
+                stype == "file" and "/var/log/containers" in paths)
+            if k8s_logs:
+                cooldown = c.get("glob_minimum_cooldown_ms")
+                ms = _to_float(cooldown)
+                # kubernetes_logs defaults to 60000ms; plain file
+                # defaults to 1000ms, so only an explicit large value
+                # is a finding there.
+                if (stype == "kubernetes_logs" and cooldown is None) or                         (ms is not None and ms > 5000):
+                    eff = "既定60,000ms" if cooldown is None else f"{int(ms)}ms"
+                    f.append(Finding(
+                        "V015", "medium",
+                        "ファイル発見間隔が長くローテーションで消えうる",
+                        f"glob_minimum_cooldown_ms は{eff}。kubelet は約10MiBで"
+                        "ローテーションし数ファイルしか保持しないため、忙しい Pod "
+                        "では発見前にファイルが消える。実測では既定60秒で約62%が"
+                        "エラーなく失われ、1〜2秒に下げると全量配送された。"
+                        "障害時に要るログほど流量が多く消えやすい。",
+                        "glob_minimum_cooldown_ms を 1000〜2000 程度に下げる。"
+                        "CPU 負荷とのトレードオフは実測で確認する。",
+                        VECTOR_FILE_SOURCE + "（glob_minimum_cooldown_ms）／"
+                        + DISCOVERY_MEASUREMENT,
+                        VECTOR_APPLIES, c.label))
+            continue
+        if c.kind == "transform":
+            ttype = (c.get("type") or "").lower()
+            if ttype == "reduce" and not (
+                    c.has_suffix("end_every_period_ms")
+                    or c.has_suffix("max_events")):
+                expire_raw = c.get("expire_after_ms")
+                f.append(_v009_finding(_to_float(expire_raw),
+                                       expire_raw is not None, c.label))
+            if ttype == "remap":
+                f.extend(_v016_findings(c, dropped_consumers))
+            f.extend(_v019_findings(c))
+            continue
+        if c.kind != "sink":
+            continue
+        ack_bool = (c.get("acknowledgements") or "").lower() in ("true", "false")
+        if ack_bool or (c.get("healthcheck") or "").lower() in ("true", "false"):
+            f.append(Finding("V011", "medium", "acknowledgements / healthcheck の bool 省略記法",
+                             "acknowledgements = true や healthcheck = false のような bool 省略記法は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object）。アップグレードでパイプライン自体が起動しなくなる。",
+                             "acknowledgements.enabled = true / healthcheck.enabled = false のオブジェクト形式に書き換える。",
+                             OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
+        sink_type = (c.get("type") or "").lower()
+        if sink_type == "blackhole":
+            # Intentional discard by design; durability rules would be
+            # pure noise. Surface it once at info in case it was left in
+            # a production config by accident.
+            f.append(Finding("V012", "info", "blackhole sink（意図的破棄）",
+                             "blackhole はイベントをどこにも送らないデバッグ用 sink。ack/バッファの耐久性ルールは適用しない。本番設定に残っていないかだけ確認する。",
+                             "意図した破棄なら対応不要。本番経路なら実 sink に差し替える。",
+                             VECTOR_COMPONENTS + "（Blackhole sink）",
+                             VECTOR_APPLIES, c.label))
+            continue
+        # console is usually a debug side-output next to a real sink;
+        # flagging it high breaks CI on otherwise-safe configs. Downgrade
+        # to info, but say when to treat it as high anyway.
+        # statsd: fire-and-forget metrics (UDP has no delivery ack at
+        # all; TCP mode still has no application-level ack). Demanding
+        # disk buffer + ack at high is a false positive. Other metrics
+        # sinks (datadog_metrics, prometheus_remote_write, ...) are
+        # push/HTTP delivery with ack support, so they stay high.
+        debug_sink = sink_type in ("console", "prometheus_exporter",
+                                   "statsd")
+        durability_severity = "info" if debug_sink else "high"
+        if sink_type == "console":
+            debug_note = ("console sink はデバッグ併用が多いため info に格下げした。"
+                          "プラットフォームが stdout を回収する本番経路なら high として扱うこと。")
+        elif sink_type == "statsd":
+            debug_note = ("statsd は fire-and-forget のメトリクス配送で、UDP では配送確認自体が"
+                          "成立しないため耐久性ルールは info とした。欠落が許容できないメトリクスは"
+                          "配送型 sink（prometheus_remote_write 等）を使うこと。")
+        elif sink_type == "prometheus_exporter":
+            debug_note = ("prometheus_exporter はスクレイプ型メトリクス公開 sink のため耐久性ルールは info とした。"
+                          "メトリクス欠落が許容できない場合は prometheus_remote_write 等の配送型 sink を使うこと。")
+        else:
+            debug_note = ""
+        inherited = c.get("_inherited_unknown") == "true"
+        inherited_note = ("ただしこの sink は YAML アンカー／マージキーで値を継承しており、"
+                          "実効値が監査対象内で見えないため info とした。アンカー定義側で"
+                          "buffer/ack が設定されているか確認すること。" if inherited else "")
+        ack_on = (global_ack or global_ack_bool
+                  or _truthy(c.get("acknowledgements.enabled") or "")
+                  or (c.get("acknowledgements") or "").lower() == "true")
+        if not ack_on:
+            ack_placeholder = _is_placeholder(c.get("acknowledgements.enabled"))
+            f.append(Finding("V001", "info" if (ack_placeholder or inherited) else durability_severity,
+                             "acknowledgements が有効でない",
+                             "ack無効では送信元は受理応答で完了とみなすが、チャネル滞留分（sinkあたり約8,000件＋変換段）がkill/再起動で無言に消える。ackはメモリ膨張の防壁でもある。" + debug_note
+                             + ("ただし値はプレースホルダで、実効値は監査時点では不明なため info とした。展開後の値が true か確認すること。"
+                                if ack_placeholder else "") + inherited_note,
+                             "sink単位（またはglobal）で acknowledgements.enabled = true を設定する。source側の旧設定は0.21でsinkへ移動し0.64で削除された。送信側タイムアウトは最遅グループ到達時間より長くする。",
+                             VECTOR_GUARANTEES, "Vector 0.21-0.64", c.label))
+        buffer_type = (c.get("buffer.type") or "memory").lower()
+        disk_buffer = buffer_type == "disk"
+        if not disk_buffer:
+            buffer_placeholder = _is_placeholder(c.get("buffer.type"))
+            f.append(Finding("V002", "info" if (buffer_placeholder or inherited) else durability_severity,
+                             "メモリバッファ使用",
+                             "buffer既定はmemory（500イベント）で、未設定でもメモリバッファになる。プロセス異常終了で滞留分が全て消える。ディスクバッファなら損失は重複（数バッチ）に変換できる。" + debug_note
+                             + ("ただし buffer.type はプレースホルダで実効値は不明なため info とした。展開後の値が disk か確認すること。"
+                                if buffer_placeholder else "") + inherited_note,
+                             "buffer.type = \"disk\" にし、max_size は実効容量が max_size-128MiB になる前提で決める。",
+                             VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+        if (c.get("buffer.when_full") or "").lower() == "drop_newest":
+            f.append(Finding("V003", "info" if debug_sink else "medium", "when_full = drop_newest",
+                             "バッファ満杯時に新しいイベントを捨てる。受理応答は成功のままなので送信元からは見えない。",
+                             "損失を許容する設計か確認。許容しないなら block＋ack、または容量増。破棄メトリクスを監視する。",
+                             VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+        max_size = _parse_size_value(c.get("buffer.max_size", "max_size"))
+        if disk_buffer and max_size is None:
+            max_placeholder = _is_placeholder(c.get("buffer.max_size", "max_size"))
+            f.append(Finding("V010", "info" if (max_placeholder or inherited) else "medium",
+                             "disk buffer に max_size がない",
+                             "diskバッファの max_size は必須項目。無い設定は起動時エラーになるか、意図しない容量で動く。"
+                             + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値が公式最小以上か確認すること。"
+                                if max_placeholder else ""),
+                             "max_size を明示する（公式最小は約256MiB、実効容量は max_size-128MiB で見積もる）。",
+                             VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+        if max_size is not None:
+            eff = max_size - VECTOR_SEGMENT_RESERVATION
+            if max_size < VECTOR_DISK_MIN_BYTES:
+                f.append(Finding("V004", "high", "disk buffer max_size が公式最小未満",
+                                 f"max_size={max_size/1024**2:.0f}MiB は公式最小（約256MiB = {VECTOR_DISK_MIN_BYTES} bytes）未満。次セグメント予約128MiBを引いた実効容量もほぼ無い。",
+                                 "max_size を最低でも 512MiB 以上にし、実効容量 = max_size-128MiB で見積もる。",
+                                 VECTOR_BUFFERING + "（最小値）／" + OWN_MEASUREMENT + "（実効容量）",
+                                 VECTOR_APPLIES, c.label))
+            elif max_size <= 512 * 1024**2:
+                f.append(Finding("V004", "medium", "disk buffer 実効容量に注意",
+                                 f"max_size={max_size/1024**2:.0f}MiB の実効容量は約{eff/1024**2:.0f}MiB。利用率メトリクスは満杯でも100%に届かない場合がある。",
+                                 "容量アラートは利用率%ではなく絶対残量で張る。",
+                                 OWN_MEASUREMENT, VECTOR_APPLIES, c.label))
+        dec = _to_float(c.get("request.adaptive_concurrency.decrease_ratio", "request.adaptive.decrease_ratio",
+                               "adaptive.decrease_ratio", "decrease_ratio"))
+        if dec is not None and not (0 < dec < 1):
+            f.append(Finding("V005", "medium", "decrease_ratio が値域外（公式: 0<値<1）",
+                             "公式値域外だが vector validate は通る（0.64.0 実測）。前身実験のストール症状は 0.64.0 の再現テスト（500リトライ／レイテンシ増加、0 と 1.5）では再現しなかった。未定義動作のリスクとして残す。",
+                             "decrease_ratio を 0<値<1 に収める（既定0.9）。CIで値域チェックを入れる。",
+                             VECTOR_REQUEST + "（値域・既定値）／" + OWN_MEASUREMENT_064 + "（validate通過・症状未再現）",
+                                 VECTOR_APPLIES, c.label))
+        alpha = _to_float(c.get("request.adaptive_concurrency.ewma_alpha", "request.adaptive.ewma_alpha",
+                                 "adaptive.ewma_alpha", "ewma_alpha"))
+        if alpha is not None and not (0 < alpha < 1):
+            f.append(Finding("V006", "high", "ewma_alpha が値域外（公式: 0<値<1）",
+                             "ewma_alpha=1.5＋レイテンシ変動で Duration 変換 panic（cannot convert float seconds to Duration: NaN）し、終了コード0で停止した（0.64.0 実測、300件中3件のみ配送）。終了コード監視をすり抜ける。alpha=0 では同条件で panic しなかったが公式値域外。",
+                             "ewma_alpha を 0<値<1 に収める（既定0.4）。ERRORログと配送レートで監視する。",
+                             VECTOR_REQUEST + "（値域・既定値）／" + OWN_MEASUREMENT_064 + "（panic・終了コード0）",
+                                 VECTOR_APPLIES, c.label))
+        init = _to_float(c.get("request.adaptive_concurrency.initial_concurrency", "request.adaptive.initial_concurrency",
+                                "adaptive.initial_concurrency", "initial_concurrency"))
+        if init is not None and init == 0:
+            f.append(Finding("V007", "high", "initial_concurrency = 0",
+                             "並行度上限0でデッドロックする。正常な送信先でも配送0件、シャットダウンも完了せず SIGTERM が必要だった（0.64.0 実測）。vector validate は通る。",
+                             "initial_concurrency を1以上にする（未指定時の既定は1）。",
+                             VECTOR_REQUEST + "（既定値）／" + OWN_MEASUREMENT_064 + "（デッドロック）",
+                             "Vector 0.32-0.64（initial_concurrency は0.32で追加）", c.label))
+        if c.has_suffix("retry_max_duration_secs"):
+            f.append(_v008_finding(c.label))
+        f.extend(_v017_findings(c, debug_sink, inherited))
+        f.extend(_v018_findings(c, comps, debug_sink, inherited))
+        if sink_type in ("elasticsearch", "opensearch"):
+            rrp = c.get("request_retry_partial")
+            if rrp is None or not _truthy(rrp):
+                explicit = rrp is not None and not _is_placeholder(rrp)
+                f.append(Finding(
+                    "V014", "info" if _is_placeholder(rrp) else
+                    ("medium" if explicit else "high"),
+                    "request_retry_partial が有効でない（ES 部分失敗が消える）",
+                    "bulk 応答が HTTP 200 でも一部ドキュメントだけ失敗"
+                    "（es_rejected_execution_exception 等）する partial failure は、"
+                    "request_retry_partial（既定 false）が有効でないと再送されず、"
+                    "その分だけ無言で消える。本番で約79,000件が静かに落ちた事例"
+                    "報告がある。ES が圧迫している時＝一番ログが欲しい時に落ちる。"
+                    + ("明示的に false のため、重複回避の意図的選択の可能性を"
+                       "考え medium とした。" if explicit else
+                       "未設定は既定 false の罠を知らない可能性が高いため high とした。"),
+                    "request_retry_partial = true にする。再送で重複しうるため、"
+                    "id_key で決定的なドキュメント ID を付けて冪等化する。",
+                    VECTOR_ES + "（request_retry_partial）",
+                    VECTOR_APPLIES, c.label))
+            elif _truthy(rrp) and not c.get("id_key"):
+                f.append(Finding(
+                    "V014", "low",
+                    "request_retry_partial 有効だが id_key がない",
+                    "部分失敗の再送自体は有効だが、決定的なドキュメント ID "
+                    "（id_key）がないと再送分が重複しうる（0.49 未満では "
+                    "bulk 全体が再送され重複しやすかった）。",
+                    "id_key に決定的な ID フィールドを指定する"
+                    "（remap でハッシュ生成する等）。",
+                    VECTOR_ES + "（request_retry_partial / id_key）",
+                    VECTOR_APPLIES, c.label))
+        if sink_type == "kafka":
+            # Candidate 13: librdkafka_options pass-through can silently
+            # void the durability the ack/buffer rules just verified.
+            # acks=0: broker sends no response at all (default -1 = all
+            # ISR), so delivery failure is invisible and unretryable.
+            acks = c.get("librdkafka_options.acks",
+                         "librdkafka_options.request.required.acks")
+            if acks is not None and acks.strip().strip("\"'") == "0":
+                f.append(Finding(
+                    "V020", "info" if inherited else "medium",
+                    "kafka librdkafka_options acks=0（配送確認なし）",
+                    "acks=0 ではブローカーが応答を一切返さない（既定 -1 = "
+                    "全 ISR コミット待ち）。ブローカー未達・リーダー障害でも"
+                    "成功扱いになり、再送も効かない。acknowledgements を"
+                    "有効にしても、この経路では「届いた」ことの裏付けに"
+                    "ならない。vector validate は通る（0.64.0 実測）。",
+                    "acks を all（-1）に戻す。喪失許容のメトリクス用途なら"
+                    "理由を記録して抑制する。",
+                    LIBRDKAFKA_CONFIG + "（acks）／" + OWN_MEASUREMENT_CAND13,
+                    VECTOR_APPLIES, c.label))
+            elif acks is not None and acks.strip().strip("\"'") == "1":
+                f.append(Finding(
+                    "V020", "info",
+                    "kafka librdkafka_options acks=1（リーダーのみ確認）",
+                    "acks=1 はリーダーブローカーの書き込み確認のみで、"
+                    "レプリケーション前にリーダーが落ちると確認済み分が"
+                    "消えうる（既定 -1 = 全 ISR）。",
+                    "損失を許容しないなら acks を all（-1）にする。",
+                    LIBRDKAFKA_CONFIG + "（acks）",
+                    VECTOR_APPLIES, c.label))
+            mtimeout = c.get("librdkafka_options.message.timeout.ms",
+                             "librdkafka_options.delivery.timeout.ms")
+            mt = _to_float(mtimeout)
+            if mt is not None and 0 < mt < 30000:
+                f.append(Finding(
+                    "V020", "low",
+                    "kafka message.timeout.ms が短い",
+                    f"message.timeout.ms={mt:g}（既定 300000 = 5分）。"
+                    "リトライ込みの配信待ち上限が短いため、短いブローカー"
+                    "障害でも delivery error で諦める。sink 側リトライで"
+                    "救えるかは構成次第で、喪失か遅延・重複かは断定"
+                    "できないため low とした。",
+                    "想定ブローカー障害時間より長くする（既定 300000 が"
+                    "目安）。意図的に短くしているなら上位の再送設計を確認。",
+                    LIBRDKAFKA_CONFIG + "（message.timeout.ms）",
+                    VECTOR_APPLIES, c.label))
+        if sink_type == "loki":
+            ooo = (c.get("out_of_order_action") or "").strip().lower()
+            if ooo == "drop":
+                f.append(Finding(
+                    "V021", "low",
+                    "loki out_of_order_action=drop（順序外を破棄）",
+                    "同一ストリームで既送信の最新タイムスタンプより古い"
+                    "イベントは Loki へ送られず破棄される。既定は 0.39 で"
+                    "deny から accept に変わり、現行 Loki（2.4 以降）も"
+                    "既定で順序外書き込みを受け付けるため、古い設定が"
+                    "残っているだけの可能性がある。バッチ全体が 400 で"
+                    "落ちる事故の回避として意図的な場合もあるため low。",
+                    "Loki 側が順序外を受け付ける構成なら accept を検討。"
+                    "drop を維持するなら破棄件数を監視する。",
+                    VECTOR_LOKI + "（out_of_order_action）／"
+                    + VECTOR_RELEASE_039 + "（既定変更）／"
+                    + OWN_MEASUREMENT_CAND13,
+                    VECTOR_APPLIES, c.label))
+            elif ooo == "deny":
+                f.append(Finding(
+                    "V021", "medium",
+                    "loki out_of_order_action=deny は旧表記（0.64 で拒否）",
+                    "deny は drop への改名前の表記で、Vector 0.64.0 の "
+                    "validate では読み込み拒否された（終了コード78、実測）。"
+                    "アップグレードでパイプライン自体が起動しなくなる。",
+                    "drop（破棄を維持）か accept（現行既定）に書き換える。",
+                    VECTOR_RELEASE_039 + "／" + OWN_MEASUREMENT_CAND13,
+                    "Vector 0.64（実測）", c.label))
+    f.extend(_audit_vector_topology(comps))
+    return f
+
+
+def audit_vector(text: str) -> list[Finding]:
+    parsed = _parse_vector(text)
+    if parsed:
+        comps, global_ack, global_ack_bool = parsed
+        return _audit_vector_components(comps, global_ack, global_ack_bool)
+    return _audit_vector_whole(text)
+
+
+def _audit_vector_whole(text: str) -> list[Finding]:
+    """Fallback for fragments with no sink/transform structure."""
+    f: list[Finding] = []
+    ack_bool = _has(text, r"(?m)^\s*(acknowledgements|healthcheck)\s*[:=]\s*(true|false)\s*$")
+    if ack_bool:
+        f.append(Finding("V011", "medium", "acknowledgements / healthcheck の bool 省略記法",
+                         "bool 省略記法は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object）。アップグレードでパイプライン自体が起動しなくなる。",
+                         "acknowledgements.enabled / healthcheck.enabled のオブジェクト形式に書き換える。",
+                         OWN_MEASUREMENT_064, "Vector 0.64（実測）"))
+    ack_on = _has(text, r"acknowledgements[^\n]*\n(?:[^\n]*\n){0,3}?\s*enabled\s*[:=]\s*true") \
+        or _has(text, r"acknowledgements\s*[:=]\s*\{[^}]*enabled\s*[:=]\s*true") \
+        or _has(text, r"acknowledgements\.enabled\s*[:=]\s*true") \
+        or _has(text, r"(?m)^\s*acknowledgements\s*[:=]\s*true\s*$")
+    if not ack_on:
+        f.append(Finding("V001", "high", "acknowledgements が有効でない",
+                         "ack無効では送信元は受理応答で完了とみなすが、チャネル滞留分（sinkあたり約8,000件＋変換段）がkill/再起動で無言に消える。ackはメモリ膨張の防壁でもある。",
+                         "sink単位（またはglobal）で acknowledgements.enabled = true を設定する。source側の旧設定は0.21でsinkへ移動し0.64で削除された。送信側タイムアウトは最遅グループ到達時間より長くする。",
+                         VECTOR_GUARANTEES, "Vector 0.21-0.64"))
+    disk_buffer = _has(text, r"type\s*[:=]\s*\"?disk\"?")
+    if not disk_buffer:
+        f.append(Finding("V002", "high", "メモリバッファ使用",
+                         "buffer既定はmemory（500イベント）で、未設定でもメモリバッファになる。プロセス異常終了で滞留分が全て消える。ディスクバッファなら損失は重複（数バッチ）に変換できる。",
+                         "buffer.type = \"disk\" にし、max_size は実効容量が max_size-128MiB になる前提で決める。",
+                         VECTOR_BUFFERING, VECTOR_APPLIES))
+    if _has(text, r"when_full\s*[:=]\s*\"?drop_newest"):
+        f.append(Finding("V003", "medium", "when_full = drop_newest",
+                         "バッファ満杯時に新しいイベントを捨てる。受理応答は成功のままなので送信元からは見えない。",
+                         "損失を許容する設計か確認。許容しないなら block＋ack、または容量増。破棄メトリクスを監視する。",
+                         VECTOR_BUFFERING, VECTOR_APPLIES))
+    max_size = _size_bytes(text, "max_size")
+    if disk_buffer and max_size is None:
+        f.append(Finding("V010", "medium", "disk buffer に max_size がない",
+                         "diskバッファの max_size は必須項目。無い設定は起動時エラーになるか、意図しない容量で動く。",
+                         "max_size を明示する（公式最小は約256MiB、実効容量は max_size-128MiB で見積もる）。",
+                         VECTOR_BUFFERING, VECTOR_APPLIES))
+    if max_size is not None:
+        eff = max_size - VECTOR_SEGMENT_RESERVATION
+        if max_size < VECTOR_DISK_MIN_BYTES:
+            f.append(Finding("V004", "high", "disk buffer max_size が公式最小未満",
+                             f"max_size={max_size/1024**2:.0f}MiB は公式最小（約256MiB = {VECTOR_DISK_MIN_BYTES} bytes）未満。次セグメント予約128MiBを引いた実効容量もほぼ無い。",
+                             "max_size を最低でも 512MiB 以上にし、実効容量 = max_size-128MiB で見積もる。",
+                             VECTOR_BUFFERING + "（最小値）／" + OWN_MEASUREMENT + "（実効容量）",
+                             VECTOR_APPLIES))
+        elif max_size <= 512 * 1024**2:
+            f.append(Finding("V004", "medium", "disk buffer 実効容量に注意",
+                             f"max_size={max_size/1024**2:.0f}MiB の実効容量は約{eff/1024**2:.0f}MiB。利用率メトリクスは満杯でも100%に届かない場合がある。",
+                             "容量アラートは利用率%ではなく絶対残量で張る。",
+                             OWN_MEASUREMENT, VECTOR_APPLIES))
+    dec = _num(text, "decrease_ratio")
+    if dec is not None and not (0 < dec < 1):
+        f.append(Finding("V005", "medium", "decrease_ratio が値域外（公式: 0<値<1）",
+                         "公式値域外だが vector validate は通る（0.64.0 実測）。前身実験のストール症状は 0.64.0 の再現テスト（500リトライ／レイテンシ増加、0 と 1.5）では再現しなかった。未定義動作のリスクとして残す。",
+                         "decrease_ratio を 0<値<1 に収める（既定0.9）。CIで値域チェックを入れる。",
+                         VECTOR_REQUEST + "（値域・既定値）／" + OWN_MEASUREMENT_064 + "（validate通過・症状未再現）",
+                         VECTOR_APPLIES))
+    alpha = _num(text, "ewma_alpha")
+    if alpha is not None and not (0 < alpha < 1):
+        f.append(Finding("V006", "high", "ewma_alpha が値域外（公式: 0<値<1）",
+                         "ewma_alpha=1.5＋レイテンシ変動で Duration 変換 panic（cannot convert float seconds to Duration: NaN）し、終了コード0で停止した（0.64.0 実測、300件中3件のみ配送）。終了コード監視をすり抜ける。alpha=0 では同条件で panic しなかったが公式値域外。",
+                         "ewma_alpha を 0<値<1 に収める（既定0.4）。ERRORログと配送レートで監視する。",
+                         VECTOR_REQUEST + "（値域・既定値）／" + OWN_MEASUREMENT_064 + "（panic・終了コード0）",
+                         VECTOR_APPLIES))
+    init = _num(text, "initial_concurrency")
+    if init is not None and init == 0:
+        f.append(Finding("V007", "high", "initial_concurrency = 0",
+                         "並行度上限0でデッドロックする。正常な送信先でも配送0件、シャットダウンも完了せず SIGTERM が必要だった（0.64.0 実測）。vector validate は通る。",
+                         "initial_concurrency を1以上にする（未指定時の既定は1）。",
+                         VECTOR_REQUEST + "（既定値）／" + OWN_MEASUREMENT_064 + "（デッドロック）",
+                         "Vector 0.32-0.64（initial_concurrency は0.32で追加）"))
+    if _has(text, r"retry_max_duration_secs"):
+        f.append(_v008_finding())
+    attempts = _num(text, "retry_attempts")
+    if _has(text, r"retry_strategy\s*[:=]\s*\{[^}]*type\s*[:=]\s*\"?none"):
+        f.append(Finding(
+            "V017", "high", "retry_strategy = none（リトライなしで破棄）",
+            "5xx・接続失敗・timeout でもリトライされずバッチが1回で"
+            "破棄される（0.64.0 実測）。",
+            "意図的な best-effort でなければ外す（既定 default）。",
+            VECTOR_REQUEST + "（retry_strategy）／" + OWN_MEASUREMENT_RETRY_GRACE,
+            "Vector 0.56-0.64（retry_strategy は0.56で追加）"))
+    elif attempts is not None and attempts <= 1000:
+        wait = _retry_wait_estimate(int(attempts), 1.0, 30.0)
+        if wait <= 60:
+            f.append(Finding(
+                "V017", "high" if wait <= 10 else "medium",
+                "retry_attempts が有限で小さい（障害が窓を超えると破棄）",
+                f"retry_attempts={int(attempts)} の総バックオフ待ちは"
+                f"最大でも約{wait:.0f}秒（既定 backoff 前提）。既定は"
+                "実質無限なので、窓を超える送信先障害ではバッチが"
+                "破棄される（0.64.0 実測）。",
+                "意図的な上限か確認し、そうでなければ外すか窓を"
+                "想定障害時間より長くする。",
+                VECTOR_REQUEST + "（retry_attempts）／"
+                + OWN_MEASUREMENT_RETRY_GRACE, VECTOR_APPLIES))
+    if _has(text, r"type\s*[:=]\s*\"?reduce\"?") and not _has(
+            text, r"end_every_period_ms|max_events"):
+        expire_ms = _num(text, "expire_after_ms")
+        f.append(_v009_finding(expire_ms,
+                               _has(text, r"expire_after_ms")))
+    return f
+
+
+# --------------------------------------------------------------------------
+# Fluent Bit rules
+# --------------------------------------------------------------------------
+
+
+def _f005_finding(throttle_on: bool, component: str = "",
+                  output: str = "") -> Finding:
+    """4xx handling + Retry-After, per output (measured 2026-12-22).
+
+    Retry-After: ignored by default on 5.1.5 and 5.2.2 alike; on 5.2.2
+    honoured (exactly, to the second) only with the per-output opt-in
+    `throttle On` -- measured for http, es, opensearch and
+    opentelemetry outputs (throttle.base/cap alone do not enable it).
+
+    4xx: http (400/403/413) and opentelemetry (400/403) drop the chunk
+    after one attempt even with Retry_Limit 5. es / opensearch instead
+    RETRY 400/403/413 up to Retry_Limit, and also retry per-item bulk
+    errors inside a 200 response (errors:true) -- so for those outputs
+    the loss point is retry exhaustion, not instant discard. The
+    earlier wording claimed instant discard for every output; the
+    12:30 session measurement corrected that."""
+    es_family = output in ("es", "elasticsearch", "opensearch")
+    if es_family:
+        head = ("この出力（es/opensearch）は 400/403/413 でも即破棄せず、"
+                "Retry_Limit の範囲で再試行する（5.2.2 実測）。bulk 応答の"
+                " item 単位エラー（HTTP 200 + errors:true）も失敗レコード"
+                "だけ再試行される（同実測）。損失点は即破棄ではなく、"
+                "認証切れ・ペイロード過大が長引いて Retry_Limit を"
+                "使い切ること。408/429/5xx もリトライされる。")
+        monitor = ("Retry_Limit の使い切りと「bulk response reported "
+                   "errors」ログを監視する。")
+    elif output in ("http", "opentelemetry"):
+        head = ("408/429 以外の4xx（http は 400/403/413、opentelemetry は"
+                " 400/403 で実測）は Retry_Limit を大きくしても1回で恒久"
+                "エラーとして破棄される。認証切れ・ペイロード過大の間、"
+                "ログは戻らない。408/429/5xx はリトライされる。")
+        monitor = ("4xx破棄を dropped_records_total と「chunk will not be "
+                   "retried」ログで監視する。")
+    else:  # fragment fallback: output kind not recovered
+        head = ("4xx の扱いは出力で違う: http / opentelemetry は 408/429 "
+                "以外の4xxを1回で破棄するが、es / opensearch は "
+                "Retry_Limit の範囲で再試行する（いずれも 5.2.2 実測）。"
+                "408/429/5xx はリトライされる。")
+        monitor = ("4xx破棄・Retry_Limit の使い切りを "
+                   "dropped_records_total とエラーログで監視する。")
+    if throttle_on:
+        ra = ("この出力は throttle が有効なので、5.2 以降では Retry-After 等の"
+              "再試行ヒントでクールダウンし、その間リトライ回数を消費しない"
+              "（公式＋5.2.2 実測: http / es / opensearch / opentelemetry "
+              "いずれも Retry-After どおりの秒数で再開）。")
+        fix = "throttle 有効化は確認できた。" + monitor
+    else:
+        ra = ("Retry-After は既定では無視される（5.1.5 でも 5.2.2 でも実測。"
+              "5.2 の destination-aware throttling は出力ごとの `throttle On` "
+              "明示が必須で、throttle.base/cap だけでは有効化されない）。"
+              "この設定には throttle の明示がない。")
+        fix = ("Fluent Bit 5.2 以降の HTTP / OpenTelemetry / Elasticsearch / "
+               "OpenSearch 出力なら `throttle On` を明示して Retry-After を"
+               "尊重させる。5.2 未満・対象外出力では受信側のフロー制御を"
+               "Retry-After に頼らない。") + monitor
+    return Finding(
+        "F005", "info", "4xx 破棄と Retry-After の扱い",
+        head + ra,
+        fix,
+        FLUENT_5_2 + "（5.2の throttling）／" + OWN_MEASUREMENT_FLUENT,
+        "Fluent Bit <=5.2（Retry-After 尊重は5.2以降＋throttle On 明示時のみ）",
+        component)
+
+
+def _audit_fluent_components(comps) -> list[Finding]:
+    f: list[Finding] = []
+    inputs = [c for c in comps if c.kind == "input"]
+    outputs = [c for c in comps if c.kind == "output"]
+    service = next((c for c in comps if c.kind == "service"), None)
+    # storage.inherit (official manual, service section; default off):
+    # inputs without their own storage.type inherit the SERVICE-level
+    # storage.type. Without this, the documented "filesystem for all
+    # inputs" shape drew a false F003 high on every input.
+    inherit_storage = None
+    if service is not None and _truthy(service.get("storage.inherit") or ""):
+        inherit_storage = (service.get("storage.type") or "").strip().lower() \
+            or None
+
+    def effective_storage(c) -> str:
+        own = (c.get("storage.type") or "").strip().lower()
+        if own:
+            return own
+        return inherit_storage or "memory"
+
+    any_filesystem = any(effective_storage(c) == "filesystem"
+                         for c in inputs)
+
+    for c in inputs:
+        storage = effective_storage(c)
+        if storage == "memrb":
+            # Explicit discard-by-design (like F016): medium, not high.
+            # memrb_dropped_chunks/bytes metrics exist, so it is only
+            # silent if nobody watches them.
+            f.append(Finding("F006", "medium", "storage.type = memrb（最古チャンク破棄）",
+                             "memrb は固定サイズのメモリリングバッファで、満杯になると入力を pause する代わりに最古のチャンクを捨てて読み続ける（公式 Buffering and storage、設計仕様）。明示的な破棄ポリシーだが、破棄メトリクス（memrb_dropped_chunks / memrb_dropped_bytes）を監視していないと無言の破棄になる。",
+                             "最新データ優先の意図的設計か確認し、破棄メトリクスを監視する。許容しないなら storage.type filesystem ＋ storage.path にする。",
+                             FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+        elif storage != "filesystem":
+            storage_placeholder = _is_placeholder(
+                c.get("storage.type") or inherit_storage)
+            f.append(Finding("F003", "info" if storage_placeholder else "high",
+                             "storage.type = memory",
+                             "storage.type既定はmemoryで、未設定でもメモリ保持になる。SIGKILL/再起動で滞留分が消える。"
+                             + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値が filesystem か確認すること。"
+                                if storage_placeholder else ""),
+                             "storage.type filesystem ＋ storage.path を設定する。",
+                             FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+        if "mem_buf_limit" not in c.props and storage != "filesystem":
+            f.append(Finding("F002", "medium", "Mem_Buf_Limit 未設定",
+                             "Mem_Buf_Limit は既定で無効。入力側の上限がないとメモリ膨張し、上限を設定した場合は到達時に入力が一時停止して、ローテーションで未読分が消えうる。",
+                             "Mem_Buf_Limit を明示し、入力停止（paused ログ）を監視する。filesystem バッファ時は Mem_Buf_Limit は効かない点に注意。",
+                             FLUENT_MANUAL + "（Backpressure）", FLUENT_APPLIES, c.label))
+        if (c.get("name") or "").lower() == "tail" and not (
+                "db" in c.props or c.has_suffix("db.sync") or "db.sync" in c.props):
+            # Measured 5.2.2: without DB the restart position is decided
+            # by Read_From_Head alone. Default (off): resume at EOF, so
+            # lines appended while down are skipped. On: re-read from
+            # the head, so downtime lines arrive but everything else
+            # duplicates. The earlier wording claimed head re-read
+            # unconditionally; that was wrong for the default.
+            if _truthy(c.get("read_from_head") or ""):
+                f.append(Finding(
+                    "F004", "medium",
+                    "tail 入力に DB がなく Read_From_Head 有効（再起動で重複）",
+                    "DB が無いためオフセットが永続化されず、Read_From_Head "
+                    "有効では再起動のたびに各ファイルを先頭から読み直す"
+                    "（5.2.2 実測: 既存行が再配送された）。停止中の行は"
+                    "拾えるが、重複を下流で吸収できないと二重計上になる。",
+                    "DB ファイルを指定してオフセットを永続化する（置き場所は"
+                    "再起動後も残るボリューム）。重複を許容する設計なら"
+                    "下流の dedup を確認する。",
+                    FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                    + OWN_MEASUREMENT_TAIL_DB,
+                    FLUENT_APPLIES, c.label))
+            elif _is_placeholder(c.get("read_from_head")):
+                f.append(Finding(
+                    "F004", "info", "tail 入力に DB 未設定",
+                    "DB が無く Read_From_Head はプレースホルダで実効値不明。"
+                    "無効なら再起動時に末尾から再開し停止中の行が消え、"
+                    "有効なら先頭から読み直して重複する（5.2.2 実測）。",
+                    "DB ファイルを指定してオフセットを永続化する。",
+                    FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                    + OWN_MEASUREMENT_TAIL_DB,
+                    FLUENT_APPLIES, c.label))
+            else:
+                f.append(Finding(
+                    "F004", "high",
+                    "tail 入力に DB がない（停止中の行が消える）",
+                    "DB が無いとオフセットが永続化されず、Read_From_Head "
+                    "既定（無効）では再起動時にファイル末尾から再開する"
+                    "ため、停止中に追記された行はスキップされる"
+                    "（5.2.2 実測: DB なしでは停止中の行が配送されず、"
+                    "DB ありでは配送された）。再起動・アップグレード・"
+                    "ノードドレインのたびに発生する。",
+                    "DB ファイルを指定してオフセットを永続化する（置き場所は"
+                    "再起動後も残るボリューム。揮発領域の DB は実質同じ"
+                    "損失になる）。",
+                    FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                    + OWN_MEASUREMENT_TAIL_DB,
+                    FLUENT_APPLIES, c.label))
+        if storage == "filesystem" and "mem_buf_limit" in c.props:
+            # Official backpressure docs: mem_buf_limit does not affect
+            # filesystem-buffered inputs; pausing is governed by
+            # storage.pause_on_chunks_overlimit. False assurance, low.
+            f.append(Finding(
+                "F015", "low",
+                "filesystem 入力の Mem_Buf_Limit は効かない",
+                "Mem_Buf_Limit は memory バッファ専用の上限で、"
+                "storage.type filesystem の入力では pause せず、"
+                "チャンクは down としてディスクへ書き続けられる"
+                "（公式 Backpressure）。意図したメモリ上限は効いて"
+                "おらず、実際の損失境界は出力側 "
+                "storage.total_limit_size の到達（最古チャンク破棄）。",
+                "メモリ上限のつもりなら外すか、pause させたいなら "
+                "storage.pause_on_chunks_overlimit を検討する"
+                "（pause 中のローテーション損失とトレードオフ）。"
+                "ディスク上限は storage.total_limit_size で明示する。",
+                FLUENT_MANUAL + "（Backpressure / Buffering and storage）",
+                FLUENT_APPLIES, c.label))
+        if (c.get("name") or "").lower() == "tail":
+            # F023: Ignore_Older judges by mtime. A value shorter than a
+            # plausible downtime makes the restart skip unread files;
+            # with ignore_active_older_files the monitored file itself
+            # is dropped and rotation then skips the new file's head
+            # (fluent-bit#11406, 60s + active-ignore + DB present).
+            # Thresholds are judgement calls, stated as such: <5m
+            # medium, <1h low, active-ignore raises one notch.
+            ignore_older = _parse_duration_secs(c.get("ignore_older"))
+            if ignore_older is not None and ignore_older < 3600:
+                active = _truthy(c.get("ignore_active_older_files") or "")
+                severity = "medium" if (ignore_older < 300 or active) else "low"
+                f.append(Finding(
+                    "F023", severity,
+                    "Ignore_Older が短く未読ファイルを捨てうる",
+                    f"Ignore_Older は{ignore_older:g}秒で、mtime がそれより"
+                    "古いファイルは無視される。停止・障害がこの時間を超えると"
+                    "復旧時に未読分が古いと判定されて捨てられ得る"
+                    + ("。ignore_active_older_files 有効では監視中ファイル"
+                       "自体も対象から外れ、その後のローテーションで新"
+                       "ファイル冒頭がスキップされた実測報告がある"
+                       "（fluent-bit#11406、DB 指定ありでも発生）。"
+                       if active else "。")
+                    + "閾値（5分／1時間）は公式推奨ではなく、短い停止でも"
+                    "超え得る時間からの目安。",
+                    "想定する最大停止時間より長くする（FD 削減が目的でも "
+                    "1d 等の長い値で足りることが多い）。"
+                    "ignore_active_older_files の併用は特に慎重に。",
+                    FLUENT_MANUAL + "（Tail input: Ignore_Older）／"
+                    "https://github.com/fluent/fluent-bit/issues/11406",
+                    FLUENT_APPLIES, c.label))
+            # F024: pause_on_chunks_overlimit is a per-INPUT setting
+            # (candidate-13 verification corrected the earlier note
+            # that placed it on outputs). On = pause instead of writing
+            # to filesystem past max_chunks_up; rotation during the
+            # pause loses the rotated part. Off (default) trades that
+            # for total_limit_size oldest-chunk discard. Info only.
+            if storage == "filesystem" and _truthy(
+                    c.get("storage.pause_on_chunks_overlimit") or ""):
+                f.append(Finding(
+                    "F024", "info",
+                    "storage.pause_on_chunks_overlimit 有効（pause 中のローテーション損失）",
+                    "入力側設定で、filesystem バッファの上限 "
+                    "（storage.max_chunks_up、既定128）到達時に入力を "
+                    "pause する。pause 中にログファイルがローテーション／"
+                    "削除されるとその分は失われる。既定 off はディスクへ"
+                    "積み続け、代わりに出力側 total_limit_size 到達で"
+                    "最古チャンク破棄に転じる。どちらも損失経路であり、"
+                    "ディスク有界化とのトレードオフ提示として info とした。",
+                    "pause 中のローテーション保持期間と、宛先障害の想定"
+                    "時間を見比べて選ぶ。pause ログの監視も確認する。",
+                    FLUENT_MANUAL + "（Buffering and storage / Backpressure）",
+                    FLUENT_APPLIES, c.label))
+            paths = " ".join(str(v) for v in c.props.values())
+            if "/var/log/containers" in paths:
+                refresh = c.get("refresh_interval")
+                secs = _to_float(refresh)
+                if refresh is None or (secs is not None and secs > 5):
+                    eff = "既定60秒" if refresh is None else f"{secs:g}秒"
+                    f.append(Finding(
+                        "F012", "medium",
+                        "ファイル発見間隔が長くローテーションで消えうる",
+                        f"tail の Refresh_Interval は{eff}。kubelet は約10MiBで"
+                        "ローテーションし数ファイルしか保持しないため、忙しい Pod "
+                        "では発見前にファイルが消える。実測では既定60秒で約85%が"
+                        "エラーなく失われ、1〜2秒に下げると全量配送された。",
+                        "Refresh_Interval を 1〜2 秒程度に下げる。CPU 負荷との"
+                        "トレードオフは実測で確認する。",
+                        FLUENT_MANUAL + "（Tail input: Refresh_Interval）／"
+                        + DISCOVERY_MEASUREMENT,
+                        FLUENT_APPLIES, c.label))
+            if not _truthy(c.get("skip_long_lines") or ""):
+                buf_max = _parse_size_value(c.get("buffer_max_size"))
+                if buf_max is None or buf_max < 1024 * 1024:
+                    eff = ("既定32k" if buf_max is None
+                           else f"{buf_max // 1024}KiB")
+                    f.append(Finding(
+                        "F013", "medium",
+                        "長行でファイル全体の監視が止まりうる",
+                        f"Skip_Long_Lines が有効でなく Buffer_Max_Size は{eff}。"
+                        "上限を超える1行があると、その行だけでなくファイル全体が"
+                        "監視対象から外れ、以降の全行が無言で消える（公式 Tail "
+                        "input）。長い行は例外・監査レコードであることが多い。",
+                        "Skip_Long_Lines On にして長行だけを破棄する形にし、"
+                        "Buffer_Max_Size も想定最大行長に合わせて上げる"
+                        "（On でも長行自体は破棄される点は F009 参照）。",
+                        FLUENT_MANUAL + "（Tail input: Skip_Long_Lines / "
+                        "Buffer_Max_Size）",
+                        FLUENT_APPLIES, c.label))
+        if _truthy(c.get("skip_long_lines") or ""):
+            f.append(Finding("F009", "low", "Skip_Long_Lines が有効",
+                             "Buffer_Chunk_Size を超える行は読み飛ばされて破棄される。長いスタックトレースや1行JSONが無言で消える。",
+                             "意図した破棄か確認。必要なら Buffer_Chunk_Size / Buffer_Max_Size を上げる。",
+                             FLUENT_MANUAL + "（Tail input）", FLUENT_APPLIES, c.label))
+
+    if not inputs:
+        # No INPUT in this file (fragment or @INCLUDE elsewhere): the
+        # storage default cannot be confirmed safe, so keep flagging it.
+        f.append(Finding("F003", "high", "storage.type = memory",
+                         "このファイルに INPUT が無く、storage.type が filesystem であることを確認できない（既定はmemory）。@INCLUDE 先にある場合はそのファイルも監査すること。",
+                         "storage.type filesystem ＋ storage.path を設定する。",
+                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+
+    if any_filesystem and not (service and service.get("storage.path")):
+        f.append(Finding("F007", "high", "filesystem バッファに storage.path がない",
+                         "storage.type filesystem には SERVICE 側の storage.path が必須。無いとディスクにバッファできず、永続化したつもりでメモリ保持になる。",
+                         "[SERVICE]（service）に storage.path を設定し、再起動後も残るボリュームに置く。",
+                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES,
+                         "SERVICE"))
+
+    # F014: several tail inputs sharing one DB file. Official docs say
+    # the DB should be unique per plugin instance; measured on 5.2.2,
+    # one side's downtime lines were lost on restart while --dry-run
+    # passed. Placeholder paths may expand differently: info only.
+    db_users: dict[str, list] = {}
+    for c in inputs:
+        if (c.get("name") or "").lower() == "tail" and c.get("db"):
+            db_users.setdefault(c.get("db").strip(), []).append(c)
+    for db_path, users in db_users.items():
+        if len(users) < 2:
+            continue
+        labels = ", ".join(u.label for u in users)
+        f.append(Finding(
+            "F014", "info" if _is_placeholder(db_path) else "high",
+            "複数の tail 入力が同じ DB ファイルを共有している",
+            f"DB {db_path} を {len(users)} 個の tail 入力（{labels}）が"
+            "共有している。公式は DB をプラグインインスタンスごとに"
+            "一意にするよう明記している。5.2.2 実測では --dry-run は"
+            "通過し通常配送もされたが、再起動時に片側の停止中行だけが"
+            "配送されなかった（offset の競合）。",
+            "tail 入力ごとに別々の DB ファイルを指定する。",
+            FLUENT_MANUAL + "（Tail input: DB）／"
+            + OWN_MEASUREMENT_TAIL_DB,
+            FLUENT_APPLIES, users[0].label))
+
+    for c in outputs:
+        out_name = (c.get("name") or "").lower()
+        if "mem_buf_limit" in c.props:
+            # Input-only setting. Measured on stdout (5.2.2): unknown
+            # configuration property, --dry-run exit 1, startup fails.
+            f.append(Finding(
+                "F015", "medium",
+                "OUTPUT の Mem_Buf_Limit は入力専用設定（起動エラー）",
+                "Mem_Buf_Limit は入力側の上限であり、OUTPUT に書いても"
+                "出力のメモリ上限にはならない。5.2.2 実測（stdout）では"
+                " unknown configuration property として --dry-run が"
+                "失敗し、起動もできない。出力側の上限は "
+                "storage.total_limit_size。",
+                "Mem_Buf_Limit を OUTPUT から外し、必要なら入力側へ移す。"
+                "出力の総量上限は storage.total_limit_size で指定する。",
+                FLUENT_MANUAL + "（Buffering and storage）／"
+                + OWN_MEASUREMENT_TAIL_DB,
+                FLUENT_APPLIES, c.label))
+        if out_name == "null":
+            # Intentional discard by design ("just throws away events");
+            # retry rules would be pure noise. Info only, in case it was
+            # left in a production config by accident.
+            f.append(Finding("F010", "info", "null output（意図的破棄）",
+                             "null 出力はイベントを捨てるためのプラグイン。リトライのルールは適用しない。本番設定に残っていないかだけ確認する。",
+                             "意図した破棄なら対応不要。本番経路なら実 output に差し替える。",
+                             FLUENT_MANUAL + "（NULL output）", FLUENT_APPLIES, c.label))
+            continue
+        retry = c.get("retry_limit")
+        unlimited = retry is not None and retry.strip().lower() in ("false", "no_limits")
+        rl = _to_float(retry)
+        if not unlimited and (rl is None or rl <= 1):
+            # stdout is usually a debug side-output next to a real one;
+            # same downgrade rationale as Vector's console sink.
+            debug_out = out_name == "stdout"
+            retry_placeholder = _is_placeholder(retry)
+            f.append(Finding("F001", "info" if (debug_out or retry_placeholder) else "high",
+                             "Retry_Limit が小さい",
+                             "Retry_Limit既定は1で、未設定でも1回再試行して破棄される。送信先の短い障害でも失われる。"
+                             + ("stdout 出力はデバッグ併用が多いため info に格下げした。"
+                                "プラットフォームが stdout を回収する本番経路なら high として扱うこと。"
+                                if debug_out else "")
+                             + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値を確認すること。"
+                                if retry_placeholder else ""),
+                             "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",
+                             FLUENT_MANUAL + "（Scheduling and retries）", FLUENT_APPLIES, c.label))
+        if unlimited and any_filesystem and "storage.total_limit_size" not in c.props:
+            f.append(Finding("F008", "medium", "無制限リトライ＋filesystem で総量上限がない",
+                             "Retry_Limit 無制限では送信先障害中チャンクが溜まり続ける。storage.total_limit_size が無いとディスクを食い潰し、設定した場合は上限超過で最古チャンクが破棄される。",
+                             "storage.total_limit_size をディスク容量から逆算して明示し、破棄とディスク残量を監視する。",
+                             FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+        total_limit = c.get("storage.total_limit_size")
+        if total_limit is not None:
+            # Candidate 6 (verified 2026-12-22 against official docs):
+            # the limit is an explicit discard policy, not a safety net:
+            # at the cap the oldest filesystem chunks are dropped.
+            # S3 ignores it entirely (store_dir_limit_size governs).
+            size = _parse_size_value(total_limit)
+            if out_name == "s3" and "store_dir_limit_size" not in c.props:
+                f.append(Finding(
+                    "F016", "medium",
+                    "S3 出力の storage.total_limit_size は効かない",
+                    "S3 出力では storage.total_limit_size は意味を持たず、"
+                    "上限は store_dir_limit_size（既定0＝無制限）が決める"
+                    "（公式 S3 output）。上限を設定したつもりで無制限に"
+                    "蓄積する false assurance になっている。",
+                    "store_dir_limit_size を明示し、total_limit_size は"
+                    "外すか残す理由をコメントする。",
+                    "https://docs.fluentbit.io/manual/data-pipeline/outputs/s3.md",
+                    FLUENT_APPLIES, c.label))
+            elif _is_placeholder(total_limit):
+                f.append(Finding(
+                    "F016", "info",
+                    "storage.total_limit_size はプレースホルダ",
+                    "実効値不明。上限到達時は最古チャンクが破棄される"
+                    "明示的破棄ポリシーである点だけ確認すること。",
+                    "展開後の値が流量×想定障害時間に見合うか確認する。",
+                    FLUENT_MANUAL + "（Buffering and storage）",
+                    FLUENT_APPLIES, c.label))
+            elif size is not None and size <= 4 * 1024**2:
+                f.append(Finding(
+                    "F016", "medium",
+                    "storage.total_limit_size が極端に小さい",
+                    f"上限 {total_limit} はチャンク（平均約2MB）数個分しか"
+                    "なく、短い送信先障害でも上限到達で最古チャンクが"
+                    "破棄され始める（公式 Buffering and storage）。"
+                    "流量次第では実質常時破棄になる。",
+                    "流量×想定障害時間から上限を逆算し直す。破棄を"
+                    "許容する設計ならその旨を明記する。",
+                    FLUENT_MANUAL + "（Buffering and storage）",
+                    FLUENT_APPLIES, c.label))
+            else:
+                f.append(Finding(
+                    "F016", "info",
+                    "storage.total_limit_size は明示的破棄ポリシー",
+                    f"上限 {total_limit} に達すると最古の filesystem "
+                    "チャンクが破棄されて新しいデータの場所が作られる"
+                    "（公式 Buffering and storage）。送信先障害が上限分"
+                    "の滞留を超えれば、古いログから無言で消える。"
+                    "破棄件数がメトリクスに計上されない報告もある"
+                    "（fluent-bit#7887、現行版での現況は未確認）。",
+                    "意図した破棄ポリシーか確認し、上限到達と破棄を"
+                    "監視する。流量×想定障害時間と見合うか定期的に見直す。",
+                    FLUENT_MANUAL + "（Buffering and storage）／"
+                    "https://github.com/fluent/fluent-bit/issues/7887",
+                    FLUENT_APPLIES, c.label))
+        if (c.get("name") or "").lower() in ("http", "opentelemetry", "es",
+                                             "elasticsearch", "opensearch"):
+            f.append(_f005_finding(_truthy(c.get("throttle") or ""), c.label, out_name))
+        if out_name == "kafka":
+            # rdkafka.{property} is a librdkafka pass-through (official
+            # kafka output docs). acks=0 voids the durability the
+            # Retry_Limit / storage rules just verified, exactly like
+            # Vector's V020; the documented recommended example is
+            # acks=1, so 1 is info, not medium. Default is -1 (all ISR).
+            acks = c.get("rdkafka.request.required.acks", "rdkafka.acks")
+            acks_val = (acks or "").strip().strip("\"'")
+            if _is_placeholder(acks):
+                f.append(Finding(
+                    "F025", "info",
+                    "kafka rdkafka acks はプレースホルダ",
+                    "実効値不明。acks=0 だとブローカーが応答を一切"
+                    "返さず、Retry_Limit や filesystem バッファが"
+                    "あっても配送失敗が見えない（既定 -1 = 全 ISR）。",
+                    "展開後の値が 0 でないことを確認する。",
+                    FLUENT_KAFKA + "（rdkafka.{property}）／"
+                    + LIBRDKAFKA_CONFIG + "（acks）",
+                    FLUENT_APPLIES, c.label))
+            elif acks_val == "0":
+                f.append(Finding(
+                    "F025", "medium",
+                    "kafka rdkafka.request.required.acks=0（配送確認なし）",
+                    "acks=0 ではブローカーが応答を一切返さない（既定 "
+                    "-1 = 全 ISR コミット待ち）。ブローカー未達・"
+                    "リーダー障害でも成功扱いになり、Retry_Limit の"
+                    "再送も効かない。--dry-run は通る（5.2.2 実測）。",
+                    "acks を -1（all）に戻す。喪失許容の用途なら理由を"
+                    "記録して抑制する。",
+                    FLUENT_KAFKA + "（rdkafka.{property}）／"
+                    + LIBRDKAFKA_CONFIG + "（acks）／"
+                    + OWN_MEASUREMENT_FB_KAFKA,
+                    FLUENT_APPLIES, c.label))
+            elif acks_val == "1":
+                f.append(Finding(
+                    "F025", "info",
+                    "kafka rdkafka.request.required.acks=1（リーダーのみ確認）",
+                    "acks=1 は公式ドキュメントの推奨例だが、確認は"
+                    "リーダーブローカーの書き込みまでで、レプリケー"
+                    "ション前にリーダーが落ちると確認済み分が消え"
+                    "うる（既定 -1 = 全 ISR）。",
+                    "損失を許容しないなら -1（all）にする。",
+                    FLUENT_KAFKA + "（rdkafka.{property}）／"
+                    + LIBRDKAFKA_CONFIG + "（acks）",
+                    FLUENT_APPLIES, c.label))
+            mtimeout = c.get("rdkafka.message.timeout.ms",
+                             "rdkafka.delivery.timeout.ms")
+            mt = _to_float(mtimeout)
+            if mt is not None and 0 < mt < 30000:
+                f.append(Finding(
+                    "F025", "low",
+                    "kafka rdkafka.message.timeout.ms が短い",
+                    f"message.timeout.ms={mt:g}（既定 300000 = 5分）。"
+                    "リトライ込みの配信待ち上限が短いため、短い"
+                    "ブローカー障害でも delivery error で諦める。",
+                    "想定ブローカー障害時間より長くする（既定 300000 "
+                    "が目安）。",
+                    FLUENT_KAFKA + "（rdkafka.{property}）／"
+                    + LIBRDKAFKA_CONFIG + "（message.timeout.ms）",
+                    FLUENT_APPLIES, c.label))
+
+    # F017: rewrite_tag / multiline (Buffer on) re-emit records through
+    # an internal emitter input whose storage defaults to memory
+    # (emitter_mem_buf_limit default 10M). Hardening the real inputs to
+    # filesystem leaves this leg volatile: restart loses emitter-held
+    # records, and backpressure keeps records on the original tag
+    # (current docs; v5.0.9+), which may have no output or misroute.
+    # Multiline without explicit Buffer is not flagged: its Buffer
+    # default is undocumented, so asserting the emitter exists would
+    # be a guess.
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        fname = (c.get("name") or "").lower()
+        if fname == "multiline" and not _truthy(c.get("buffer") or ""):
+            continue
+        if fname not in ("rewrite_tag", "multiline"):
+            continue
+        emitter = (c.get("emitter_storage.type") or "").strip().lower()
+        source = FLUENT_REWRITE_TAG if fname == "rewrite_tag" else FLUENT_MULTILINE
+        if _is_placeholder(emitter):
+            f.append(Finding(
+                "F017", "info", "emitter_storage.type はプレースホルダ",
+                "実効値不明。既定は memory で、emitter 内レコードは"
+                "再起動で消えるため、展開後の値を確認すること。",
+                "展開後の値が filesystem か確認する。",
+                source + "（emitter_storage.type）", FLUENT_APPLIES, c.label))
+        elif emitter == "filesystem":
+            if not (service and service.get("storage.path")):
+                f.append(Finding(
+                    "F017", "medium",
+                    "emitter は filesystem だが storage.path がない",
+                    "emitter_storage.type filesystem には SERVICE 側の"
+                    "storage.path が必要で、無いとディスクにバッファ"
+                    "できない。永続化したつもりで実効しない形。",
+                    "[SERVICE] に storage.path を設定し、再起動後も残る"
+                    "ボリュームに置く。",
+                    source + "（emitter_storage.type）／" + FLUENT_MANUAL
+                    + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+        elif emitter in ("", "memory"):
+            limit = c.get("emitter_mem_buf_limit") or "10M（既定）"
+            # rewrite_tag Rule ... true (KEEP) retains the original
+            # record on its normal path; only the re-emitted copy is
+            # volatile (real-world shape: error-notification copies).
+            # The classic parser keeps only the last Rule line, so this
+            # downgrade applies only when the visible rule keeps.
+            keep = (fname == "rewrite_tag"
+                    and (c.get("rule") or "").strip().lower()
+                    .endswith(" true"))
+            f.append(Finding(
+                "F017", ("low" if any_filesystem else "info") if keep
+                else ("medium" if any_filesystem else "low"),
+                "emitter だけメモリ（再発行経路が揮発する）",
+                f"{fname} はレコードを内部 emitter 入力から再発行するが、"
+                f"emitter_storage.type 既定は memory（上限 {limit}）。"
+                + ("入力側は filesystem 化されているのに、この経路だけ"
+                   "再起動で消える耐久性の穴になっている。"
+                   if any_filesystem else
+                   "再起動・出力障害時に emitter 内レコードが消える。")
+                + "上限到達時は入力 pause を試み、現行仕様（v5.0.9以降）"
+                "では受け付けられないレコードは KEEP 値によらず元タグで"
+                "保持されるため、元タグに一致する出力がなければ実質"
+                "未配送、catch-all があれば誤配送になる。"
+                + ("ただし Rule の KEEP=true で原本は通常経路に残るため、"
+                   "揮発するのは再発行された複製だけとして格下げした。"
+                   if keep else ""),
+                "emitter_storage.type filesystem にし、storage.path が"
+                "再起動後も残るボリュームにあることを確認する。"
+                "元タグ側の受け口（隔離先）も設計する。",
+                source + "（emitter_storage.type / emitter_mem_buf_limit）",
+                FLUENT_APPLIES, c.label))
+
+    # F021: grep after kubernetes Merge_Log On + Keep_Log Off. The
+    # merge deletes the `log` field on success, so a later grep Regex
+    # on log drops exactly the successfully-merged records (measured
+    # 5.2.2: grep Regex on a missing field drops, Exclude passes --
+    # so Exclude log silently stops excluding). Non-JSON records keep
+    # log and pass, which makes the loss partial and hard to notice.
+    log_deleted = False
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        fname = (c.get("name") or "").lower()
+        if fname == "kubernetes" and _truthy(c.get("merge_log") or "") \
+                and (c.get("keep_log") or "").strip().lower() \
+                in ("off", "false", "no"):
+            log_deleted = True
+            continue
+        if fname != "grep" or not log_deleted:
+            continue
+        for key, severity, outcome in (
+                ("regex", "medium",
+                 "マージ成功分（log が消えた分）が全て落ちる"),
+                ("exclude", "low",
+                 "除外が一切効かなくなる")):
+            value = (c.get(key) or "").strip()
+            m = re.match(r"\$?(\w+)\s+", value)
+            if m and m.group(1).lower() == "log":
+                f.append(Finding(
+                    "F021", severity,
+                    f"kubernetes Keep_Log Off の後段で grep {key} が log を参照",
+                    "Merge_Log On + Keep_Log Off ではマージ成功時に "
+                    "log フィールドが削除される。後段の grep "
+                    f"{key} log は欠落フィールド参照になり、{outcome}"
+                    "（5.2.2 実測: grep Regex は欠落で破棄、Exclude は"
+                    "欠落で通過）。非JSONでマージ失敗した分だけ log が"
+                    "残るため、一部だけ通る形になり気づきにくい。",
+                    "grep を kubernetes フィルタより前に置くか、"
+                    "Keep_Log On にするか、マージ後のフィールド名で"
+                    "参照する。",
+                    FLUENT_MANUAL + "（Grep / Kubernetes filter、"
+                    "Merge_Log / Keep_Log）／" + OWN_MEASUREMENT_DISCARD,
+                    FLUENT_APPLIES, c.label))
+
+    # F018: explicit tiny Grace. Measured 5.2.2: Flush 15 / Grace 0-5
+    # still delivered on SIGTERM (shutdown flush is immediate) and an
+    # in-flight HTTP request outlived Grace 0/5 -- the engine stopped
+    # with a pending task but the worker finished. So Flush > Grace
+    # alone is not flagged; the risk is Grace so small that the
+    # orchestrator's SIGKILL (or a slow destination) cuts the worker
+    # off, compounded by the reported up-to-1s shortening (#13157).
+    grace_raw = service.get("grace") if service else None
+    grace = _to_float(grace_raw)
+    if grace is not None and grace <= 2 and not _is_placeholder(grace_raw):
+        network_out = any((c.get("name") or "").lower() not in
+                          ("stdout", "file", "null") for c in outputs)
+        if grace <= 1 or network_out:
+            f.append(Finding(
+                "F018", "medium" if grace <= 1 else "low",
+                "Grace が極端に小さい（終了時に送信中分が切られうる）",
+                f"Grace={grace:g}秒（既定5秒）。実効 grace は最大1秒"
+                "短くなり得る報告があり（fluent-bit#13157、5.2.2）、"
+                "Grace 1 ではほぼ0秒で停止しうる。5.2.2 実測では"
+                "送信中リクエストは Grace 0/5 を超えて worker が"
+                "完了・配送したが、それはプロセスが生き続けた場合の"
+                "話で、オーケストレータの SIGKILL や遅い送信先では"
+                "送信中・リトライ中チャンクが切られる。なお Flush が"
+                "Grace より長いだけでは喪失しない（終了時 flush は"
+                "即時、実測）ため、その形は指摘しない。",
+                "Grace を送信先の応答・リトライ時間とオーケスト"
+                "レータの終了猶予（terminationGracePeriod 等）に"
+                "合わせて十分大きくする（AWS は30秒推奨）。",
+                FLUENT_MANUAL + "（Service: Grace）／"
+                "https://github.com/fluent/fluent-bit/issues/13157／"
+                + OWN_MEASUREMENT_RETRY_GRACE,
+                FLUENT_APPLIES, "SERVICE"))
+    # F019: storage.backlog.flush_on_shutdown left at its default
+    # (off). Officially, on makes shutdown try to flush backlog
+    # filesystem chunks to their destinations and can lengthen
+    # shutdown. A docs issue reports off discarding retrying chunks
+    # after grace (#2350), but that did not reproduce on 5.2.2: off
+    # and on both delivered 100/100 after a restart with the same
+    # storage.path, and on did not shorten shutdown. So this is info:
+    # it matters when storage.path is ephemeral (pod recreated, volume
+    # lost) or the orchestrator SIGKILLs a shutdown that outlives its
+    # grace period -- then shutdown is the last chance to deliver.
+    network_outputs = [c for c in outputs
+                       if (c.get("name") or "").lower()
+                       not in ("stdout", "file", "null")]
+    flush_raw = service.get("storage.backlog.flush_on_shutdown") if service else None
+    if (any_filesystem and network_outputs
+            and service and service.get("storage.path")
+            and not _truthy(flush_raw or "")):
+        placeholder = _is_placeholder(flush_raw)
+        f.append(Finding(
+            "F019", "info",
+            "storage.backlog.flush_on_shutdown が無効（既定）",
+            ("値はプレースホルダで実効値不明。既定は off。"
+             if placeholder else
+             "既定は off で、この設定でも有効化されていない。")
+            + "on にすると終了処理中に backlog の filesystem チャンクを"
+            "宛先へ flush しようとし、終了時間が延びうる（公式 Service）。"
+            "off では grace 経過後にリトライ中チャンクが破棄されるという"
+            "報告があるが（fluent-bit-docs#2350）、5.2.2 実測では再現"
+            "せず、off / on とも同一 storage.path での再起動後に"
+            "100/100 配送され、on でも終了は短縮しなかった（応答しない"
+            "送信先では Grace 3 でも終了に21.6秒かかった）。"
+            "したがって同一ボリュームで再開する前提なら実害は確認"
+            "できていない。効いてくるのは storage.path が揮発する"
+            "（Pod 再作成で消える）場合や、終了猶予を過ぎて SIGKILL"
+            "される場合で、そのとき終了時 flush が最後の配送機会になる。",
+            "storage.path が揮発する・終了猶予が短い運用なら "
+            "storage.backlog.flush_on_shutdown On にし、Grace と"
+            "オーケストレータの終了猶予（terminationGracePeriod 等）も"
+            "合わせて延ばす。同一ボリューム再開が保証されるなら、"
+            "理由を記録して抑制してよい。",
+            FLUENT_MANUAL + "（Service: storage.backlog.flush_on_shutdown）／"
+            "https://github.com/fluent/fluent-bit-docs/issues/2350／"
+            + OWN_MEASUREMENT_BACKLOG,
+            FLUENT_APPLIES, "SERVICE"))
+
+    # F022: Log_Level error/off hides the warn-level signals other
+    # rules rely on (input paused, chunk cannot be retried). Default
+    # info. FLB_LOG_LEVEL (5.1.2+) overrides the file and is invisible
+    # to static audit, so wording is limited to the config file.
+    log_level = (service.get("log_level") or "").strip().lower() if service else ""
+    if log_level in ("off", "error"):
+        f.append(Finding(
+            "F022", "low" if log_level == "off" else "info",
+            f"Log_Level {log_level}（pause・破棄の警告が見えなくなる）",
+            "設定ファイル上 Log_Level が"
+            + ("off で、error 含め全ログが止まる。" if log_level == "off"
+               else "error で、warn レベルの警告が消える。")
+            + "入力 pause（mem buf overlimit）や再送不能チャンク破棄"
+            "（chunk cannot be retried）は warn で出るため、喪失が"
+            "起きてもログからは見えなくなる。既定は info。"
+            "FLB_LOG_LEVEL 環境変数（5.1.2以降）が設定ファイルより"
+            "優先される場合は実効値が異なる。",
+            "info 以上に戻すか、pause・破棄をメトリクス"
+            "（fluentbit_metrics 等）で監視していることを確認する。",
+            FLUENT_MANUAL + "（Service: Log_Level）",
+            FLUENT_APPLIES, "SERVICE"))
+
+    # F020: scheduler.cap left large (default 2000s) while some output
+    # retries without limit or at least 9 times, so the exponential
+    # backoff actually reaches the cap: wait is uniform in
+    # [base, min(base*2^N, cap)] (official Scheduling and retries).
+    # After the destination recovers, a chunk that just failed can
+    # still wait up to cap (~33 min at the default, ~17 min expected)
+    # before its next attempt; the backlog that builds meanwhile is
+    # what hits total_limit_size discard / input pause. Delay, not
+    # direct loss, so low. Outputs with small finite Retry_Limit
+    # never reach the cap and are not flagged.
+    retry_heavy = []
+    for c in outputs:
+        if (c.get("name") or "").lower() in ("null", "stdout"):
+            continue
+        retry = c.get("retry_limit")
+        if retry is not None and retry.strip().lower() in ("false", "no_limits"):
+            retry_heavy.append(c.label)
+        else:
+            rl = _to_float(retry)
+            if rl is not None and rl >= 9:
+                retry_heavy.append(c.label)
+    if retry_heavy:
+        cap_raw = service.get("scheduler.cap") if service else None
+        base_raw = service.get("scheduler.base") if service else None
+        base = _to_float(base_raw) or 5.0
+        if _is_placeholder(cap_raw):
+            f.append(Finding(
+                "F020", "info", "scheduler.cap はプレースホルダ",
+                "実効値不明。既定は2000秒で、無制限／大きな Retry_Limit "
+                "の出力（" + ", ".join(retry_heavy) + "）ではリトライ待ちが"
+                "上限まで伸び、送信先復旧後も再送が遅れうる。",
+                "展開後の値を確認し、復旧後の許容遅延から逆算する。",
+                FLUENT_MANUAL + "（Scheduling and retries: scheduler.cap）",
+                FLUENT_APPLIES, "SERVICE"))
+        else:
+            cap = _to_float(cap_raw)
+            cap_eff = cap if cap is not None else 2000.0
+            if cap_eff > 300:
+                expected_min = (base + cap_eff) / 2 / 60
+                f.append(Finding(
+                    "F020", "low",
+                    "scheduler.cap が大きく復旧後の再送が遅れうる",
+                    f"scheduler.cap は{cap_eff:g}秒"
+                    + ("（既定）" if cap is None else "")
+                    + f"、scheduler.base は{base:g}秒。リトライ待ちは"
+                    "[base, min(base×2^N, cap)] の一様乱数で（公式 "
+                    "Scheduling and retries）、無制限／大きな Retry_Limit "
+                    "の出力（" + ", ".join(retry_heavy) + "）では上限まで"
+                    f"伸びる。送信先が復旧しても、直前に失敗したチャンクは"
+                    f"次の試行まで最大約{cap_eff / 60:.0f}分"
+                    f"（期待値約{expected_min:.0f}分）待つ。その間の滞留が "
+                    "storage.total_limit_size の最古チャンク破棄や入力 "
+                    "pause を招きうる。cap 自体は遅延であって直接の破棄"
+                    "ではないため low とした。",
+                    "復旧後の許容遅延から scheduler.cap を逆算する"
+                    "（AWS の FireLens ガイドは cap 60 を推奨）。短くする"
+                    "ほど復旧直後の宛先負荷・リトライ集中が増える点と"
+                    "トレードオフ。",
+                    FLUENT_MANUAL + "（Scheduling and retries: "
+                    "scheduler.base / scheduler.cap）／"
+                    "https://docs.aws.amazon.com/AmazonECS/latest/"
+                    "developerguide/firelens-docker-buffer-limit.html",
+                    FLUENT_APPLIES, "SERVICE"))
+
+    f.extend(_audit_fluent_routing(comps))
+    return f
+
+
+def audit_fluent_bit(text: str) -> list[Finding]:
+    comps = _parse_fluent(text)
+    if any(c.kind in ("input", "output") for c in comps):
+        findings = _audit_fluent_components(comps)
+    else:
+        findings = _audit_fluent_whole(text)
+    refs = _fluent_include_refs(text)
+    if refs:
+        # Text-only API has no base directory, so includes cannot be
+        # followed here. Say so instead of letting the result look
+        # complete; audit_files() / the CLI follow them.
+        findings.append(_g002(
+            "include 先を追っていない（テキスト監査）",
+            "@INCLUDE / includes: が " + str(len(refs)) + " 件あるが、"
+            "テキスト単体の監査では include 先を読めない。指摘はこの"
+            "ファイル分だけであり、全体が安全とは言えない。",
+            "CLI で設定ファイルのパスを渡す（include 先まで再帰的に監査する）。"))
+    return findings
+
+
+def _audit_fluent_whole(text: str) -> list[Finding]:
+    """Fallback for fragments with no INPUT/OUTPUT structure."""
+    f: list[Finding] = []
+    filesystem = _has(text, r"storage\.type\s+filesystem|storage\.type\s*[:=]\s*\"?filesystem")
+    memrb = _has(text, r"storage\.type\s+memrb|storage\.type\s*[:=]\s*\"?memrb")
+    unlimited_retry = _has(text, r"Retry_Limit\s*[:=\s]\s*\"?(False|no_limits)\"?\b")
+    rl = _num(text, "Retry_Limit")
+    if not unlimited_retry and (rl is None or rl <= 1):
+        f.append(Finding("F001", "high", "Retry_Limit が小さい",
+                         "Retry_Limit既定は1で、未設定でも1回再試行して破棄される。送信先の短い障害でも失われる。",
+                         "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",
+                         FLUENT_MANUAL + "（Scheduling and retries）", FLUENT_APPLIES))
+    if not _has(text, r"mem_buf_limit") and not filesystem:
+        f.append(Finding("F002", "medium", "Mem_Buf_Limit 未設定",
+                         "Mem_Buf_Limit は既定で無効。入力側の上限がないとメモリ膨張し、上限を設定した場合は到達時に入力が一時停止して、ローテーションで未読分が消えうる。",
+                         "Mem_Buf_Limit を明示し、入力停止（paused ログ）を監視する。filesystem バッファ時は Mem_Buf_Limit は効かない点に注意。",
+                         FLUENT_MANUAL + "（Backpressure）", FLUENT_APPLIES))
+    if memrb:
+        f.append(Finding("F006", "high", "storage.type = memrb（最古チャンク破棄）",
+                         "memrb は固定サイズのメモリリングバッファで、満杯になると最古のチャンクを捨てて読み続ける。入力停止ではなく無言の破棄になる。",
+                         "損失を許容する設計か確認。許容しないなら storage.type filesystem ＋ storage.path にする。",
+                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+    elif not filesystem:
+        f.append(Finding("F003", "high", "storage.type = memory",
+                         "storage.type既定はmemoryで、未設定でもメモリ保持になる。SIGKILL/再起動で滞留分が消える。",
+                         "storage.type filesystem ＋ storage.path を設定する。",
+                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+    if filesystem and not _has(text, r"storage\.path"):
+        f.append(Finding("F007", "high", "filesystem バッファに storage.path がない",
+                         "storage.type filesystem には SERVICE 側の storage.path が必須。無いとディスクにバッファできず、永続化したつもりでメモリ保持になる。",
+                         "[SERVICE]（service）に storage.path を設定し、再起動後も残るボリュームに置く。",
+                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+    if filesystem and unlimited_retry and not _has(text, r"storage\.total_limit_size"):
+        f.append(Finding("F008", "medium", "無制限リトライ＋filesystem で総量上限がない",
+                         "Retry_Limit 無制限では送信先障害中チャンクが溜まり続ける。storage.total_limit_size が無いとディスクを食い潰し、設定した場合は上限超過で最古チャンクが破棄される。",
+                         "storage.total_limit_size をディスク容量から逆算して明示し、破棄とディスク残量を監視する。",
+                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+    if _has(text, r"\[INPUT\]|name\s+tail|name\s*[:=]\s*\"?tail") and not _has(text, r"\bDB\b|db\s*[:=]"):
+        if _has(text, r"read_from_head\s*[:=\s]\s*\"?([Oo]n|true|yes)"):
+            f.append(Finding(
+                "F004", "medium",
+                "tail 入力に DB がなく Read_From_Head 有効（再起動で重複）",
+                "DB が無いためオフセットが永続化されず、Read_From_Head "
+                "有効では再起動のたびに各ファイルを先頭から読み直す"
+                "（5.2.2 実測）。停止中の行は拾えるが重複する。",
+                "DB ファイルを指定してオフセットを永続化する。",
+                FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                + OWN_MEASUREMENT_TAIL_DB, FLUENT_APPLIES))
+        else:
+            f.append(Finding(
+                "F004", "high",
+                "tail 入力に DB がない（停止中の行が消える）",
+                "DB が無いとオフセットが永続化されず、Read_From_Head "
+                "既定（無効）では再起動時にファイル末尾から再開する"
+                "ため、停止中に追記された行はスキップされる"
+                "（5.2.2 実測）。",
+                "DB ファイルを指定してオフセットを永続化する（置き場所は"
+                "再起動後も残るボリューム）。",
+                FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                + OWN_MEASUREMENT_TAIL_DB, FLUENT_APPLIES))
+    if _has(text, r"Skip_Long_Lines\s*[:=\s]\s*\"?(On|true)\"?\b"):
+        f.append(Finding("F009", "low", "Skip_Long_Lines が有効",
+                         "Buffer_Chunk_Size を超える行は読み飛ばされて破棄される。長いスタックトレースや1行JSONが無言で消える。",
+                         "意図した破棄か確認。必要なら Buffer_Chunk_Size / Buffer_Max_Size を上げる。",
+                         FLUENT_MANUAL + "（Tail input）", FLUENT_APPLIES))
+    if _has(text, r"Name\s+(http|opentelemetry|es|elasticsearch|opensearch)\b"
+            r"|name\s*[:=]\s*\"?(http|opentelemetry|es|elasticsearch|opensearch)\b"):
+        f.append(_f005_finding(_has(text, r"(?im)^\s*throttle\s*[:=\s]\s*\"?(On|true|yes)\"?\s*$")))
+    return f
+
+
+def tolerance(text: str, bytes_per_minute: float,
+              kind: str | None = None) -> tuple[str, list[dict]]:
+    """How long each buffer absorbs inflow while the destination is down.
+
+    Capacity is the configured ceiling, not a promise: Vector disk buffers
+    lose ~128MiB to the next-segment reservation (own measurement), memory
+    buffers hold ~500 events by default (documented), and a Fluent Bit
+    filesystem buffer without storage.total_limit_size is bounded only by
+    the disk, which this tool cannot see.
+    """
+    if bytes_per_minute <= 0:
+        raise ValueError("bytes_per_minute must be positive")
+    kind = kind or detect_kind(text)
+    if kind == "vector":
+        parsed = _parse_vector(text)
+        return kind, _tolerance_rows(kind, parsed[0] if parsed else [],
+                                     bytes_per_minute)
+    if kind == "fluent-bit":
+        return kind, _tolerance_rows(kind, _parse_fluent(text),
+                                     bytes_per_minute)
+    return kind, []
+
+
+def _tolerance_rows(kind, comps, bytes_per_minute):
+    rows: list[dict] = []
+
+    def row(component, buffer, capacity_bytes, note):
+        minutes = (capacity_bytes / bytes_per_minute
+                   if capacity_bytes is not None else None)
+        rows.append({"component": component, "buffer": buffer,
+                     "capacity_bytes": capacity_bytes,
+                     "minutes": minutes, "note": note})
+
+    if kind == "vector":
+        if comps:
+            for c in comps:
+                if c.kind != "sink":
+                    continue
+                if (c.get("type") or "").lower() == "blackhole":
+                    row(c.label, "blackhole", 0,
+                        "意図的破棄 sink。耐える時間は0分（V012）")
+                    continue
+                buffer_type = (c.get("buffer.type") or "memory").lower()
+                if buffer_type == "disk":
+                    max_size = _parse_size_value(c.get("buffer.max_size", "max_size"))
+                    if max_size is None:
+                        row(c.label, "disk", None,
+                            "max_size が無く容量を計算できない（V010）")
+                    else:
+                        row(c.label, "disk",
+                            max(max_size - VECTOR_SEGMENT_RESERVATION, 0),
+                            "実効容量 = max_size - 128MiB（次セグメント予約、自社実測）")
+                else:
+                    max_events = _to_float(c.get("buffer.max_events"))
+                    events = int(max_events) if max_events else 500
+                    row(c.label, "memory", None,
+                        f"メモリバッファは約{events}イベント分。流量ではなく"
+                        "イベント数で決まるため、平均イベントサイズから換算すること")
+    elif kind == "fluent-bit":
+        for c in comps:
+            if c.kind != "output":
+                continue
+            if (c.get("name") or "").lower() == "null":
+                row(c.label, "null", 0, "意図的破棄 output。耐える時間は0分（F010）")
+                continue
+            limit = _parse_size_value(c.get("storage.total_limit_size"))
+            if limit is None:
+                row(c.label, "filesystem?", None,
+                    "storage.total_limit_size が無く、ディスク容量次第（F008 参照）")
+            else:
+                row(c.label, "filesystem", limit,
+                    "storage.total_limit_size が上限。超過分は最古チャンクから破棄")
+    return rows
+
+
+_FLUENT_OPERATOR_CRD = re.compile(
+    r"fluentbit\.fluent\.io|kind:\s*(Cluster)?(Input|Output|Filter|"
+    r"Parser|FluentBit|Collector)\b")
+
+
+def _unknown_kind_finding(text: str) -> Finding:
+    # A Fluent Operator CRD is a recognized Fluent Bit configuration
+    # shape that logpipe-audit does not parse yet. Reporting it as a mere
+    # info G001 would let CI pass on a completely unaudited config --
+    # the false-assurance failure G002 exists to prevent.
+    if _FLUENT_OPERATOR_CRD.search(text):
+        return Finding(
+            "G002", "high", "Fluent Operator CRD は未対応（監査できていない）",
+            "Fluent Operator の CRD（ClusterInput / ClusterOutput 等）は"
+            "現時点で解析対象外で、この設定への指摘は一切出ていない。"
+            "監査済みとして CI を通してはいけない。",
+            "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
+            "レンダリングしてそちらを監査する。",
+            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+    return Finding("G001", "info", "設定種別を判定できない",
+                   "Vector / Fluent Bit の特徴が見つからなかった。",
+                   "--kind vector|fluent-bit で明示する。",
+                   "logpipe-audit 本体の判定ロジック", "—")
+
+
+def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:
+    kind = kind or detect_kind(text)
+    if kind == "vector":
+        return kind, audit_vector(text)
+    if kind == "fluent-bit":
+        return kind, audit_fluent_bit(text)
+    return kind, [_unknown_kind_finding(text)]
+
+
+# --------------------------------------------------------------------------
+# Multi-file configs: Fluent Bit includes, Vector merged files
+# --------------------------------------------------------------------------
+# Fluent Bit classic @INCLUDE (official manual, "Config include file",
+# checked 2026-12-22): line-start only, wildcard supported, a relative
+# path is tried as given first and then relative to the base config
+# file's directory. YAML `includes:` (official manual, "Includes"
+# section): relative paths are relative to the referencing file.
+# Vector (official configuration docs, "Multiple files", checked
+# 2026-12-22): several --config files (wildcards allowed) are merged
+# into one topology; --config-dir groups components by type directory
+# with the file name as the component id.
+
+CONFIG_EXTENSIONS = (".conf", ".yaml", ".yml", ".toml", ".json")
+_MAX_INCLUDE_FILES = 100
+_MAX_FILE_BYTES = 2 * 1024**2
+
+
+def _g002(title: str, detail: str, fix: str, component: str = "") -> Finding:
+    return Finding("G002", "high", title, detail, fix,
+                   FLUENT_MANUAL + "（Config include file / Includes）／"
+                   "https://vector.dev/docs/reference/configuration/"
+                   "（Multiple files）",
+                   "Fluent Bit <=5.2 / Vector <=0.64"
+                   "（2026-12-22 公式ドキュメント確認）", component)
+
+
+def _fluent_include_refs(text: str) -> list[tuple[str, str]]:
+    """[(ref, "classic"|"yaml")] in file order."""
+    refs = []
+    in_includes = False
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        m = re.match(r"@INCLUDE\s+(\S+)", line)  # line-start only
+        if m:
+            refs.append((_strip_quotes(m.group(1)), "classic"))
+            continue
+        if not line[:1].isspace():
+            m = re.match(r"includes\s*:\s*(.*)$", stripped)
+            in_includes = bool(m)
+            if m and m.group(1).startswith("["):
+                for item in m.group(1).strip("[]").split(","):
+                    if item.strip():
+                        refs.append((_strip_quotes(item.strip()), "yaml"))
+                in_includes = False
+            continue
+        if in_includes and stripped.startswith("- "):
+            refs.append((_strip_quotes(stripped[2:].strip()), "yaml"))
+    return refs
+
+
+def _resolve_include(ref: str, base_dir: Path, style: str):
+    """-> (paths, problem or None). Mirrors the documented lookup."""
+    if _is_placeholder(ref) or "${" in ref or "{{" in ref:
+        return [], ("include 先がプレースホルダで実効パス不明: " + ref)
+    candidates = []
+    if os.path.isabs(ref):
+        candidates = [Path(ref)]
+    elif style == "classic":
+        candidates = [Path(ref), base_dir / ref]
+    else:
+        candidates = [base_dir / ref]
+    if any(ch in ref for ch in "*?["):
+        found = []
+        for cand in candidates:
+            found = sorted(Path(x) for x in _glob.glob(str(cand))
+                           if Path(x).is_file())
+            if found:
+                break
+        if not found:
+            return [], ("include のワイルドカードに一致するファイルがない: "
+                        + ref)
+        return found, None
+    for cand in candidates:
+        if cand.is_file():
+            return [cand], None
+    return [], ("include 先ファイルが見つからない: " + ref
+                + "（基準ディレクトリ: " + str(base_dir) + "）")
+
+
+def _collect_fluent_files(roots):
+    """Follow @INCLUDE / includes: recursively.
+    Returns ([(path, text)], [problem strings]). Cycle-safe; a file
+    included twice through different branches is read twice, as
+    Fluent Bit itself would load it twice."""
+    collected, problems = [], []
+
+    def visit(path: Path, stack: tuple):
+        real = path.resolve()
+        if real in stack:
+            problems.append("include が循環している: " + str(path))
+            return
+        if len(collected) >= _MAX_INCLUDE_FILES:
+            problems.append("include 先が多すぎる（上限 "
+                            + str(_MAX_INCLUDE_FILES) + " ファイル）")
+            return
+        try:
+            if path.stat().st_size > _MAX_FILE_BYTES:
+                problems.append("include 先が大きすぎて読まない: "
+                                + str(path))
+                return
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            problems.append("include 先を読めない: " + str(path)
+                            + " (" + str(e) + ")")
+            return
+        collected.append((path, text))
+        for ref, style in _fluent_include_refs(text):
+            paths, problem = _resolve_include(ref, path.parent, style)
+            if problem:
+                problems.append(problem + "（" + path.name + " から）")
+            for inc in paths:
+                visit(inc, stack + (real,))
+
+    for root in roots:
+        visit(Path(root), ())
+    return collected, problems
+
+
+def _merge_fluent_components(collected):
+    multi = len(collected) > 1
+    comps, service_props = [], {}
+    for path, text in collected:
+        for c in _parse_fluent(text):
+            if c.kind == "service":
+                service_props.update(c.props)
+                continue
+            if multi:
+                c.label = path.name + ": " + c.label
+            comps.append(c)
+    if service_props:
+        comps.insert(0, Component("service", "SERVICE", service_props))
+    return comps
+
+
+def _vector_globals(text: str):
+    """(global_ack, global_ack_bool) from a globals-only fragment."""
+    ack = bool(
+        _has(text, r"acknowledgements[^\n]*\n(?:[^\n]*\n){0,3}?\s*enabled\s*[:=]\s*true")
+        or _has(text, r"acknowledgements\s*[:=]\s*\{[^}]*enabled\s*[:=]\s*true")
+        or _has(text, r"acknowledgements\.enabled\s*[:=]\s*true"))
+    ack_bool = _has(text, r"(?m)^\s*acknowledgements\s*[:=]\s*true\s*$")
+    return ack, ack_bool
+
+
+def _parse_vector_file(path: Path, text: str):
+    """Parse one Vector file, including --config-dir namespaced files
+    (sinks/<id>.yaml whose body is the component itself)."""
+    parsed = _parse_vector(text)
+    if parsed:
+        return parsed
+    section = path.parent.name
+    if section not in ("sources", "transforms", "sinks"):
+        return None
+    name = re.sub(r"[^\w-]", "_", path.stem)
+    suffix = path.suffix.lower()
+    if suffix == ".toml":
+        return _parse_vector(f"[{section}.{name}]\n" + text)
+    if suffix == ".json":
+        try:
+            body = json.loads(text)
+        except ValueError:
+            return None
+        return _vector_components_from_mapping({section: {name: body}})
+    indented = "\n".join("    " + ln if ln.strip() else ln
+                           for ln in text.splitlines())
+    return _parse_vector(f"{section}:\n  {name}:\n" + indented)
+
+
+def expand_config_paths(paths):
+    """Directories expand to their config files (recursive, sorted),
+    mirroring --config-dir / wildcard --config. Returns (files,
+    problems). Duplicate files are kept once."""
+    files, problems, seen = [], [], set()
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            found = sorted(p for p in path.rglob("*")
+                           if p.is_file()
+                           and p.suffix.lower() in CONFIG_EXTENSIONS
+                           and not any(part.startswith(".")
+                                       for part in p.parts))
+            if not found:
+                problems.append("ディレクトリに設定ファイルがない: "
+                                + str(path))
+            candidates = found
+        elif path.is_file():
+            candidates = [path]
+        else:
+            problems.append("設定ファイルが見つからない: " + str(path))
+            candidates = []
+        for cand in candidates:
+            real = cand.resolve()
+            if real not in seen:
+                seen.add(real)
+                files.append(cand)
+    return files, problems
+
+
+def _detect_kind_files(files, texts) -> str:
+    for text in texts:
+        kind = detect_kind(text)
+        if kind != "unknown":
+            return kind
+    if any(_fluent_include_refs(t) for t in texts):
+        return "fluent-bit"
+    for path in files:
+        if path.parent.name in ("sources", "transforms", "sinks") \
+                or path.stem.lower().startswith("vector"):
+            return "vector"
+        if path.stem.lower().startswith(("fluent-bit", "fluentbit")):
+            return "fluent-bit"
+    if any(path.suffix.lower() == ".conf" for path in files):
+        return "fluent-bit"
+    return "unknown"
+
+
+def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
+    """Audit one or more config files (or directories) as one merged
+    configuration, following Fluent Bit includes. Unresolved includes
+    and unreadable inputs are G002 high findings, never a clean pass."""
+    files, problems = expand_config_paths(paths)
+    findings = [_g002("監査対象を読み切れていない", prob,
+                      "パスを確認し、監査対象に含める。")
+                for prob in problems]
+    if not files:
+        return kind or "unknown", findings
+
+    texts = []
+    for path in files:
+        try:
+            texts.append(path.read_text(encoding="utf-8",
+                                        errors="replace"))
+        except OSError as e:
+            findings.append(_g002("設定ファイルを読めない",
+                                  str(path) + " (" + str(e) + ")",
+                                  "読み取り権限を確認する。"))
+            texts.append("")
+    if kind is None:
+        kind = _detect_kind_files(files, texts)
+
+    if kind == "fluent-bit":
+        collected, inc_problems = _collect_fluent_files(files)
+        findings += [_g002("include 先を監査できていない", prob,
+                           "include 先を監査対象に含めるか、パスを直す。"
+                           "読めていない部分の指摘は出ていない。")
+                     for prob in inc_problems]
+        comps = _merge_fluent_components(collected)
+        if any(c.kind in ("input", "output") for c in comps):
+            findings += _audit_fluent_components(comps)
+        else:
+            findings += _audit_fluent_whole(
+                "\n".join(t for _, t in collected))
+        return kind, findings
+
+    if kind == "vector":
+        multi = len(files) > 1
+        comps, global_ack, global_ack_bool = [], False, False
+        for path, text in zip(files, texts):
+            parsed = _parse_vector_file(path, text)
+            if parsed:
+                file_comps, ack, ack_bool = parsed
+                global_ack = global_ack or ack
+                global_ack_bool = global_ack_bool or ack_bool
+                for c in file_comps:
+                    if multi:
+                        c.label = path.name + ": " + c.label
+                    comps.append(c)
+                continue
+            ack, ack_bool = _vector_globals(text)
+            global_ack = global_ack or ack
+            global_ack_bool = global_ack_bool or ack_bool
+            if _has(text, r"sinks|transforms"):
+                # Looks like components but did not parse: whole-scan
+                # it rather than silently skipping the file.
+                for f in _audit_vector_whole(text):
+                    f.component = path.name
+                    findings.append(f)
+        if comps:
+            findings += _audit_vector_components(
+                comps, global_ack, global_ack_bool)
+        elif not findings:
+            findings += _audit_vector_whole("\n".join(texts))
+        return kind, findings
+
+    findings.append(_unknown_kind_finding("\n".join(texts)))
+    return kind, findings
+
+
+def tolerance_files(paths, bytes_per_minute: float,
+                    kind: str | None = None) -> tuple[str, list[dict]]:
+    """tolerance() over merged multi-file configs / includes."""
+    if bytes_per_minute <= 0:
+        raise ValueError("bytes_per_minute must be positive")
+    files, _problems = expand_config_paths(paths)
+    if not files:
+        return kind or "unknown", []
+    texts = [p.read_text(encoding="utf-8", errors="replace")
+             for p in files]
+    if kind is None:
+        kind = _detect_kind_files(files, texts)
+    if kind == "fluent-bit":
+        collected, _ = _collect_fluent_files(files)
+        comps = _merge_fluent_components(collected)
+        return kind, _tolerance_rows(kind, comps, bytes_per_minute)
+    if kind == "vector":
+        comps = []
+        for path, text in zip(files, texts):
+            parsed = _parse_vector_file(path, text)
+            if parsed:
+                comps.extend(parsed[0])
+        return kind, _tolerance_rows(kind, comps, bytes_per_minute)
+    return kind, []

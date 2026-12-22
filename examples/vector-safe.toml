@@ -1,0 +1,15 @@
+# 誤検知チェック用の「安全側」サンプル。high / medium の指摘が出ないこと。
+[sources.in]
+type = "http_server"
+address = "0.0.0.0:8080"
+
+[sinks.out]
+type = "http"
+inputs = ["in"]
+uri = "https://example.invalid/logs"
+acknowledgements.enabled = true
+
+[sinks.out.buffer]
+type = "disk"
+max_size = 2147483648
+when_full = "block"

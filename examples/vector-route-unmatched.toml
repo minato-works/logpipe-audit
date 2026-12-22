@@ -1,0 +1,16 @@
+# ルーティング行き止まりのサンプル: route の _unmatched が未接続で、
+# 条件外イベントが破棄される（V013 high）。vector validate は警告のみで通る。
+[sources.in]
+type = "stdin"
+
+[transforms.split]
+type = "route"
+inputs = ["in"]
+
+[transforms.split.route]
+errors = '.level == "error"'
+
+[sinks.out]
+type = "console"
+inputs = ["split.errors"]
+encoding.codec = "json"

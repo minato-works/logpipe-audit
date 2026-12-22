@@ -1,0 +1,33 @@
+# テンプレート参照フィールド欠落のサンプル: tenant を代入する上流が無く、
+# file sink の path が描画できないイベントは破棄される（V018 high）。
+# vector validate は通る。loki labels の app は破棄でなくラベル省略（medium）。
+sources:
+  in:
+    type: file
+    include: ["/var/log/app.log"]
+sinks:
+  out:
+    type: file
+    inputs: [in]
+    path: "/var/log/archive/{{ tenant }}/app.log"
+    encoding:
+      codec: json
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 2147483648
+      when_full: block
+  loki_out:
+    type: loki
+    inputs: [in]
+    endpoint: http://example.invalid
+    labels:
+      app: "{{ app }}"
+      host: "{{ host }}"
+    acknowledgements:
+      enabled: true
+    buffer:
+      type: disk
+      max_size: 2147483648
+      when_full: block

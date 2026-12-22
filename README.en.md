@@ -1,0 +1,283 @@
+# logpipe-audit
+
+A local-only audit CLI that statically analyses Vector / Fluent Bit log
+pipeline configurations and reports "silent loss" risks — ways logs can
+disappear without any error — with severity, reason, fix, and a source for
+every rule. Config files never leave your machine.
+
+> Status: alpha. Rules are grounded in official documentation and in
+> measurements against the real Vector 0.64.0 / Fluent Bit 5.2.2 binaries.
+
+## Why
+
+`vector validate` and `fluent-bit --dry-run` check syntax and schema.
+They pass configurations that silently drop logs during an outage:
+default-value traps (an unset buffer is a memory buffer, an unset
+`Retry_Limit` is 1, an unset `storage.type` is `memory`), routes that
+lead nowhere, retry settings whose meaning is not what they look like.
+logpipe-audit checks the operational semantics instead, and fails CI
+(exit code 1) on high-severity findings.
+
+Measured examples (2026-12-22, real binaries):
+
+- Fluent Bit: an input whose Tag matches no OUTPUT has its data deleted
+  at routing time. `--dry-run` exits 0 with no warning. logpipe-audit: high.
+- Vector: a `route` transform whose `_unmatched` output is not wired to
+  any sink drops every non-matching event. `vector validate` warns but
+  exits 0, so CI passes. logpipe-audit: high.
+- Fluent Bit 5.2: `Retry-After` is ignored by default even on 5.2.2; it
+  is honoured only with the per-output opt-in `throttle On`.
+  Upgrading alone does not enable it. logpipe-audit tells you which case
+  your config is in.
+
+Platforms such as Cribl / Bindplane replace or manage the pipeline
+itself. logpipe-audit audits the Vector / Fluent Bit configuration you
+already run, locally, with no migration and no config upload — at the
+cost of having no runtime control.
+
+## Install
+
+```sh
+pipx install logpipe-audit
+# or
+uv tool install logpipe-audit
+```
+
+Zero dependencies (Python 3.11+ standard library only).
+
+## Usage
+
+```sh
+logpipe-audit audit <config> [<config> ...] \
+    [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
+# How long buffers absorb inflow during a destination outage
+logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
+logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
+```
+
+GitHub Action:
+
+```yaml
+- uses: minato-works/logpipe-audit@v0
+  with:
+    paths: config/vector.yaml
+    fail-on: high
+```
+
+pre-commit:
+
+```yaml
+repos:
+  - repo: https://github.com/minato-works/logpipe-audit
+    rev: v0.1.0
+    hooks:
+      - id: logpipe-audit
+```
+
+- Exit code: 1 if any finding is at or above `--fail-on` (default
+  `high`), else 0; usage or suppression-config errors exit 2.
+  `--version` prints the version. Designed for CI.
+- `--json` emits machine-readable findings (rule / severity / title /
+  detail / fix / source / applies_to / component). Findings are
+  per-component (`sinks.risky`, `OUTPUT http (Match risky.*)`, ...), so
+  one safe sibling never masks a risky one.
+- `--sarif` (or `--format sarif`) emits SARIF 2.1.0, ready for GitHub
+  code scanning's upload-sarif. Severity maps to level (high=error,
+  medium=warning, low/info=note; no security-severity, this is a
+  reliability audit); locations name
+  the file and component (logical location) rather than inventing a line
+  number, and results carry a stable partialFingerprint for dedup.
+  ```yaml
+  - run: logpipe-audit audit config/vector.yaml --sarif > logpipe-audit.sarif
+    continue-on-error: true  # upload even when findings fail the step
+  - uses: github/codeql-action/upload-sarif@v3
+    with: { sarif_file: logpipe-audit.sarif }
+  ```
+- Multiple files or a directory are audited as one merged
+  configuration: Vector's multiple `--config` / `--config-dir`
+  (`sinks/<id>.yaml`) layouts, Fluent Bit classic `@INCLUDE`
+  (wildcards, recursion, cycle detection) and YAML `includes:`.
+  An include that cannot be resolved is a high-severity G002 finding,
+  so CI never passes on an incomplete audit.
+- Formats: Vector TOML / YAML / JSON, Fluent Bit classic / YAML,
+  including configs embedded in Kubernetes ConfigMap block strings and
+  Helm values (`customConfig:`, `config.inputs:`, ...).
+- Environment-variable / Helm placeholders (`${VAR}`,
+  `{{ .Values.x }}`) are downgraded to info: the effective value is
+  unknown, so logpipe-audit does not assert a dangerous default.
+- Intentional discard (Vector `blackhole`, Fluent Bit `null`) is info
+  only. `console` / `stdout`, usually debug side-outputs, are downgraded
+  to info with a note to treat them as high if the platform collects
+  stdout as the production path.
+- Findings against intentional configurations can be suppressed with a
+  committed `.pipewatch.yaml` (auto-detected in the current directory,
+  `--config` to point elsewhere, `--no-config` to ignore it). Each entry
+  names a rule, optionally one component, a **mandatory reason**, and an
+  optional `expires` date after which the finding returns. Unknown
+  rules and missing reasons are config errors (exit 2); entries that
+  match nothing warn, so stale exceptions do not pile up. Suppressed
+  findings leave the exit code and the SARIF, are counted in text/JSON
+  output (JSON carries the reasons), and are listed by
+  `--show-suppressed`. No inline-comment form: JSON has no comments,
+  Helm rendering drops them, and "setting absent" findings have no line
+  to attach to.
+  ```yaml
+  suppressions:
+    - rule: F016
+      component: OUTPUT http
+      reason: "total_limit_size 1G is the documented discard policy"
+      expires: 2027-06-30
+  ```
+- Examples: `examples/vector-risky.toml` / `fluent-bit-risky.conf`
+  (findings fire), `vector-route-unmatched.toml` /
+  `fluent-bit-unmatched.conf` (routes to nowhere),
+  `vector-safe.toml` / `fluent-bit-safe.conf` (no high/medium;
+  false-positive check), `vector-mixed.toml` / `fluent-bit-mixed.conf`
+  (safe and risky mixed; missed-detection check).
+
+## Supported versions
+
+Official documentation checked as of 2026-12-22: Vector up to 0.64,
+Fluent Bit up to 5.2. That is a documentation check, not a claim of
+testing every version. Each finding carries `applies_to` (version
+range) and `source` (official documentation, or "own measurement" where
+no public source was confirmed). No rule is added without a source.
+
+## Rules (46 + G001/G002)
+
+Vector: V001 acknowledgements disabled / V002 memory buffer /
+V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
+official minimum is high) / V005 `decrease_ratio` out of range
+(officially 0 < value < 1) / V006 `ewma_alpha` out of range /
+V007 `initial_concurrency=0` (0.32+) / V008 `retry_max_duration_secs`
+meaning (a cap on the retry interval, default 30s — not a total retry
+budget; measured on 0.64.0: a 2s cap still retried 12 times in 14s) /
+V009 `reduce` with no count/period flush bound (idle groups flush at
+the default `expire_after_ms` of 30s, but a hot group never expires;
+explicit expiry over 5 minutes is medium, otherwise low) / V010 disk buffer without
+`max_size` / V011 boolean shorthand for acknowledgements/healthcheck
+(rejected at load time on 0.64, measured) / V012 `blackhole` sink
+(intentional discard, info) / V013 outputs that lead nowhere
+(unwired `route` / `exclusive_route` branches and `_unmatched`, unwired
+remap `dropped`, sources that reach no sink are high, transforms
+medium; `reroute_unmatched = false` explicit discard is info) /
+V014 ES `request_retry_partial` off (bulk partial failures are not
+retried and vanish; unset high, explicit false medium, true without
+`id_key` low) / V015 long file-discovery interval (`kubernetes_logs`
+defaults to 60s; files rotate away before discovery) / V016 remap drop
+paths with no DLQ (`drop_on_error = true` is medium; `abort` drops by
+default so low, explicit `drop_on_abort = false` is clean; a
+`parse_json!` failure forwards the original event by default, so info;
+`reroute_dropped` wired to a consumer is clean, unwired is V013) /
+V017 finite small `retry_attempts` / `retry_strategy: none` (default is
+effectively infinite; an outage longer than the backoff window drops the
+batch, measured on 0.64.0; `retry_strategy` under `request` is ignored,
+low) /
+V018 sink template field with no guarantee (an event missing
+`{{ tenant }}` etc. is dropped; there is no fallback syntax.
+Unconditional upstream remap assignment, the official
+`if !exists` default pattern, and file/kubernetes_logs standard
+fields are clean; conditional assignment is medium, payload-derived
+fields low, no assignment high. Loki labels are the measured
+exception: the label is omitted and the event delivered, so one
+notch lower. All measured on 0.64.0; YAML `source: |` block
+scalars are read) /
+V019 discard-transform extremes (sample keep rate <=1%, throttle
+<=1/min, dedupe `fields.match` low because missing==missing
+collapses distinct events, filter info as `.dropped` cannot be
+wired; intentional discard itself is not flagged) /
+V020 kafka `librdkafka_options` loss settings (`acks=0` medium —
+no delivery confirmation at all; `acks=1` info;
+`message.timeout.ms` under 30s low; validate passes, measured
+on 0.64.0) / V021 loki `out_of_order_action` (`drop` low; the old
+spelling `deny` is rejected at load on 0.64, medium; the default
+changed to `accept` in 0.39).
+
+Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
+`Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
+without a DB (high: by default it resumes at EOF on restart and lines
+appended while down are skipped; with `Read_From_Head` on it duplicates
+instead, medium) / F005 4xx discard and `Retry-After` handling /
+F006 `storage.type=memrb` (oldest-chunk discard; explicit discard policy, medium, watch the drop metrics) / F007 filesystem
+buffering without `storage.path` / F008 unlimited retries + filesystem
+with no total-size cap / F009 `Skip_Long_Lines` enabled / F010 `null`
+output (intentional discard, info) / F011 input Tag matching no OUTPUT
+(data deleted at routing, high; `fluentbit_metrics` internal input is
+info) / F012 long tail `Refresh_Interval` (default 60s; container logs
+rotate away) / F013 a long line stops monitoring of the whole file
+(`Skip_Long_Lines` off + `Buffer_Max_Size` default 32k) / F014 several
+`tail` inputs sharing one DB file (one side's downtime lines are lost on
+restart, high) / F015 `Mem_Buf_Limit` where it does nothing (on a
+filesystem input it never pauses, low; on an OUTPUT it is an input-only
+setting and a startup error, medium) / F016 `storage.total_limit_size`
+is an explicit discard policy (info when set, medium when tiny, and
+medium on S3 where it does nothing — `store_dir_limit_size` governs) /
+F017 emitter-only memory (the re-emit leg of `rewrite_tag` / `multiline`
+with `Buffer` on; medium when inputs are filesystem-hardened, else low) /
+F018 tiny `Grace` (0-1s medium, 2s with a network output low; `Flush`
+longer than `Grace` alone is not flagged — shutdown flush is immediate,
+measured on 5.2.2) / F019 `storage.backlog.flush_on_shutdown` off (the
+default; info. Measured on 5.2.2: off and on both delivered everything
+after a restart with the same `storage.path`, and the reported discard
+did not reproduce — it matters only when `storage.path` is ephemeral) /
+F020 large `scheduler.cap` (default 2000s; with unlimited or >=9
+`Retry_Limit`, redelivery after recovery can lag up to ~33 minutes and
+the backlog invites cap-discard / input pause, low).
+F021 grep referencing `log` after kubernetes Merge_Log On +
+Keep_Log Off (merged records lose `log`; Regex medium, Exclude
+low as exclusion silently stops working; measured on 5.2.2) /
+F022 `Log_Level` error / off (pause and discard warnings are
+warn-level and become invisible; off low, error info;
+`FLB_LOG_LEVEL` override is invisible to static audit) /
+F023 short `Ignore_Older` (mtime-based skipping can discard
+unread files; under 5m medium, under 1h low, raised one notch
+with `ignore_active_older_files`; rotation head-skip in
+fluent-bit#11406; thresholds stated as judgement calls) /
+F024 `storage.pause_on_chunks_overlimit` on (per-input setting;
+rotation loss during pause vs bounded disk, info presentation) /
+F025 kafka `rdkafka.*` loss settings (`rdkafka.request.required.acks=0`
+is medium -- no delivery confirmation; the documented recommended
+`1` is info; `message.timeout.ms` under 30s is low; `--dry-run`
+passes, measured on 5.2.2).
+
+F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
+output. `http` (400/403/413) and `opentelemetry` (400/403) discard
+after one attempt regardless of `Retry_Limit`, but `es` / `opensearch`
+retry 400/403/413 up to `Retry_Limit` and also retry per-item bulk
+errors inside an HTTP 200 response (`errors:true`). `Retry-After` is
+ignored by default on both versions and, on 5.2+, honoured only with
+an explicit per-output `throttle On` (measured on all four outputs).
+The finding text changes with the output and with `throttle`.
+
+## Known limitations (honestly)
+
+- Component-level parsing (Vector TOML via `tomllib`, JSON via `json`,
+  YAML and Fluent Bit classic via a small built-in parser). Values
+  inherited via YAML anchors/merge keys are not resolved; they are
+  downgraded to info as unknown effective values (anchor definitions
+  themselves are read). Complex nesting and environment expansion are
+  not followed (a placeholder include target becomes G002). Fragments whose
+  structure cannot be recovered fall back to a whole-text scan.
+- F011 fires high only when an input Tag pattern is provably disjoint
+  from every OUTPUT `Match`; partially overlapping selective routing is
+  not flagged. Inputs whose Tag may be rewritten by a `rewrite_tag`
+  filter are excluded (the rewritten Tag's destination is not
+  evaluated). V013 stays silent on fragments with no sink in the
+  audited set (the consumer may live in an unaudited file).
+- A Fluent Bit config with no INPUT in the audited set still gets F003:
+  `storage.type` cannot be confirmed to be `filesystem`.
+- V006 (`ewma_alpha` out of range panics with exit code 0) and V007
+  (`initial_concurrency=0` deadlock) were reproduced against the real
+  Vector 0.64.0 binary. The V005 stall symptom did not reproduce in
+  that test, so V005 is medium and says so. F005 was reproduced against
+  Fluent Bit 5.2.2 / 5.1.5. V008/V009 were also measured on the
+  Vector 0.64.0 binary (2026-12-22); V009's earlier "no bound" claim
+  was corrected — the default 30s expiry flushes idle groups, and
+  only a continuously updated hot group is unbounded. Pending
+  groups are lost on SIGKILL and flushed on SIGTERM.
+
+## Tests
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```

@@ -1,0 +1,224 @@
+# logpipe-audit
+
+Vector / Fluent Bit のログパイプライン設定を静的解析し、エラーなくログが消える
+「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
+設定ファイルは外部送信せず、ローカルで完結する。
+
+## インストール
+
+```sh
+pipx install logpipe-audit
+# または
+uv tool install logpipe-audit
+```
+
+依存ゼロ（Python 3.11+ 標準ライブラリのみ）。
+
+## 使い方
+
+```sh
+logpipe-audit audit <config> [<config> ...] [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
+# 送信先障害に何分耐えるか（バッファ実効容量 ÷ 流入流量）
+logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
+logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
+```
+
+GitHub Action:
+
+```yaml
+- uses: minato-works/logpipe-audit@v0
+  with:
+    paths: config/vector.yaml
+    fail-on: high
+```
+
+pre-commit:
+
+```yaml
+repos:
+  - repo: https://github.com/minato-works/logpipe-audit
+    rev: v0.1.0
+    hooks:
+      - id: logpipe-audit
+```
+
+- 終了コード: `--fail-on`（既定 high）以上の指摘があれば 1、なければ 0、使い方・抑制設定のエラーは 2。CIに組み込める。`--version` で版を表示する。
+- 単体配布: 依存ゼロのため `python3 scripts/build_pyz.py` で単一実行ファイル（zipapp、`dist/logpipe-audit.pyz`）にもできる。
+- `--json` で機械可読出力（rule / severity / title / detail / fix / source / applies_to /
+  component）。指摘はコンポーネント単位（`sinks.risky`、`OUTPUT http (Match risky.*)` 等）で出る。
+- `--sarif`（または `--format sarif`）で SARIF 2.1.0 を出す。GitHub code scanning の
+  upload-sarif にそのまま渡せる。重大度は level（high=error / medium=warning /
+  low・info=note）に写し（信頼性監査なので security-severity は付けない）、
+  行番号は捏造せずファイル＋
+  コンポーネント（logical location）で指す。重複排除用の partialFingerprint 付き。
+  ```yaml
+  - run: logpipe-audit audit config/vector.yaml --sarif > logpipe-audit.sarif
+    continue-on-error: true  # 指摘で落ちても SARIF は上げる
+  - uses: github/codeql-action/upload-sarif@v3
+    with: { sarif_file: logpipe-audit.sarif }
+  ```
+- 複数ファイル・ディレクトリを渡すと1つのマージ済み設定として監査する
+  （Vector の複数 `--config` / `--config-dir` の `sinks/<id>.yaml` 形式、
+  Fluent Bit classic の `@INCLUDE`（ワイルドカード・再帰・循環検出）と
+  YAML の `includes:` に対応。相対パス解決は公式仕様どおり）。
+  Fluent Operator CRD（ClusterOutput 等）は未対応で、監査済みに見せないためG002（high）として出す。Vector 設定内のコンポーネント／キーの重複定義（validate が duplicate entry で拒否、0.64.0 実測）も、定義をマージして監査済みに見せないため G002（high）として出す。include 先が読めない・一致しない・循環する場合も G002（high）として
+  出し、監査が不完全なまま CI が通らないようにする。
+- 対応形式: Vector TOML / YAML / JSON、Fluent Bit classic / YAML。
+  Kubernetes ConfigMap のブロック文字列や Helm values（`customConfig:` /
+  `config.inputs:` 等）に埋め込まれた設定も、コンポーネント単位で解析する。
+  安全な sink / output が1つあっても、危険な兄弟コンポーネントは隠れない。
+- 環境変数・Helm テンプレートのプレースホルダ（`${VAR}` / `{{ .Values.x }}`）は
+  実効値不明として info に格下げする（危険な既定値と断定しない）。
+- 意図的破棄（Vector blackhole / Fluent Bit null）は info の確認事項のみ。
+  デバッグ併用が多い console / stdout、スクレイプ型 prometheus_exporter、
+  fire-and-forget の statsd は info に格下げする（stdout を回収する本番経路なら
+  high として扱う旨を指摘文に明記。配送型メトリクス sink は格下げしない）。
+- 意図的な設定への指摘は、リポジトリにコミットする `.logpipe-audit.yaml`
+  （カレントディレクトリから自動検出、`--config` で明示、`--no-config` で無効化）
+  で抑制できる。各項目はルール・任意でコンポーネント・**必須の理由**・任意の
+  期限（`expires`、過ぎると指摘が復活）を持つ。未知ルール・理由なしは
+  設定エラー（終了コード2）で、どの指摘にも一致しない抑制は警告になる
+  （陳腐化した例外を溜めないため）。抑制分は終了コードと SARIF から外れ、
+  text / JSON には件数（JSON は理由付き明細）が残り、`--show-suppressed`
+  で明細を表示する。インラインコメント方式は採らない（JSON にコメントが
+  書けず、Helm レンダリングで消え、「設定が無い」系の指摘には付ける行が
+  定まらないため）。
+  ```yaml
+  suppressions:
+    - rule: F016
+      component: OUTPUT http
+      reason: "total_limit_size 1G は文書化済みの破棄ポリシー"
+      expires: 2027-06-30
+  ```
+- サンプル: `examples/vector-risky.toml` / `fluent-bit-risky.conf`（指摘が出る側）、
+  `vector-route-unmatched.toml` / `fluent-bit-unmatched.conf`（行き先のない経路）、
+  `vector-safe.toml` / `fluent-bit-safe.conf`（high/medium が出ない側。誤検知チェック用）、
+  `vector-mixed.toml` / `fluent-bit-mixed.conf`（安全と危険の混在。検出漏れチェック用）、
+  `vector-template-missing.yaml`（V018 テンプレート参照フィールド欠落）。
+
+## 対応バージョン
+
+2026-12-22 時点で公式ドキュメントを確認した範囲: Vector 0.64 まで、Fluent Bit 5.2 まで。
+これはドキュメント確認であり、全バージョンで実機検証したという意味ではない。
+各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
+「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
+
+## ルール（46件＋G001/G002）
+
+Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
+V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
+V006 ewma_alpha 値域外（公式 0<値<1） / V007 initial_concurrency=0（0.32以降） /
+V008 retry_max_duration_secs の意味（総時間ではなく間隔上限、既定30秒。2秒設定でも14秒間に12回試行継続を0.64.0で実測） /
+V009 reduce に件数／周期のフラッシュ上限なし（アイドルは expire_after_ms 既定30秒で吐き出されるが、ホットグループは無期限。expire 明示が5分超は medium、それ以外は low） / V010 disk buffer に max_size なし /
+V011 acknowledgements・healthcheck の bool 省略記法（0.64 で読み込み拒否、実測） /
+V012 blackhole sink（意図的破棄、info） /
+V013 行き先のない出力（route / exclusive_route の分岐・_unmatched 未接続、
+remap の dropped 未接続、sink に到達しない source は high、transform は medium。
+reroute_unmatched = false の明示破棄は info） /
+V014 ES request_retry_partial 無効（bulk 部分失敗が再送されず消える。未設定 high・
+明示 false medium・true でも id_key なしは low） /
+V015 ファイル発見間隔が長い（kubernetes_logs 既定60秒。ローテーションで発見前に消える） /
+V016 remap 破棄経路に DLQ なし（drop_on_error = true は medium。abort は既定で破棄されるため
+low、明示 false なら無指摘。parse_json! 等の失敗は既定では元イベントが素通りするので info。
+reroute_dropped 有効＋.dropped 接続済みなら無指摘、未接続は V013） /
+V017 有限で小さい retry_attempts・retry_strategy none（既定は実質無限。
+窓を超える送信先障害でバッチ破棄、0.64.0 実測。request 配下の
+retry_strategy は無視されるため low） /
+V018 sink テンプレート参照フィールドの保証がない（{{ tenant }} 等が欠落した
+イベントは破棄される。フォールバック記法は無く、上流 remap の無条件代入・
+公式推奨の if !exists 既定値・file/kubernetes_logs の標準フィールドは無指摘、
+条件付き代入は medium、ペイロード由来は low、代入なしは high。ただし
+loki labels は破棄でなくラベル省略で配送されるため一段下げる。いずれも
+0.64.0 実測。YAML の source: | ブロック文字列も読む） /
+V019 破棄型 transform の極端値・構造（sample 保持率1%以下、throttle 許容
+1件/分以下、dedupe fields.match は欠落同士が一致して2件目以降が全落ちする
+ため low、filter は .dropped 接続不可で info。意図的破棄自体は指摘しない） /
+V020 kafka librdkafka_options の喪失設定（acks=0 は配送確認なしで medium、
+acks=1 は info、message.timeout.ms 30秒未満は low。validate は通る、0.64.0 実測） /
+V021 loki out_of_order_action（drop は順序外破棄で low、旧表記 deny は
+0.64 で読み込み拒否のため medium。既定は 0.39 で accept に変更）
+
+Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
+F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /
+F006 storage.type=memrb（最古破棄。明示的破棄ポリシーとして medium、破棄メトリクス監視を促す） / F007 filesystem なのに storage.path なし /
+F008 無制限リトライ＋filesystem で総量上限なし / F009 Skip_Long_Lines 有効 /
+F010 null output（意図的破棄、info） /
+F011 Tag に一致する OUTPUT がない（ルーティング時にデータ削除、high。
+fluentbit_metrics 内部入力は info） /
+F012 tail Refresh_Interval が長い（既定60秒、コンテナログでローテーション消失） /
+F013 長行でファイル全体の監視が止まる（Skip_Long_Lines 無効＋Buffer_Max_Size 既定32k） /
+F014 複数 tail が同じ DB ファイルを共有（再起動時に片側の停止中行が消える、high） /
+F015 Mem_Buf_Limit の効かない付け方（filesystem 入力では pause せず low、OUTPUT 側は
+入力専用設定で起動エラーになるため medium） /
+F016 storage.total_limit_size は明示的破棄ポリシー（設定済みは info 提示、
+極小は medium、S3 出力では効かず store_dir_limit_size が上限のため medium） /
+F017 emitter だけメモリ（rewrite_tag / multiline Buffer 有効時の再発行経路。
+入力 filesystem 化済みなら medium、それ以外 low。Rule KEEP=true で原本が残る場合は複製のみ揮発として一段下げる） /
+F018 Grace 極小（0〜1秒 medium、2秒＋ネットワーク出力 low。Flush が Grace より
+長いだけでは終了時 flush が即時のため指摘しない、5.2.2 実測） /
+F019 storage.backlog.flush_on_shutdown 無効（既定。info 提示。5.2.2 実測では
+off / on とも同一 storage.path 再起動で全量配送され、破棄報告は再現せず。
+storage.path が揮発する運用でのみ効く） /
+F020 scheduler.cap が大きい（既定2000秒。無制限／9回以上の Retry_Limit では
+復旧後も最大約33分再送が遅れ、滞留が上限破棄・pause を招きうるため low） /
+F021 kubernetes Merge_Log On + Keep_Log Off の後段 grep が log を参照
+（マージ成功分が消える。Regex は medium、Exclude は除外無効化で low。
+5.2.2 実測: grep Regex は欠落で破棄、Exclude は通過） /
+F022 Log_Level error / off（pause・破棄の warn 警告が見えなくなる。
+off は low、error は info。FLB_LOG_LEVEL 上書きは静的監査では見えない） /
+F023 Ignore_Older が短い（mtime 基準で未読ファイルを捨てうる。5分未満 medium、
+1時間未満 low、ignore_active_older_files 併用で一段上げ。#11406 の
+ローテーション時冒頭スキップ事例。閾値は目安と明記） /
+F024 storage.pause_on_chunks_overlimit 有効（入力側設定。pause 中の
+ローテーション損失とディスク有界化のトレードオフ提示、info） /
+F025 kafka rdkafka.* の喪失設定（rdkafka.request.required.acks=0 は
+配送確認なしで medium、公式推奨例の 1 は info、message.timeout.ms
+30秒未満は low。--dry-run は通る、5.2.2 実測）
+（F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
+opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
+400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
+（HTTP 200 + errors:true）も失敗レコードだけ再試行する。Retry-After は両版とも
+既定では無視され、5.2 以降でも出力ごとの `throttle On` 明示があって初めて尊重される
+（http / es / opensearch / opentelemetry の4出力で実測）。指摘文は出力と
+throttle の有無で変わる）
+
+## 差別化
+
+- `vector validate` / `fluent-bit --dry-run` は構文・スキーマの正しさを見る。
+  行き先のない経路は Fluent Bit では警告すら出ず、Vector でも警告のみで
+  終了コード0のため CI を通過する（2026-12-22 実測）。logpipe-audit は high として
+  CI を落とす。
+  logpipe-audit は「正しく動く設定が、障害時に無言でログを捨てるか」という運用意味論を見る。
+  既定値の罠（未設定＝安全ではない）を明示的に拾うのが核。
+- Cribl / Bindplane 等はパイプライン自体を置き換えるプラットフォーム。
+  logpipe-audit は既存の Vector / Fluent Bit をそのまま使い、設定だけを監査する。
+  導入コストと移行リスクが桁違いに小さい代わりに、実行時の制御はしない。
+- 設定を外部送信しないローカルCLIなので、機密性の高い設定でも試せる。
+
+## 既知の限界（正直に）
+
+- コンポーネント単位で解析する（Vector TOML は tomllib、JSON は json、
+  YAML と Fluent Bit classic は自前の軽量パーサ）。YAML アンカー／マージキーで
+  継承された値は解決せず、実効値不明として info に格下げする（アンカー定義側の
+  値は読む）。複雑なネスト、環境変数展開は追わない（プレースホルダの include 先は
+  G002 として出す）。構造が全く取れない断片は全体スキャンにフォールバックする。
+- F011 は Tag パターンと全 OUTPUT の Match が証明可能に互いに素な場合だけ
+  high にする。部分的に重なる選択的ルーティングは指摘しない。
+  rewrite_tag フィルタが Tag を変えうる入力は対象外（書き換え後の Tag の
+  行き先は未評価）。V013 は sink が監査対象内に無い断片では指摘しない
+  （消費先が未監査ファイルにある可能性があるため）。
+- INPUT が監査対象内に無い Fluent Bit 設定では、storage.type が filesystem か
+  確認できないため F003 を出す。
+- V006（ewma_alpha 値域外の panic・終了コード0）と V007（initial_concurrency=0 の
+  デッドロック）は Vector 0.64.0 実バイナリで再現済み
+  （`the measurement notes (vector-0.64-20261222.md`）。
+  V005 のストール症状は同テストで再現しなかったため medium に格下げし、
+  その旨を指摘文に明記する。F005 は Fluent Bit 5.2.2/5.1.5 実バイナリで再現済み
+  （`the measurement notes (fluent-bit-5.2-20261222.md`。ES/OpenSearch/OTel 出力の
+  throttle・4xx・bulk item エラーも 5.2.2 で実測済み）。V008/V009 も 0.64.0 実バイナリで実測済み（2026-12-22。V009 は従来の「上限なし」主張が不正確だったため訂正: 既定 expire_after_ms=30,000 でアイドルグループは吐き出され、無期限に滞留するのは更新が続くホットグループのみ。滞留分は SIGKILL で消え、SIGTERM ではフラッシュされる）。F004/F014/F015（OUTPUT 側）/V016 も 2026-12-22 に実バイナリで実測済み（F004 は従来の「先頭から読み直す」主張が既定では誤りだったため訂正: DB なし＋Read_From_Head 既定では停止中の行がスキップされる。V016 は drop_on_error 既定 false＝素通り、abort 既定＝破棄という非対称な既定を確認）。
+
+## テスト
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```

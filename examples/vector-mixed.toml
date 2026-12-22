@@ -1,0 +1,21 @@
+# 検出漏れチェック用: 安全な sink と危険な sink の混在。
+# sinks.risky だけに V001 / V002 が出て、sinks.safe には出ないこと。
+[sources.in]
+type = "file"
+include = ["/var/log/app.log"]
+
+[sinks.safe]
+type = "http"
+inputs = ["in"]
+uri = "https://example.invalid/safe"
+acknowledgements.enabled = true
+
+[sinks.safe.buffer]
+type = "disk"
+max_size = 2147483648
+when_full = "block"
+
+[sinks.risky]
+type = "http"
+inputs = ["in"]
+uri = "https://example.invalid/risky"
