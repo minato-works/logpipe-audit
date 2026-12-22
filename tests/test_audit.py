@@ -351,7 +351,7 @@ class TestOfficialSources20261222(unittest.TestCase):
 
 
 class TestVector064Reproduction20261222(unittest.TestCase):
-    """Real Vector 0.64.0 binary reproduction (the project measurement notes):
+    """Real Vector 0.64.0 binary reproduction (docs/logpipe-audit-repro-*):
     V006 panic+exit0 and V007 deadlock confirmed, V005 symptom not
     reproduced (downgraded to medium), bool shorthand rejected (V011)."""
 
@@ -397,7 +397,7 @@ class TestVector064Reproduction20261222(unittest.TestCase):
 
 
 class TestFluentBit52Reproduction20261222(unittest.TestCase):
-    """Real Fluent Bit 5.2.2 / 5.1.5 reproduction (the measurement notes (
+    """Real Fluent Bit 5.2.2 / 5.1.5 reproduction (docs/logpipe-audit-repro-
     fluent-bit-5.2-20261222.md): 400/403/413 dropped after one attempt
     despite Retry_Limit 5; 408/429/5xx retried; Retry-After ignored by
     default on BOTH versions and honoured on 5.2.2 only with the
@@ -1862,7 +1862,7 @@ class TestSuppressions(unittest.TestCase):
         from pathlib import Path as _P
         from logpipe_audit.cli import main
         with tempfile.TemporaryDirectory() as td:
-            cfg = _P(td) / ".pipewatch.yaml"
+            cfg = _P(td) / ".logpipe-audit.yaml"
             # Suppress every high rule in vector-risky.toml by rule.
             _, findings = audit(
                 (EXAMPLES / "vector-risky.toml").read_text())
@@ -2606,3 +2606,126 @@ sinks:
         v002 = [f for f in findings if f.rule == "V002"]
         self.assertTrue(v002 and v002[0].severity == "info")
         self.assertIn("0.57", v002[0].detail)
+
+
+class TestFluentYamlComposition(unittest.TestCase):
+    """defaults:/anchors/processors (5.2.1 composition, measured 5.2.2)."""
+
+    def test_merge_expands_defaults_anchor(self):
+        text = """
+defaults:
+  input: &tail_defaults
+    name: tail
+    path: /var/log/app.log
+    storage.type: filesystem
+    db: /var/log/flb.db
+    skip_long_lines: "on"
+service:
+  storage.path: /var/log/flb-storage
+pipeline:
+  inputs:
+    - <<: *tail_defaults
+  outputs:
+    - name: stdout
+      match: "*"
+"""
+        _, findings = audit(text)
+        rules = {f.rule for f in findings}
+        self.assertNotIn("F003", rules)  # merged filesystem is seen
+        self.assertNotIn("F004", rules)  # merged db is seen
+
+    def test_merge_explicit_key_wins_and_dangerous_value_seen(self):
+        text = """
+defaults:
+  out: &out_defaults
+    name: http
+    match: "*"
+    host: example.com
+    retry_limit: 1
+pipeline:
+  inputs:
+    - name: dummy
+  outputs:
+    - <<: *out_defaults
+      retry_limit: false
+"""
+        _, findings = audit(text)
+        # explicit retry_limit false wins over merged 1: no F001 high
+        self.assertFalse([f for f in findings
+                          if f.rule == "F001" and f.severity == "high"])
+        text2 = text.replace("      retry_limit: false\n", "")
+        _, findings2 = audit(text2)
+        self.assertTrue([f for f in findings2
+                         if f.rule == "F001" and f.severity == "high"])
+
+    def test_unused_defaults_not_applied(self):
+        # defaults: alone applies nothing (5.2.2 measured: bogus values
+        # pass --dry-run untouched); the memory input must still fire.
+        text = """
+defaults:
+  storage.type: filesystem
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+  outputs:
+    - name: stdout
+      match: "*"
+"""
+        _, findings = audit(text)
+        self.assertTrue([f for f in findings
+                         if f.rule == "F003" and f.severity == "high"])
+
+    def test_processors_not_phantom_components(self):
+        text = """
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      db: /var/log/flb.db
+      storage.type: filesystem
+      skip_long_lines: "on"
+      processors:
+        logs:
+          - name: grep
+            exclude: level debug
+  outputs:
+    - name: http
+      match: "*"
+      host: example.com
+      retry_limit: false
+      processors:
+        logs:
+          - name: content_modifier
+            action: delete
+            key: msg
+service:
+  storage.path: /var/log/flb-storage
+"""
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if "grep" in f.component])
+        self.assertFalse([f for f in findings
+                          if "content_modifier" in f.component])
+
+    def test_scalar_anchor_and_alias(self):
+        text = """
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/app.log
+      db: /var/log/flb.db
+      storage.type: &st filesystem
+      skip_long_lines: "on"
+    - name: tail
+      path: /var/log/other.log
+      db: /var/log/flb2.db
+      storage.type: *st
+      skip_long_lines: "on"
+  outputs:
+    - name: stdout
+      match: "*"
+service:
+  storage.path: /var/log/flb-storage
+"""
+        _, findings = audit(text)
+        self.assertNotIn("F003", {f.rule for f in findings})

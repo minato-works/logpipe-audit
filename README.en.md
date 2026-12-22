@@ -93,6 +93,12 @@ repos:
   - uses: github/codeql-action/upload-sarif@v3
     with: { sarif_file: logpipe-audit.sarif }
   ```
+- `--format errorformat` emits reviewdog / Vim errorformat lines
+  (`file:1:1: e: [V001] (sinks.out) ...`, severity letters e/w/i/n), one
+  finding per line. With reviewdog use `-efm='%f:%l:%c: %t: %m'`, or the
+  SARIF route (`-f=sarif`); note reviewdog's default `added` filter drops
+  findings on unchanged lines. Line is fixed at 1 (component-level
+  findings, no invented precision).
 - Multiple files or a directory are audited as one merged
   configuration: Vector's multiple `--config` / `--config-dir`
   (`sinks/<id>.yaml`) layouts, Fluent Bit classic `@INCLUDE`
@@ -101,7 +107,14 @@ repos:
   so CI never passes on an incomplete audit.
 - Formats: Vector TOML / YAML / JSON, Fluent Bit classic / YAML,
   including configs embedded in Kubernetes ConfigMap block strings and
-  Helm values (`customConfig:`, `config.inputs:`, ...).
+  Helm values (`customConfig:`, `config.inputs:`, ...). The audit target
+  is the rendered configuration: passing Helm values directly only covers
+  the embedded config that can be read as-is (placeholders such as
+  `{{ .Values.x }}` are downgraded to info), so auditing `helm template`
+  output is the reliable route. Fluent Bit YAML `defaults:` anchors/merges
+  (`<<: *anchor`, 5.2.1+) and input/output `processors:` are expanded and
+  recognised (measured on 5.2.2, including that `defaults:` alone applies
+  nothing).
 - Environment-variable / Helm placeholders (`${VAR}`,
   `{{ .Values.x }}`) are downgraded to info: the effective value is
   unknown, so logpipe-audit does not assert a dangerous default.

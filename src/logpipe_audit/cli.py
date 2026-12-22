@@ -1,7 +1,7 @@
 """logpipe-audit CLI.
 
   logpipe-audit audit <config> [<config> ...] [--json | --sarif]
-                  [--format text|json|sarif]
+                  [--format text|json|sarif|errorformat]
                   [--kind vector|fluent-bit]
                   [--fail-on high|medium|low|info]
                   [--config .logpipe-audit.yaml] [--no-config]
@@ -70,7 +70,7 @@ def main(argv=None) -> int:
                    help="emit JSON (shortcut for --format json)")
     a.add_argument("--sarif", action="store_true",
                    help="emit SARIF 2.1.0 (GitHub code scanning)")
-    a.add_argument("--format", choices=["text", "json", "sarif"],
+    a.add_argument("--format", choices=["text", "json", "sarif", "errorformat"],
                    default=None, dest="format",
                    help="output format (default: text; do not combine "
                         "with --json/--sarif)")
@@ -169,7 +169,19 @@ def main(argv=None) -> int:
 
     fmt = args.format or ("sarif" if args.sarif
                           else "json" if args.json else "text")
-    if fmt == "sarif":
+    if fmt == "errorformat":
+        # reviewdog / Vim errorformat: %f:%l:%c: %t: %m with
+        # %t in e/w/i/n. Findings are component-level, so the line is
+        # 1 (not invented precision, same as SARIF) and the component
+        # rides in the message. One finding per line, always.
+        sev_char = {"high": "e", "medium": "w", "low": "i", "info": "n"}
+        uri = args.config[0] if args.config else "config"
+        for f in findings:
+            where = f" ({f.component})" if f.component else ""
+            msg = f"[{f.rule}]{where} {f.title} — 修正: {f.fix}"
+            msg = " ".join(msg.split())
+            print(f"{uri}:1:1: {sev_char[f.severity]}: {msg}")
+    elif fmt == "sarif":
         print(json.dumps(to_sarif(findings, args.config, kind),
                          ensure_ascii=False, indent=2))
     elif fmt == "json":

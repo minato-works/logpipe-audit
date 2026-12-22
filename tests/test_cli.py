@@ -99,5 +99,16 @@ class TestCliContract(unittest.TestCase):
         self.assertIn(__version__, proc.stdout)
 
 
+    def test_errorformat_one_line_per_finding(self):
+        code, out, _ = run_cli(
+            ["audit", str(EXAMPLES / "vector-risky.toml"), "--no-config",
+             "--format", "errorformat"])
+        self.assertEqual(code, 1)
+        lines = [l for l in out.splitlines() if l.strip()]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertRegex(line, r"^.+:[0-9]+:[0-9]+: [ewin]: .+")
+
+
 if __name__ == "__main__":
     unittest.main()

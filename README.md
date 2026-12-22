@@ -57,6 +57,11 @@ repos:
   - uses: github/codeql-action/upload-sarif@v3
     with: { sarif_file: logpipe-audit.sarif }
   ```
+- `--format errorformat` で reviewdog / Vim errorformat 形式
+  （`file:1:1: e: [V001] (sinks.out) ...`、重大度文字 e/w/i/n）を1指摘1行で出す。
+  reviewdog なら `-efm='%f:%l:%c: %t: %m'`、SARIF 経路なら `-f=sarif` でもよい
+  （既定の added フィルタでは未変更行の指摘が落ちる点に注意。行番号は
+  コンポーネント単位のため 1 に固定し、捏造しない）。
 - 複数ファイル・ディレクトリを渡すと1つのマージ済み設定として監査する
   （Vector の複数 `--config` / `--config-dir` の `sinks/<id>.yaml` 形式、
   Fluent Bit classic の `@INCLUDE`（ワイルドカード・再帰・循環検出）と
@@ -66,6 +71,13 @@ repos:
 - 対応形式: Vector TOML / YAML / JSON、Fluent Bit classic / YAML。
   Kubernetes ConfigMap のブロック文字列や Helm values（`customConfig:` /
   `config.inputs:` 等）に埋め込まれた設定も、コンポーネント単位で解析する。
+  ただし監査対象は原則レンダリング後の設定で、Helm values を直接渡す場合は
+  埋め込み設定として読める範囲だけが対象になる（`{{ .Values.x }}` 等の
+  プレースホルダは実効値不明として info 格下げ）。確実なのは
+  `helm template` の出力を監査すること。
+  Fluent Bit YAML の `defaults:`＋anchor/merge（`<<: *anchor`、5.2.1 以降）と
+  input/output 配下の `processors:` も展開・認識する（`defaults:` 単体では
+  何も自動適用されない点も含め、5.2.2 実測）。
   安全な sink / output が1つあっても、危険な兄弟コンポーネントは隠れない。
 - 環境変数・Helm テンプレートのプレースホルダ（`${VAR}` / `{{ .Values.x }}`）は
   実効値不明として info に格下げする（危険な既定値と断定しない）。

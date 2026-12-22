@@ -67,10 +67,10 @@ FLUENT_MANUAL = "https://docs.fluentbit.io"
 VECTOR_COMPONENTS = "https://vector.dev/components/"
 OWN_MEASUREMENT = "自社実測（2026-12、前身実験。公開出典は未確認）"
 # Reproduced 2026-12-22 against the real Vector 0.64.0 binary; procedure
-# and raw outcomes in the measurement notes (vector-0.64-20261222.md.
+# and raw outcomes in docs/logpipe-audit-repro-vector-0.64-20261222.md.
 OWN_MEASUREMENT_064 = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ再現）"
 # Reproduced 2026-12-22 against real Fluent Bit 5.2.2 / 5.1.5 binaries;
-# procedure and raw outcomes in the measurement notes (fluent-bit-5.2-20261222.md.
+# procedure and raw outcomes in docs/logpipe-audit-repro-fluent-bit-5.2-20261222.md.
 OWN_MEASUREMENT_FLUENT = "自社実測（2026-12-22、Fluent Bit 5.2.2/5.1.5 実バイナリ再現）"
 # Reproduced 2026-12-22: Fluent Bit 5.2.2 (Tag with no matching OUTPUT is
 # deleted, --dry-run passes, no warning) and Vector 0.64.0 (route /
@@ -691,13 +691,40 @@ def _parse_fluent_classic(text: str):
 
 
 def _parse_fluent_yaml(text: str):
+    # Fluent Bit 5.2.1+ YAML composition (official yaml-composition.md,
+    # checked 2026-12-23): a top-level `defaults:` mapping only stores
+    # YAML anchors -- nothing is auto-applied. Values take effect where
+    # a component merges them with `<<: *anchor` (explicit keys win,
+    # shallow merge) or aliases a scalar. Measured on 5.2.2: a
+    # `defaults:` block with bogus values passes --dry-run untouched,
+    # and a merged tail input runs with the anchored storage.type.
+    # Without expanding merges the merged component is invisible, so a
+    # durable config drew a high F003 false positive (and a dangerous
+    # merged value would be missed). Anchors are therefore captured
+    # wherever they are defined and merges expanded here.
+    #
+    # Nested blocks under a component (processors: logs: - name: grep)
+    # are not components: measured 5.2.2, an input/output grep
+    # processor silently drops matching records (0/3 delivered, no
+    # warning), but treating `- name: grep` as a phantom INPUT made
+    # F002/F003 fire on a component that does not exist. Nested items
+    # are recorded as _processors on the owning component instead.
     comps, seen = [], {}
-    section = None       # service | inputs | outputs
+    section = None       # inputs | outputs | filters
     current: Component | None = None
     service_props: dict = {}
     in_service = False
     env_map: dict = {}
     in_env = False
+    anchors: dict = {}          # name -> flat props of anchored mapping
+    scalar_anchors: dict = {}   # name -> scalar value
+    capture = None              # [name, parent_indent, child_indent|None]
+    item_indent = None          # indent of `- ` items in this section
+    merged: dict = {}           # id(comp) -> props from `<<:` merges
+    proc_entry = None           # current _processors entry being built
+
+    def add_merged(comp, props):
+        merged.setdefault(id(comp), {}).update(props)
 
     for raw in text.splitlines():
         line = raw.rstrip()
@@ -705,26 +732,95 @@ def _parse_fluent_yaml(text: str):
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip())
+        is_item = stripped.startswith("- ") or stripped == "-"
+        body = stripped[2:].strip() if stripped.startswith("- ") else stripped
+
+        # Anchor capture: flat scalar children of `key: &anchor`.
+        if capture is not None:
+            name, parent_indent, child_indent = capture
+            if indent > parent_indent:
+                if child_indent is None:
+                    capture[2] = child_indent = indent
+                if indent == child_indent and not is_item:
+                    m = re.match(r"([\w.]+)\s*:\s*(.*)$", body)
+                    if m:
+                        v = _strip_quotes(_strip_yaml_comment(m.group(2)))
+                        if v and not v.startswith("{"):
+                            anchors[name][m.group(1).lower()] = v
+                continue
+            capture = None
+
         if indent == 0:
-            m = re.match(r"(service|pipeline|inputs|outputs|env)\s*:\s*(#.*)?$",
-                         stripped)
+            m = re.match(
+                r"(service|pipeline|inputs|outputs|env|defaults)\s*:\s*(#.*)?$",
+                stripped)
             in_service = bool(m and m.group(1) == "service")
             in_env = bool(m and m.group(1) == "env")
             section = m.group(1) if m and m.group(1) in ("inputs", "outputs") else None
+            item_indent = None
             current = None
+            proc_entry = None
             continue
+
+        # Anchored mapping definition anywhere (defaults:, pipeline:,
+        # or a component key): `key: &name` + indented block, or flow
+        # style `key: &name {a: b}`.
+        m = re.match(r"([\w.]+)\s*:\s*&([\w-]+)\s*(.*)$", body)
+        if m and not (section and current is not None
+                      and item_indent is not None
+                      and indent <= item_indent + 2 and is_item):
+            rest = _strip_yaml_comment(m.group(3)).strip()
+            if rest.startswith("{"):
+                anchors[m.group(2)] = _parse_inline_table(rest)
+                continue
+            if not rest:
+                anchors[m.group(2)] = {}
+                capture = [m.group(2), indent, None]
+                continue
+            # `key: &name scalar` falls through as a scalar anchor.
+
         m = re.match(r"(inputs|outputs|filters)\s*:\s*(#.*)?$", stripped)
-        if m and not stripped.startswith("-"):
+        if m and not is_item:
             section = m.group(1)
+            item_indent = None
             current = None
+            proc_entry = None
             continue
-        is_item = stripped.startswith("- ")
-        body = stripped[2:].strip() if is_item else stripped
+
+        # Merge key / whole-component alias inside a section.
+        if section is not None:
+            mm = re.match(r"<<\s*:\s*\*([\w-]+)\s*$", body)
+            alias_item = re.match(r"\*([\w-]+)\s*$", body) if is_item else None
+            if mm or alias_item:
+                anchor = (mm or alias_item).group(1)
+                if is_item and item_indent is None:
+                    item_indent = indent
+                if is_item and indent == item_indent:
+                    kind = {"inputs": "input", "outputs": "output",
+                            "filters": "filter"}[section]
+                    current = Component(kind, "", {})
+                    comps.append(current)
+                    proc_entry = None
+                if current is not None:
+                    if anchor in anchors:
+                        add_merged(current, anchors[anchor])
+                    else:
+                        current.props["_merge_unresolved"] = anchor
+                continue
+
         m = re.match(r"([\w.]+)\s*:\s*(.*)$", body)
         if not m:
             continue
         key = m.group(1).lower()
-        value = _strip_quotes(_strip_yaml_comment(m.group(2)))
+        value = _strip_yaml_comment(m.group(2)).strip()
+        # Scalar anchor / alias resolution.
+        am = re.match(r"&([\w-]+)\s+(.+)$", value)
+        if am:
+            scalar_anchors[am.group(1)] = _strip_quotes(am.group(2))
+            value = am.group(2)
+        elif re.fullmatch(r"\*[\w-]+", value):
+            value = scalar_anchors.get(value[1:], value)
+        value = _strip_quotes(value)
         if in_env:
             # YAML `env:` map: values substitute into ${VAR} in the
             # same file and win over the process environment
@@ -740,13 +836,40 @@ def _parse_fluent_yaml(text: str):
             continue
         if section is None:
             continue
-        if is_item:
+        if is_item and item_indent is None:
+            item_indent = indent
+        if is_item and indent == item_indent:
             kind = {"inputs": "input", "outputs": "output",
                     "filters": "filter"}[section]
             current = Component(kind, "", {})
             comps.append(current)
-        if current is not None and value and not (value.startswith("{") and not value.startswith("{{")):
-            current.props[key] = value
+            proc_entry = None
+            if value and not (value.startswith("{")
+                              and not value.startswith("{{")):
+                current.props[key] = value
+            continue
+        if current is None:
+            continue
+        direct = item_indent is not None and indent <= item_indent + 2
+        if direct:
+            proc_entry = None
+            if value and not (value.startswith("{")
+                              and not value.startswith("{{")):
+                current.props[key] = value
+        else:
+            # Nested block (processors:, condition:, ...): never a
+            # component, never overwrites the owner's props. Record
+            # processor entries for rules that need them.
+            if is_item and key == "name" and value:
+                proc_entry = [value]
+                prev = current.props.get("_processors", "")
+                current.props["_processors"] = (
+                    prev + ";" if prev else "") + value
+            elif proc_entry is not None and value:
+                current.props["_processors"] += f"|{key}={value}"
+    for c in comps:
+        for k, v in merged.get(id(c), {}).items():
+            c.props.setdefault(k, v)  # explicit keys win over merges
     if env_map:
         def _sub(v: str) -> str:
             def one(mm):
@@ -755,7 +878,7 @@ def _parse_fluent_yaml(text: str):
             return re.sub(r"\$\{([A-Za-z_]\w*)(?::-[^}]*)?\}", one, v)
         for c in comps:
             for k in list(c.props):
-                if "${" in c.props[k]:
+                if isinstance(c.props[k], str) and "${" in c.props[k]:
                     c.props[k] = _sub(c.props[k])
         for k in list(service_props):
             if "${" in service_props[k]:
@@ -1149,7 +1272,7 @@ def _v008_finding(component: str = "") -> Finding:
 # reduce: an idle group flushes when expire_after_ms (default 30000)
 # elapses, but a group that keeps receiving events never expires.
 # Only max_events / end_every_period_ms bound a hot group. Measured
-# 2026-12-22 on Vector 0.64.0 (the project measurement notes):
+# 2026-12-22 on Vector 0.64.0 (docs/logpipe-audit-session-20261222-1430.md):
 # default idle flush at 30.3s; hot group (1 event/s, expire 2s) did not
 # flush for 8s; pending group lost on SIGKILL, flushed on SIGTERM;
 # ends_when never true still flushed on expiry.
