@@ -4247,6 +4247,25 @@ def _detect_kind_files(files, texts) -> str:
     return "unknown"
 
 
+def _classify_files(files, texts):
+    """Per-file kind for mixed inputs. Returns (groups, unknown_paths)
+    where groups maps kind -> [paths]. A file with no strong markers
+    falls back to filename/include hints; still-unknown files are
+    returned separately so the caller can report them instead of
+    silently dropping them (the pre-2026-12-23 behaviour audited only
+    the first detected kind and skipped the rest without a word)."""
+    groups, unknown = {}, []
+    for path, text in zip(files, texts):
+        kind = detect_kind(text)
+        if kind == "unknown":
+            kind = _detect_kind_files([path], [text])
+        if kind == "unknown":
+            unknown.append(path)
+        else:
+            groups.setdefault(kind, []).append(path)
+    return groups, unknown
+
+
 def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
     """Audit one or more config files (or directories) as one merged
     configuration, following Fluent Bit includes. Unresolved includes
@@ -4268,6 +4287,26 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
                                   str(path) + " (" + str(e) + ")",
                                   "読み取り権限を確認する。"))
             texts.append("")
+    if kind is None and len(files) > 1:
+        groups, unknown = _classify_files(files, texts)
+        if len(groups) > 1:
+            # Mixed Vector + Fluent Bit inputs (e.g. a repo scan or a
+            # MegaLinter-style file list): audit each kind as its own
+            # merged configuration. Unknown files cannot be assigned
+            # to either topology, so they are G002, never dropped.
+            for group_kind in sorted(groups):
+                _, group_findings = audit_files(
+                    [str(p) for p in groups[group_kind]], group_kind)
+                findings += group_findings
+            for path in unknown:
+                findings.append(_g002(
+                    "異種混在入力で種別不明のファイルを監査できていない",
+                    str(path) + " は Vector / Fluent Bit の特徴がなく、"
+                    "どちらの設定として監査すべきか決められない。"
+                    "このファイルへの指摘は出ていない。",
+                    "ファイル単体で --kind を明示して監査するか、"
+                    "監査対象から外す。", path.name))
+            return "mixed", findings
     if kind is None:
         kind = _detect_kind_files(files, texts)
 
@@ -4329,6 +4368,16 @@ def tolerance_files(paths, bytes_per_minute: float,
         return kind or "unknown", []
     texts = [p.read_text(encoding="utf-8", errors="replace")
              for p in files]
+    if kind is None and len(files) > 1:
+        groups, _unknown = _classify_files(files, texts)
+        if len(groups) > 1:
+            rows = []
+            for group_kind in sorted(groups):
+                _, group_rows = tolerance_files(
+                    [str(p) for p in groups[group_kind]],
+                    bytes_per_minute, group_kind)
+                rows += group_rows
+            return "mixed", rows
     if kind is None:
         kind = _detect_kind_files(files, texts)
     if kind == "fluent-bit":

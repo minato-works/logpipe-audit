@@ -1,3 +1,4 @@
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -3304,3 +3305,71 @@ class TestF033F039FbLimits(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V022", "F030", "F031", "F032", "F033", "F039", "F040", "F041"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class TestMixedKindFiles20261223(unittest.TestCase):
+    """Vector + Fluent Bit in one invocation: before 2026-12-23 the
+    first detected kind won and the other file was silently skipped
+    (order-dependent). Both must be audited; unknown files in a mixed
+    set are G002, never dropped. Single-kind split configs (globals
+    fragment + sinks) must keep merging as before."""
+
+    VEC = ('[sources.in]\ntype = "stdin"\n'
+           '[sinks.out]\ntype = "console"\ninputs = ["in"]\n'
+           'encoding.codec = "json"\n')
+    FB = ("[INPUT]\n    Name dummy\n    Tag app\n"
+          "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def _write(self, td, name, text):
+        p = Path(td) / name
+        p.write_text(text)
+        return str(p)
+
+    def test_mixed_both_orders_audit_both(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = self._write(td, "vector.toml", self.VEC)
+            f = self._write(td, "fluent-bit.conf", self.FB)
+            for order in ([v, f], [f, v]):
+                kind, findings = audit_files(order)
+                self.assertEqual(kind, "mixed")
+                rules = {x.rule for x in findings}
+                self.assertIn("V001", rules, order)
+                self.assertIn("F001", rules, order)
+
+    def test_mixed_unknown_file_is_g002_not_dropped(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = self._write(td, "vector.toml", self.VEC)
+            f = self._write(td, "fluent-bit.conf", self.FB)
+            u = self._write(td, "notes.yaml", "key: value\n")
+            kind, findings = audit_files([v, f, u])
+            self.assertEqual(kind, "mixed")
+            g002 = [x for x in findings if x.rule == "G002"]
+            self.assertEqual(len(g002), 1)
+            self.assertIn("notes.yaml", g002[0].detail)
+
+    def test_single_kind_split_still_merges(self):
+        # Globals-only fragment (no markers) + sinks file: one known
+        # kind, so the fragment joins it instead of becoming G002.
+        with tempfile.TemporaryDirectory() as td:
+            g = self._write(td, "globals.toml",
+                            "[acknowledgements]\nenabled = true\n")
+            v = self._write(td, "vector.toml", self.VEC)
+            kind, findings = audit_files([g, v])
+            self.assertEqual(kind, "vector")
+            self.assertNotIn("G002", {x.rule for x in findings})
+            self.assertNotIn("V001", {x.rule for x in findings})
+
+    def test_explicit_kind_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = self._write(td, "vector.toml", self.VEC)
+            f = self._write(td, "fluent-bit.conf", self.FB)
+            kind, _ = audit_files([v, f], "vector")
+            self.assertEqual(kind, "vector")
+
+    def test_tolerance_mixed(self):
+        with tempfile.TemporaryDirectory() as td:
+            v = self._write(td, "vector.toml", self.VEC)
+            f = self._write(td, "fluent-bit.conf", self.FB)
+            kind, rows = tolerance_files([v, f], 1024**2)
+            self.assertEqual(kind, "mixed")
+            self.assertTrue(rows)
