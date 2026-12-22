@@ -179,6 +179,18 @@ OWN_MEASUREMENT_INLINE = ("自社実測（2026-12-23、Fluent Bit 5.2.2 / "
 # rules still evaluated as AND. eq compares as string: value: "200"
 # matches numeric 200, value: 200 (unquoted) never matches; gt works
 # with both. Unquoted boolean value is a load error.
+# Extended 2026-12-23 (04:30 session, 5.2.2 and 5.1.5, dummy input +
+# content_modifier delete, 3 samples per case): unquoted integer
+# value never matches eq/regex (numeric or string field) and always
+# matches neq/not_regex; quoted "200" matches both numeric 200 and
+# string "200". Unquoted float value (1.5 / 200.0) and numeric
+# in/not_in arrays are load errors. Threshold operators do not act
+# as thresholds for positive numeric fields (incl. numeric strings
+# and 1.5): gt/gte were true and lt/lte false for every threshold
+# tried (100 .. 1e15, fields 5 / 200 / 1.5), quoted or not; field 0,
+# absent, and non-numeric fields behaved as 0 against value 1, and
+# a negative threshold made all four false. Mechanism not claimed;
+# the measured behaviour is what F030/F031 report.
 OWN_MEASUREMENT_FB_CONDITION = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                                 "実バイナリ再現）")
 FLUENT_PROCESSORS = ("https://docs.fluentbit.io/manual/data-pipeline/"
@@ -945,6 +957,7 @@ def _parse_fluent_yaml(text: str):
             continue
         key = m.group(1).lower()
         value = _strip_yaml_comment(m.group(2)).strip()
+        raw_value = value
         # Scalar anchor / alias resolution.
         am = re.match(r"&([\w-]+)\s+(.+)$", value)
         if am:
@@ -999,6 +1012,11 @@ def _parse_fluent_yaml(text: str):
                     prev + ";" if prev else "") + value
             elif proc_entry is not None and value:
                 current.props["_processors"] += f"|{key}={value}"
+                if key == "value" and re.fullmatch(r"\d+", raw_value):
+                    # Quoting is load-bearing in processor conditions
+                    # (F030): value: 200 never matches eq, "200" does.
+                    current.props["_processors"] += \
+                        f"|value_unquoted_numeric={raw_value}"
     for c in comps:
         for k, v in merged.get(id(c), {}).items():
             c.props.setdefault(k, v)  # explicit keys win over merges
@@ -2618,6 +2636,77 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_PROCESSORS + "（conditional processing）／"
                     + OWN_MEASUREMENT_FB_CONDITION,
                     FLUENT_APPLIES, c.label))
+
+    # F030/F031: processor condition value typing (measured 5.2.2 and
+    # 5.1.5, see OWN_MEASUREMENT_FB_CONDITION). Rules are reconstructed
+    # in field/op/value order; a processor's own value: (before any
+    # condition field:) is not a rule and is ignored here.
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            parts = [x for x in entry.split("|") if x]
+            if not parts:
+                continue
+            pname = parts[0].strip().lower()
+            rules = []
+            cur = None
+            for part in parts[1:]:
+                if "=" not in part:
+                    continue
+                k, v = part.split("=", 1)
+                k, v = k.strip().lower(), v.strip()
+                if k == "field":
+                    cur = {"field": v}
+                    rules.append(cur)
+                elif cur is not None and k in (
+                        "op", "value", "value_unquoted_numeric"):
+                    cur[k] = v.lower() if k == "op" else v
+            for rule in rules:
+                rop = rule.get("op", "")
+                if rop in ("eq", "neq", "regex", "not_regex") and \
+                        "value_unquoted_numeric" in rule:
+                    f.append(Finding(
+                        "F030", "medium",
+                        "processor condition の引用なし数値 value は"
+                        "一致しない",
+                        pname + " processor の condition（" + rop
+                        + " value: " + rule["value_unquoted_numeric"]
+                        + "）は引用なしの数値である。Fluent Bit 5.2.2 /"
+                        " 5.1.5 実測では eq/regex は数値フィールドにも"
+                        "文字列フィールドにも決して一致せず、neq/"
+                        "not_regex は常に一致した（警告なし、--dry-run"
+                        " 通過）。引用した \"200\" は数値 200 にも文字列"
+                        " \"200\" にも一致する。条件が常時不成立／常時"
+                        "成立に倒れるため、processor が実行されない、"
+                        "または全件に適用される。",
+                        "value を引用して文字列にする（例: value: \""
+                        + rule["value_unquoted_numeric"] + "\"）。",
+                        FLUENT_PROCESSORS + "（conditional processing）／"
+                        + OWN_MEASUREMENT_FB_CONDITION,
+                        "Fluent Bit 5.1-5.2（実測）", c.label))
+                if rop in ("gt", "lt", "gte", "lte"):
+                    f.append(Finding(
+                        "F031", "medium",
+                        "processor condition の閾値演算子（gt/lt/gte/lte）"
+                        "は閾値として働かない",
+                        pname + " processor の condition に閾値演算子 "
+                        + rop + " がある。Fluent Bit 5.2.2 / 5.1.5 "
+                        "実測では、正の数値フィールド（数値文字列・"
+                        "小数含む）に対して gt/gte は閾値（100〜"
+                        "10^15 で確認、引用有無によらない）によらず"
+                        "常に真、lt/lte は常に偽だった。0・欠落・"
+                        "非数値フィールドは 0 として振る舞い、負の"
+                        "閾値では4演算子とも偽になった。つまり閾値で"
+                        "絞ったつもりの条件が、数値が正のレコード"
+                        "全件に適用される／一切適用されない形に倒れる"
+                        "（警告なし、--dry-run 通過）。",
+                        "境界値サンプルレコードで実挙動を確認する。"
+                        "閾値判定が必須なら、processor の前段で真偽"
+                        "フラグを計算して eq で判定する形に置き換える"
+                        "か、意図的であれば抑制設定で明示する。",
+                        FLUENT_PROCESSORS + "（conditional processing）／"
+                        + OWN_MEASUREMENT_FB_CONDITION,
+                        "Fluent Bit 5.1-5.2（実測）", c.label))
 
     for c in inputs:
         storage = effective_storage(c)

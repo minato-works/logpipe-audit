@@ -2975,3 +2975,36 @@ pipeline:
             "key: secret", "key: tag\n            value: x")
         _, findings = audit(text)
         self.assertNotIn("F027", {f.rule for f in findings})
+    def rules_for_value(self, op, value):
+        text = self.BASE.format(field="$code", op=op).replace(
+            "value: error", f"value: {value}")
+        _, findings = audit(text)
+        return {f.rule for f in findings}
+
+    def test_unquoted_numeric_value_fires_f030(self):
+        # Measured 5.2.2/5.1.5: eq/regex never match, neq/not_regex
+        # always match, with an unquoted integer value.
+        for op in ("eq", "neq", "regex", "not_regex"):
+            self.assertIn("F030", self.rules_for_value(op, "200"), op)
+
+    def test_quoted_numeric_value_no_f030(self):
+        for value in ('"200"', "'200'", "error"):
+            self.assertNotIn("F030", self.rules_for_value("eq", value),
+                             value)
+
+    def test_threshold_ops_fire_f031(self):
+        # Measured 5.2.2/5.1.5: gt/gte always true and lt/lte always
+        # false for positive numeric fields, any threshold.
+        for op in ("gt", "lt", "gte", "lte"):
+            self.assertIn("F031", self.rules_for_value(op, "100"), op)
+            self.assertIn("F031", self.rules_for_value(op, '"100"'), op)
+        self.assertNotIn("F031", self.rules_for_value("eq", '"100"'))
+
+    def test_processor_own_numeric_value_no_f030(self):
+        # content_modifier insert value: 200 is the processor's own
+        # value, not a condition rule value.
+        text = self.BASE.format(field="$level", op="eq").replace(
+            "action: delete", "action: insert").replace(
+            "key: secret", "key: tag\n            value: 200")
+        _, findings = audit(text)
+        self.assertNotIn("F030", {f.rule for f in findings})

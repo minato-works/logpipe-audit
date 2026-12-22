@@ -198,7 +198,13 @@ grep exclude が全件に広がりうる。綴り間違いでも警告なく --d
 F028 processor condition の field に $ がない（$field 形式でないと存在しない
 フィールド扱いで、eq は決して一致せず neq は常に一致する。5.2.2 実測） /
 F029 processor condition の operator:（公式外表記は読まれず既定 AND になり、
-OR のつもりが AND 化する。5.2.2 実測）
+OR のつもりが AND 化する。5.2.2 実測） /
+F030 processor condition の引用なし数値 value（value: 200 は eq/regex で
+数値・文字列どちらのフィールドにも一致せず、neq/not_regex は常に一致する。
+引用した "200" は両方に一致する。5.2.2/5.1.5 実測） /
+F031 processor condition の閾値演算子 gt/lt/gte/lte（正の数値フィールドでは
+gt/gte が閾値によらず常に真、lt/lte が常に偽。0・欠落・非数値は 0 として
+振る舞う。5.2.2/5.1.5 実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

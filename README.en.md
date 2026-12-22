@@ -268,7 +268,14 @@ the field counts as absent: `eq` never matches, `neq` always does;
 measured on 5.2.2) /
 F029 processor condition `operator:` (unofficial spelling is ignored and
 the combinator defaults to AND, so an intended OR silently becomes AND;
-measured on 5.2.2).
+measured on 5.2.2) /
+F030 unquoted numeric processor condition value (`value: 200` never matches
+`eq`/`regex` on numeric or string fields and always matches
+`neq`/`not_regex`; quoted `"200"` matches both; measured on 5.2.2/5.1.5) /
+F031 processor condition threshold operators `gt`/`lt`/`gte`/`lte` (for
+positive numeric fields `gt`/`gte` are always true and `lt`/`lte` always
+false regardless of threshold; 0/absent/non-numeric behave as 0; measured
+on 5.2.2/5.1.5).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
