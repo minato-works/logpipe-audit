@@ -3262,6 +3262,39 @@ class TestF033F039FbLimits(unittest.TestCase):
                        "    net.max_connections 256\n")
         self.assertEqual(self.only(ok, "F039"), [])
 
+    def test_f040_unix_perm_no_write_bit(self):
+        # Measured 2026-12-23 on 5.2.2: abc/8/09/rw-rw---- -> 0000,
+        # socket unwritable by anyone, no warning.
+        for value in ("abc", "8", "09", "rw-rw----", "0", "0444"):
+            text = self.conf("[INPUT]\n    Name syslog\n"
+                             "    Mode unix_udp\n"
+                             "    Path /tmp/sys.sock\n"
+                             f"    unix_perm {value}\n")
+            f = self.only(text, "F040")
+            self.assertEqual([x.severity for x in f], ["medium"], value)
+        fwd = self.conf("[INPUT]\n    Name forward\n"
+                        "    unix_path /tmp/fwd.sock\n"
+                        "    unix_perm abc\n")
+        self.assertEqual(len(self.only(fwd, "F040")), 1)
+        for value in ("0600", "0660", "0644", "0200"):
+            text = self.conf("[INPUT]\n    Name syslog\n"
+                             "    Mode unix_udp\n"
+                             "    Path /tmp/sys.sock\n"
+                             f"    unix_perm {value}\n")
+            self.assertEqual(self.only(text, "F040"), [], value)
+
+    def test_f041_unix_perm_world_writable_info(self):
+        for value in ("0666", "0777", "-1"):
+            text = self.conf("[INPUT]\n    Name forward\n"
+                             "    unix_path /tmp/fwd.sock\n"
+                             f"    unix_perm {value}\n")
+            f = self.only(text, "F041")
+            self.assertEqual([x.severity for x in f], ["info"], value)
+        ok = self.conf("[INPUT]\n    Name forward\n"
+                       "    unix_path /tmp/fwd.sock\n"
+                       "    unix_perm 0660\n")
+        self.assertEqual(self.only(ok, "F041"), [])
+
     def test_unset_limits_never_fire(self):
         text = self.conf("[INPUT]\n    Name http\n    Tag app\n")
         fired = {f.rule for f in self.rules(text)}
@@ -3269,5 +3302,5 @@ class TestF033F039FbLimits(unittest.TestCase):
 
     def test_known_rules_covers_all_emitted_ids(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("V022", "F030", "F031", "F032", "F033", "F039"):
+        for rule in ("V022", "F030", "F031", "F032", "F033", "F039", "F040", "F041"):
             self.assertIn(rule, KNOWN_RULES)

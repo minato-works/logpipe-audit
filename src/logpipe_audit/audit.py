@@ -150,7 +150,7 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 23)]
-    + [f"F{i:03d}" for i in range(1, 40)]
+    + [f"F{i:03d}" for i in range(1, 42)]
     + ["G001", "G002"])
 # Fluent Bit kafka output passes rdkafka.{property} through to
 # librdkafka (official kafka output docs; acks=1 is the documented
@@ -3599,6 +3599,54 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "各入力（INPUT / pipeline.inputs）のセクションへ移す。",
                 FLUENT_LIMITS_522 + "／" + OWN_MEASUREMENT_FB_LIMITS,
                 "Fluent Bit 5.2.2（実測）", "SERVICE"))
+
+    # F040/F041: unix_perm on syslog/forward unix sockets. Measured
+    # 2026-12-23 on 5.2.2 (runtime, socket file stat): the value is
+    # parsed as an octal prefix with no validation -- abc, 8, 09 and
+    # rw-rw---- all become mode 0000 (nobody can write, senders get
+    # EACCES, Fluent Bit itself logs nothing), -1 becomes 07777,
+    # 0600x becomes 0600. Default (unset) is 0644. The 5.2 manual
+    # documents the same octal-prefix parsing for unix_perm.
+    for c in inputs:
+        name = (c.get("name") or "").lower()
+        if name not in ("syslog", "forward"):
+            continue
+        perm_raw = c.get("unix_perm")
+        if perm_raw is None or _is_placeholder(perm_raw):
+            continue
+        t = str(perm_raw).strip().strip("\"'")
+        m = re.match(r"([+-]?[0-7]+)", t)
+        mode = int(m.group(1), 8) & 0o7777 if m else 0
+        if mode & 0o222 == 0:
+            f.append(Finding(
+                "F040", "medium",
+                "unix_perm の実効権限に書込ビットが無い"
+                "（誰も送れない）",
+                name + " 入力の unix_perm = " + t + " は8進数として"
+                "読まれ、実効権限は " + format(mode, "04o") + " になる"
+                "（Fluent Bit 5.2.2 実測: abc / 8 / 09 / rw-rw---- は"
+                "いずれも 0000 で警告なしに起動）。書込ビットが無い"
+                "ソケットには所有者含め誰も送れず、送信側だけが"
+                "権限エラーになり、Fluent Bit 側には何も残らない。",
+                "unix_perm を 8進表記で書き直す（例: 0660、"
+                "送信側ユーザーと共有するなら 0666）。未設定時の"
+                "既定は 0644。",
+                FLUENT_LIMITS_522 + "／" + OWN_MEASUREMENT_FB_LIMITS,
+                "Fluent Bit 5.2.2（実測）", c.label))
+        elif mode & 0o002:
+            f.append(Finding(
+                "F041", "info",
+                "unix_perm が全ローカルユーザー書込可",
+                name + " 入力の unix_perm = " + t + " の実効権限は "
+                + format(mode, "04o") + " で、ソケットに到達できる"
+                "全ローカルユーザーが送信できる（-1 は 07777 になる"
+                "ことを 5.2.2 で実測）。意図した共有でなければ、"
+                "他ユーザーの偽装ログ混入経路になる。",
+                "送信側を特定ユーザー／グループに絞れるなら "
+                "0660 等に狭める。/dev/log 型の意図的な全員書込なら"
+                "抑制設定で明示する。",
+                FLUENT_LIMITS_522 + "／" + OWN_MEASUREMENT_FB_LIMITS,
+                "Fluent Bit 5.2.2（実測）", c.label))
 
     for c in inputs:
         name = (c.get("name") or "").lower()

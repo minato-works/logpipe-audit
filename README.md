@@ -116,7 +116,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（61件＋G001/G002）
+## ルール（63件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -223,7 +223,12 @@ F037 アイドルタイムアウト無効＋有限の接続上限（アイドル
 F038 ネットワーク入力でない入力への net.max_connections は異常終了
 （tail / dummy / cpu で SIGABRT、--dry-run・実行時とも、5.2.2 実測） /
 F039 net.max_connections の非整数値（abc / -1 / 1.5）が警告なしで
-受理される（実効上限が意図と一致する保証なし、5.2.2 実測、low）
+受理される（実効上限が意図と一致する保証なし、5.2.2 実測、low） /
+F040 syslog / forward の unix_perm が8進解釈で書込ビット無しになる
+（abc / 8 / rw-rw---- は 0000 で誰も送れず、送信側だけ権限エラー、
+5.2.2 実測） /
+F041 unix_perm が全ローカルユーザー書込可（0666 / -1→07777、偽装
+ログ混入経路、info）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

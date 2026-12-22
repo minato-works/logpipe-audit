@@ -157,7 +157,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (61 + G001/G002)
+## Rules (63 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -297,7 +297,12 @@ F038 `net.max_connections` on a non-network input aborts the process
 5.2.2) /
 F039 non-integer `net.max_connections` (`abc` / `-1` / `1.5`) is
 accepted with no warning (effective cap not guaranteed, measured
-5.2.2, low).
+5.2.2, low) /
+F040 syslog / forward `unix_perm` parses (octal prefix) to a mode
+with no write bit (`abc` / `8` / `rw-rw----` become 0000; nobody can
+send, only senders see EACCES, measured 5.2.2) /
+F041 `unix_perm` world-writable (`0666`, `-1` becomes 07777; local
+log-spoofing path, info).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
