@@ -112,9 +112,10 @@ repos:
   the embedded config that can be read as-is (placeholders such as
   `{{ .Values.x }}` are downgraded to info), so auditing `helm template`
   output is the reliable route. Fluent Bit YAML `defaults:` anchors/merges
-  (`<<: *anchor`, 5.2.1+) and input/output `processors:` are expanded and
-  recognised (measured on 5.2.2, including that `defaults:` alone applies
-  nothing).
+  (`<<: *anchor`, 5.2.1+), input/output `processors:`, and Vector YAML
+  anchors/merges/aliases (including whole-component aliases) are expanded
+  and recognised (measured on 5.2.2 / 0.64.0, including that `defaults:`
+  alone applies nothing).
 - Environment-variable / Helm placeholders (`${VAR}`,
   `{{ .Values.x }}`) are downgraded to info: the effective value is
   unknown, so logpipe-audit does not assert a dangerous default.
@@ -272,10 +273,15 @@ The finding text changes with the output and with `throttle`.
 
 - Component-level parsing (Vector TOML via `tomllib`, JSON via `json`,
   YAML and Fluent Bit classic via a small built-in parser). Values
-  inherited via YAML anchors/merge keys are not resolved; they are
-  downgraded to info as unknown effective values (anchor definitions
-  themselves are read). Complex nesting and environment expansion are
-  not followed (a placeholder include target becomes G002). Fragments whose
+  inherited via YAML anchors/merge keys/aliases are expanded for both
+  Vector and Fluent Bit and judged at their effective values (explicit
+  keys win; measured on 0.64.0 / 5.2.2). An unresolved anchor reference
+  is a load error in both products, so it is reported as G002
+  (incomplete audit). Shapes that cannot be expanded, such as an
+  inline mapping inside a merge sequence (`<<: [{...}]`), are
+  downgraded to info as unknown effective values. Complex nesting and
+  environment expansion are not followed (a placeholder include target
+  becomes G002). Fragments whose
   structure cannot be recovered fall back to a whole-text scan.
 - F011 fires high only when an input Tag pattern is provably disjoint
   from every OUTPUT `Match`; partially overlapping selective routing is

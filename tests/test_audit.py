@@ -2729,3 +2729,197 @@ service:
 """
         _, findings = audit(text)
         self.assertNotIn("F003", {f.rule for f in findings})
+
+
+class TestVectorAnchorExpansion20261223(unittest.TestCase):
+    """Vector YAML anchors/merge/alias expansion (measured 0.64.0:
+    merge, whole-sink alias and scalar alias all validate; unresolved
+    alias is a load error). Before this, merged risky values were an
+    info downgrade (missed) and merged safe values drew false infos."""
+
+    HEAD = """
+sources:
+  in:
+    type: demo_logs
+    format: json
+sinks:
+"""
+
+    def rules_for(self, text, comp):
+        _, findings = audit(text)
+        return {(f.rule, f.severity) for f in findings
+                if f.component == comp}
+
+    def test_merged_memory_buffer_seen_at_full_severity(self):
+        text = self.HEAD + """
+  out:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: &buf
+      type: memory
+      when_full: drop_newest
+  out2:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer:
+      <<: *buf
+"""
+        got = self.rules_for(text, "sinks.out2")
+        self.assertIn(("V002", "high"), got)
+        self.assertIn(("V003", "medium"), got)
+        self.assertIn(("V001", "high"), got)  # ack really is off
+
+    def test_merged_disk_buffer_no_false_memory_info(self):
+        text = self.HEAD + """
+  out:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: &buf
+      type: disk
+      max_size: 268435488
+  out2:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer:
+      <<: *buf
+"""
+        got = self.rules_for(text, "sinks.out2")
+        self.assertNotIn("V002", {r for r, _ in got})
+        self.assertIn(("V001", "high"), got)
+
+    def test_whole_sink_alias_and_buffer_alias_seen(self):
+        text = self.HEAD + """
+  out: &sink
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: &buf
+      type: memory
+      when_full: drop_newest
+  out2: *sink
+  out3:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: *buf
+"""
+        for comp in ("sinks.out2", "sinks.out3"):
+            got = self.rules_for(text, comp)
+            self.assertIn(("V002", "high"), got, comp)
+            self.assertIn(("V003", "medium"), got, comp)
+
+    def test_scalar_anchor_alias_and_explicit_key_wins(self):
+        text = self.HEAD + """
+  out:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer:
+      type: &bt memory
+      when_full: drop_newest
+  out2:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer:
+      type: *bt
+      when_full: drop_newest
+  out3:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: {<<: *bt2, type: disk, max_size: 268435488}
+"""
+        # *bt2 is defined nowhere: G002 for out3, not a silent pass.
+        self.assertIn(("V002", "high"), self.rules_for(text, "sinks.out2"))
+        self.assertIn(("G002", "high"), self.rules_for(text, "sinks.out3"))
+
+    def test_inline_merge_inherits_when_full_explicit_type_wins(self):
+        text = self.HEAD + """
+  out:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: &buf {type: memory, when_full: drop_newest}
+  out2:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer: {<<: *buf, type: disk, max_size: 268435488}
+"""
+        got = self.rules_for(text, "sinks.out2")
+        self.assertNotIn("V002", {r for r, _ in got})   # explicit disk
+        self.assertIn(("V003", "medium"), got)          # inherited
+
+    def test_merge_sequence_and_component_level_merge(self):
+        text = self.HEAD + """
+  base: &base
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    acknowledgements: &ack
+      enabled: true
+    buffer: &buf
+      type: disk
+      max_size: 1073741824
+  out2:
+    <<: *base
+    inputs: [in]
+  out3:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    acknowledgements:
+      <<: *ack
+    buffer:
+      <<: [*buf]
+"""
+        for comp in ("sinks.out2", "sinks.out3"):
+            got = self.rules_for(text, comp)
+            self.assertFalse(
+                [1 for _, sev in got if sev in ("high", "medium")],
+                (comp, got))
+
+    def test_unresolved_anchor_is_g002_vector_and_fluent(self):
+        text = self.HEAD + """
+  out:
+    type: http
+    uri: http://127.0.0.1:9/x
+    encoding: {codec: json}
+    inputs: [in]
+    buffer:
+      <<: *nope
+"""
+        self.assertIn(("G002", "high"), self.rules_for(text, "sinks.out"))
+        fb = """
+pipeline:
+  inputs:
+    - name: dummy
+      dummy: x
+      rate: 1
+      samples: 1
+  outputs:
+    - name: stdout
+      match: "*"
+      <<: *nope
+"""
+        _, findings = audit(fb)
+        self.assertIn("G002", {f.rule for f in findings
+                               if f.severity == "high"})

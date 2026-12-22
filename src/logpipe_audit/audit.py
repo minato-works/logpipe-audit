@@ -396,6 +396,51 @@ def _vector_components_fallback(text: str):
     yaml_stack: list[tuple[int, str]] = []  # (indent, key) inside component
     yaml_defined: set[str] = set()   # component labels defined in YAML
     toml_defined: set[str] = set()   # exact TOML table headers seen
+    # YAML anchors: Vector 0.64.0 accepts anchors/merge keys/aliases in
+    # YAML configs (measured 2026-12-23: merge, whole-sink alias and
+    # scalar alias all validate; a top-level `x-` anchor holder is an
+    # unknown-field load error, and an unresolved alias is a load
+    # error). Anchored mappings are captured by relative dotted path
+    # and expanded where merged/aliased, explicit keys winning -- the
+    # same treatment Fluent Bit YAML got on 2026-12-23. Without this,
+    # a merged memory/drop_newest buffer was only an info downgrade
+    # (missed detection) and a merged disk buffer drew a false info
+    # "memory buffer" (both measured against the real binary).
+    anchors: dict = {}          # name -> {relative dotted path: value}
+    scalar_anchors: dict = {}   # name -> scalar value
+    captures: list = []         # [name, comp label, base path]
+    expansions: list = []       # (comp, base path, anchor name)
+
+    def record(comp, full, val):
+        comp.props[full] = val
+        for name, label, base in captures:
+            if label != comp.label:
+                continue
+            if base == "":
+                rel = full
+            elif full.startswith(base + "."):
+                rel = full[len(base) + 1:]
+            else:
+                continue
+            if rel:
+                anchors[name][rel] = val
+
+    def start_capture(name, comp, base):
+        anchors[name] = {}
+        captures[:] = [c for c in captures if c[0] != name]
+        captures.append([name, comp.label, base])
+
+    def note_unresolved(comp, name):
+        # An alias whose anchor is defined somewhere this parser did
+        # not capture (exotic placement) keeps the old info downgrade;
+        # an anchor defined nowhere is a load error in Vector 0.64.0
+        # (measured: "unknown anchor"), so it is G002, not a downgrade.
+        if comp is None:
+            return
+        if re.search(r"&" + re.escape(name) + r"(?![\w-])", text):
+            comp.props["_inherited_unknown"] = "true"
+        else:
+            comp.props["_merge_unresolved"] = name
 
     def get_comp(section: str, name: str) -> Component:
         label = f"{section}.{name}"
@@ -454,23 +499,38 @@ def _vector_components_fallback(text: str):
                 item = _strip_yaml_comment(stripped[2:])
                 if parent == "inputs" or parent.endswith(".inputs"):
                     prev = current.props.get("inputs", "")
-                    current.props["inputs"] = (
-                        prev + "," if prev else "") + _strip_quotes(item)
+                    record(current, "inputs",
+                           (prev + "," if prev else "")
+                           + _strip_quotes(item))
                 elif parent == "routes" or parent.endswith(".routes"):
                     m = re.match(r"name\s*:\s*(.+)$", item)
                     if m:
                         prev = current.props.get("routes.names", "")
-                        current.props["routes.names"] = (
-                            prev + "," if prev else "") + _strip_quotes(
-                                m.group(1).strip())
+                        record(current, "routes.names",
+                               (prev + "," if prev else "")
+                               + _strip_quotes(m.group(1).strip()))
                 continue
             if stripped.startswith("<<:"):
-                # YAML merge key: buffer/ack may be inherited from an
-                # anchor this parser does not resolve. Mark the component
-                # so durability rules downgrade to info (unknown effective
-                # value) instead of asserting the risky default.
+                # YAML merge key: `<<: *anchor` or `<<: [*a, *b]`
+                # (earlier sequence entries win). The merge target is
+                # the enclosing mapping: component level or a nested
+                # block such as buffer:. An inline mapping inside the
+                # sequence is not expanded; keep the info downgrade.
                 if current is not None:
-                    current.props["_inherited_unknown"] = "true"
+                    parent = ""
+                    for ind, path in yaml_stack:
+                        if ind < indent:
+                            parent = path
+                    rest = _strip_yaml_comment(stripped[3:]).strip()
+                    names = re.findall(r"\*([\w-]+)", rest)
+                    if names and "{" not in rest:
+                        for name in names:
+                            if name in anchors:
+                                expansions.append((current, parent, name))
+                            else:
+                                note_unresolved(current, name)
+                    else:
+                        current.props["_inherited_unknown"] = "true"
                 continue
             m = re.match(r"""["']?([\w.-]+)["']?\s*:\s*(.*)$""", stripped)
             if not m:
@@ -478,21 +538,27 @@ def _vector_components_fallback(text: str):
             key, value = m.group(1).lower(), _strip_yaml_comment(m.group(2))
             # Anchor definition: `buffer: &buf` / `out: &sink` -- the
             # anchor token itself is not a value; what follows (nested
-            # block or inline table) is the real value.
-            am = re.match(r"&[\w-]+(?:\s+(.*))?$", value)
+            # block, inline table or scalar) is the real value and is
+            # captured for later merges/aliases.
+            anchor_name = None
+            alias_name = None
+            am = re.match(r"&([\w-]+)(?:\s+(.*))?$", value)
             if am:
-                value = (am.group(1) or "").strip()
-            elif value.startswith("*"):
-                # Alias: effective value lives at the anchor definition,
-                # which may be outside this component. Unknown here.
-                if current is not None and indent > 2:
-                    current.props["_inherited_unknown"] = "true"
+                anchor_name = am.group(1)
+                value = (am.group(2) or "").strip()
+                if value and not value.startswith(("{", "*")):
+                    scalar_anchors[anchor_name] = _strip_quotes(value)
+            elif re.fullmatch(r"\*[\w-]+", value):
+                alias_name = value[1:]
+                if alias_name in scalar_anchors:
+                    value = scalar_anchors[alias_name]
+                    alias_name = None
             if yaml_section == "acknowledgements":
                 if key == "enabled" and _truthy(value):
                     global_ack = True
                 continue
             if indent <= 2 and current is None or (indent <= 2 and (value == ""
-                                                   or value.startswith("*"))
+                                                   or value.startswith(("*", "{")))
                                                    and key not in ("buffer", "request",
                                                                    "acknowledgements")):
                 # component name at the shallowest level under the section
@@ -508,8 +574,20 @@ def _vector_components_fallback(text: str):
                         current.props["_duplicate_definition"] = "true"
                     yaml_defined.add(label)
                     yaml_stack = [(indent, "")]
-                    if value.startswith("*"):
-                        current.props["_inherited_unknown"] = "true"
+                    if alias_name is not None:
+                        # Whole-component alias: `out2: *sink`.
+                        if alias_name in anchors:
+                            expansions.append((current, "", alias_name))
+                        else:
+                            note_unresolved(current, alias_name)
+                    elif anchor_name is not None and value == "":
+                        start_capture(anchor_name, current, "")
+                    elif value.startswith("{") and not value.startswith("{{"):
+                        inline = _parse_inline_table(value)
+                        if anchor_name is not None:
+                            anchors[anchor_name] = dict(inline)
+                        for k, v in inline.items():
+                            record(current, k, v)
                     continue
             if current is None:
                 continue
@@ -525,6 +603,15 @@ def _vector_components_fallback(text: str):
                     value == "" and any(k.startswith(full + ".")
                                         for k in current.props)):
                 current.props["_duplicate_key"] = "true"
+            if alias_name is not None:
+                # Mapping alias as a value: `buffer: *buf`.
+                if alias_name in anchors:
+                    expansions.append((current, full, alias_name))
+                else:
+                    note_unresolved(current, alias_name)
+                continue
+            if anchor_name is not None and value == "":
+                start_capture(anchor_name, current, full)
             if value in ("|", ">", "|-", ">-", "|+", ">+"):
                 # YAML block scalar (the usual remap `source: |` shape):
                 # capture the indented body so VRL assignments / abort
@@ -538,14 +625,30 @@ def _vector_components_fallback(text: str):
                         break
                     body_lines.append(nxt.strip())
                     idx += 1
-                current.props[full] = "\n".join(body_lines)
+                record(current, full, "\n".join(body_lines))
             elif value == "":
                 yaml_stack.append((indent, full))
             elif value.startswith("{") and not value.startswith("{{"):
-                for k, v in _parse_inline_table(value).items():
-                    current.props[f"{full}.{k}"] = v
+                inline = _parse_inline_table(value)
+                if anchor_name is not None:
+                    anchors[anchor_name] = dict(inline)
+                # Inline merge: `buffer: {<<: *buf, type: disk}` --
+                # _parse_inline_table drops the `<<` key, so pull the
+                # alias out of the raw text.
+                mm = re.search(r"<<\s*:\s*\*([\w-]+)", value)
+                if mm:
+                    if mm.group(1) in anchors:
+                        expansions.append((current, full, mm.group(1)))
+                    else:
+                        note_unresolved(current, mm.group(1))
+                elif "<<" in value:
+                    current.props["_inherited_unknown"] = "true"
+                for k, v in inline.items():
+                    if re.fullmatch(r"\*[\w-]+", v.strip()):
+                        v = scalar_anchors.get(v.strip()[1:], v)
+                    record(current, f"{full}.{k}", v)
             elif not value.startswith("-"):
-                current.props[full] = _strip_quotes(value)
+                record(current, full, _strip_quotes(value))
             continue
         # key = value (TOML-ish) inside a component / global ack table
         m = re.match(r"([\w.]+)\s*=\s*(.+)$", stripped)
@@ -567,6 +670,10 @@ def _vector_components_fallback(text: str):
         else:
             current.props[full] = _strip_quotes(value)
 
+    for comp, base, name in expansions:
+        for rel, v in anchors.get(name, {}).items():
+            target = f"{base}.{rel}" if base else rel
+            comp.props.setdefault(target, v)  # explicit keys win
     result = list(comps.values())
     if not any(c.kind in ("sink", "transform") for c in result):
         return None
@@ -804,7 +911,13 @@ def _parse_fluent_yaml(text: str):
                 if current is not None:
                     if anchor in anchors:
                         add_merged(current, anchors[anchor])
-                    else:
+                    elif not re.search(r"&" + re.escape(anchor)
+                                       + r"(?![\w-])", text):
+                        # Defined nowhere: Fluent Bit 5.2.2 aborts at
+                        # load ("unresolved alias", measured
+                        # 2026-12-23), so this is G002 below. An
+                        # anchor defined in a shape this parser does
+                        # not capture is left alone instead.
                         current.props["_merge_unresolved"] = anchor
                 continue
 
@@ -1857,6 +1970,20 @@ def _audit_vector_components(comps, global_ack: bool,
                 "重複した定義を1つに統合し、意図した値だけを残して"
                 "から再監査する。",
                 OWN_MEASUREMENT_DUP, "Vector 0.64（実測）", c.label))
+    for c in comps:
+        if c.props.get("_merge_unresolved"):
+            f.append(Finding(
+                "G002", "high",
+                "未解決の YAML アンカー参照（Vector が読み込み拒否）",
+                "アンカー *" + c.props["_merge_unresolved"] + " が設定内の"
+                "どこにも定義されていない。Vector 0.64.0 の validate は"
+                " unknown anchor として読み込みを拒否する（2026-12-23"
+                "実測）ため、この設定はそのままでは起動しない。継承値を"
+                "不明として info に格下げすると、起動しない設定が"
+                "「問題なし」に見えるため監査不完全として high にする。",
+                "アンカー定義を追加するか、参照を実値に書き換えてから"
+                "再監査する。",
+                OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
     if global_ack_bool:
         f.append(Finding("V011", "medium", "acknowledgements の bool 省略記法",
                          "global の acknowledgements = true は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object）。アップグレードでパイプライン自体が起動しなくなる。",
@@ -2317,6 +2444,20 @@ def _f005_finding(throttle_on: bool, component: str = "",
 
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
+    for c in comps:
+        if c.props.get("_merge_unresolved"):
+            f.append(Finding(
+                "G002", "high",
+                "未解決の YAML アンカー参照（Fluent Bit が読み込み拒否）",
+                "アンカー *" + c.props["_merge_unresolved"] + " が設定内の"
+                "どこにも定義されていない。Fluent Bit 5.2.2 は "
+                "unresolved alias として読み込みを中止する（2026-12-23"
+                "実測）ため、この設定はそのままでは起動しない。継承値を"
+                "不明として黙ると、起動しない設定が「問題なし」に"
+                "見えるため監査不完全として high にする。",
+                "アンカー定義を追加するか、参照を実値に書き換えてから"
+                "再監査する。",
+                OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）", c.label))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
