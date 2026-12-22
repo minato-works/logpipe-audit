@@ -157,7 +157,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (54 + G001/G002)
+## Rules (61 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -279,7 +279,25 @@ on 5.2.2/5.1.5) /
 F032 shared up-chunk pool with filesystem + multiple destinations +
 unlimited retry (`storage.max_chunks_up`, default 128, is shared by all
 filesystem inputs with no per-destination reservation; a stalled
-destination can stall healthy ones, fluent-bit#11370, info).
+destination can stall healthy ones, fluent-bit#11370, info) /
+F033 `http_server.max_connections` above the effective
+`net.max_connections` cap (default 64 x workers) is unreachable
+(official 5.2.2 warning; `--dry-run` passes silently, measured) /
+F034 connection/request limit keys written in SERVICE are ignored
+with one warning line (the raised cap never applies, measured 5.2.2) /
+F035 `parser.max_json_tokens` above the 16Mi effective cap does
+nothing (2147483647 turns 413 into 400, official) /
+F036 decoded-body cap vs buffer cap contradiction (opentelemetry:
+above-buffer part unreachable; others: decoded <= buffer lowers the
+effective compressed limit, info) /
+F037 idle timeout disabled under a finite connection cap (idle
+connections can hold every slot, official warning, low) /
+F038 `net.max_connections` on a non-network input aborts the process
+(SIGABRT on tail / dummy / cpu, `--dry-run` and runtime, measured
+5.2.2) /
+F039 non-integer `net.max_connections` (`abc` / `-1` / `1.5`) is
+accepted with no warning (effective cap not guaranteed, measured
+5.2.2, low).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

@@ -30,6 +30,8 @@ is an error (exit 2), never a silent no-op.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import sys
 from collections import Counter
@@ -87,6 +89,10 @@ def main(argv=None) -> int:
                    help="do not auto-detect .logpipe-audit.yaml")
     a.add_argument("--show-suppressed", action="store_true",
                    help="list suppressed findings with their reasons")
+    a.add_argument("--output", default=None, metavar="PATH",
+                   help="write the report to PATH instead of stdout "
+                        "(e.g. SARIF for MegaLinter cli_sarif_args); "
+                        "exit code is unchanged")
     t = sub.add_parser("tolerance",
                        help="estimate how long buffers absorb inflow during a destination outage")
     t.add_argument("config", nargs="+",
@@ -169,6 +175,23 @@ def main(argv=None) -> int:
 
     fmt = args.format or ("sarif" if args.sarif
                           else "json" if args.json else "text")
+    report = io.StringIO()
+    with contextlib.redirect_stdout(report):
+        _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt)
+    if args.output:
+        try:
+            Path(args.output).write_text(report.getvalue(),
+                                         encoding="utf-8")
+        except OSError as e:
+            print(f"logpipe-audit: 出力エラー: {e}", file=sys.stderr)
+            return 2
+    else:
+        sys.stdout.write(report.getvalue())
+    threshold = SEV_ORDER[args.fail_on]
+    return 1 if any(SEV_ORDER[f.severity] <= threshold for f in findings) else 0
+
+
+def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
     if fmt == "errorformat":
         # reviewdog / Vim errorformat: %f:%l:%c: %t: %m with
         # %t in e/w/i/n. Findings are component-level, so the line is
@@ -224,8 +247,6 @@ def main(argv=None) -> int:
                            if sup.expires else "")
                     print(f"  [SUPPRESSED] {f.rule}{where} {f.title}"
                           f" — 理由: {sup.reason}{exp}")
-    threshold = SEV_ORDER[args.fail_on]
-    return 1 if any(SEV_ORDER[f.severity] <= threshold for f in findings) else 0
 
 
 if __name__ == "__main__":

@@ -3140,3 +3140,134 @@ class TestF032MaxChunksUp(unittest.TestCase):
                 + self.OUT % ("es", "app.*", "False")
                 + self.OUT % ("loki", "app.*", "False"))
         self.assertNotIn("F032", {f.rule for f in self.rules(text)})
+
+
+class TestF033F039FbLimits(unittest.TestCase):
+    """Fluent Bit 5.2.2 request/connection limit contradictions.
+
+    Measured 2026-12-23 on 5.2.2: every shape below passes
+    --dry-run silently, except F038 (net.max_connections on a
+    non-network input aborts the process, SIGABRT, --dry-run and
+    runtime) and F034 (SERVICE limit keys warn once and are
+    ignored, exit 0). Unset limits alone never fire.
+    """
+
+    def rules(self, text):
+        _, findings = audit(text)
+        return findings
+
+    def only(self, text, rule):
+        return [f for f in self.rules(text) if f.rule == rule]
+
+    @staticmethod
+    def conf(body, service=""):
+        return ("[SERVICE]\n    Flush 1\n" + service + body
+                + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f033_http_cap_above_net_default(self):
+        text = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                         "    http_server.max_connections 1000\n")
+        f = self.only(text, "F033")
+        self.assertEqual([x.severity for x in f], ["medium"])
+        self.assertIn("既定64", f[0].detail)
+
+    def test_f033_workers_and_aliases_counted(self):
+        # workers 2 x 64 = 128 exactly: no fire (corpus example).
+        ok = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                       "    workers 2\n    max_connections 128\n")
+        self.assertEqual(self.only(ok, "F033"), [])
+        over = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                         "    http_server.workers 2\n"
+                         "    http_server.max_connections 129\n")
+        self.assertEqual(len(self.only(over, "F033")), 1)
+        raised = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                           "    net.max_connections 1000\n"
+                           "    http_server.max_connections 1000\n")
+        self.assertEqual(self.only(raised, "F033"), [])
+        unlimited = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                              "    net.max_connections 0\n"
+                              "    http_server.max_connections 1000\n")
+        self.assertEqual(self.only(unlimited, "F033"), [])
+
+    def test_f034_service_limit_keys_ignored(self):
+        text = self.conf("[INPUT]\n    Name http\n    Tag app\n",
+                         service="    net.max_connections 1000\n")
+        f = self.only(text, "F034")
+        self.assertEqual([x.severity for x in f], ["medium"])
+        self.assertIn("net.max_connections", f[0].detail)
+        plain = self.conf("[INPUT]\n    Name http\n    Tag app\n")
+        self.assertEqual(self.only(plain, "F034"), [])
+
+    def test_f035_parser_tokens_over_effective_cap(self):
+        for value in ("20000000", "17M", "2147483647"):
+            text = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                             f"    parser.max_json_tokens {value}\n")
+            self.assertEqual(len(self.only(text, "F035")), 1, value)
+        ok = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                       "    parser.max_json_tokens 16MiB\n")
+        self.assertEqual(self.only(ok, "F035"), [])
+
+    def test_f036_decoded_vs_buffer(self):
+        otel = self.conf("[INPUT]\n    Name opentelemetry\n"
+                         "    Tag app\n"
+                         "    http_server.max_decoded_body_size 128M\n")
+        self.assertEqual(len(self.only(otel, "F036")), 1)
+        http = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                         "    buffer_max_size 4M\n"
+                         "    http_server.max_decoded_body_size 1M\n")
+        self.assertEqual(len(self.only(http, "F036")), 1)
+        ok = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                       "    buffer_max_size 4M\n"
+                       "    http_server.max_decoded_body_size 16M\n")
+        self.assertEqual(self.only(ok, "F036"), [])
+
+    def test_f037_idle_disabled_finite_cap(self):
+        http = self.conf("[INPUT]\n    Name http\n    Tag app\n"
+                         "    http_server.idle_timeout 0\n")
+        self.assertEqual(len(self.only(http, "F037")), 1)
+        overridden = self.conf(
+            "[INPUT]\n    Name http\n    Tag app\n"
+            "    http_server.idle_timeout 0\n"
+            "    net.io_timeout 60s\n")
+        self.assertEqual(self.only(overridden, "F037"), [])
+        # syslog defaults to unix_udp: not a stream listener.
+        syslog_udp = self.conf("[INPUT]\n    Name syslog\n"
+                               "    Tag app\n    net.io_timeout 0s\n")
+        self.assertEqual(self.only(syslog_udp, "F037"), [])
+        syslog_tcp = self.conf("[INPUT]\n    Name syslog\n"
+                               "    Mode tcp\n    Tag app\n"
+                               "    net.io_timeout 0s\n")
+        self.assertEqual(len(self.only(syslog_tcp, "F037")), 1)
+
+    def test_f038_net_cap_on_non_network_input_crashes(self):
+        for name, extra in (("tail", "    Path /var/log/app.log\n"
+                                     "    DB /tmp/x.db\n"),
+                            ("dummy", ""), ("cpu", "")):
+            text = self.conf(f"[INPUT]\n    Name {name}\n"
+                             "    Tag app\n" + extra
+                             + "    net.max_connections 1000\n")
+            f = self.only(text, "F038")
+            self.assertEqual([x.severity for x in f], ["medium"], name)
+        ok = self.conf("[INPUT]\n    Name forward\n    Tag app\n"
+                       "    net.max_connections 1000\n")
+        self.assertEqual(self.only(ok, "F038"), [])
+
+    def test_f039_non_integer_net_cap_silently_accepted(self):
+        for value in ("abc", "-1", "1.5"):
+            text = self.conf("[INPUT]\n    Name forward\n"
+                             "    Tag app\n"
+                             f"    net.max_connections {value}\n")
+            self.assertEqual(len(self.only(text, "F039")), 1, value)
+        ok = self.conf("[INPUT]\n    Name forward\n    Tag app\n"
+                       "    net.max_connections 256\n")
+        self.assertEqual(self.only(ok, "F039"), [])
+
+    def test_unset_limits_never_fire(self):
+        text = self.conf("[INPUT]\n    Name http\n    Tag app\n")
+        fired = {f.rule for f in self.rules(text)}
+        self.assertFalse(fired & {f"F{i:03d}" for i in range(33, 40)})
+
+    def test_known_rules_covers_all_emitted_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V022", "F030", "F031", "F032", "F033", "F039"):
+            self.assertIn(rule, KNOWN_RULES)

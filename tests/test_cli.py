@@ -110,5 +110,40 @@ class TestCliContract(unittest.TestCase):
             self.assertRegex(line, r"^.+:[0-9]+:[0-9]+: [ewin]: .+")
 
 
+    def test_output_file_writes_sarif_and_keeps_exit_code(self):
+        # MegaLinter cli_sarif_args passes an output file path;
+        # findings must still fail the run (exit 1) with the SARIF
+        # written to the file, not stdout.
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out_path = Path(d) / "report.sarif"
+            code, out, _ = run_cli(
+                ["audit", str(EXAMPLES / "vector-risky.toml"),
+                 "--no-config", "--format", "sarif",
+                 "--output", str(out_path)])
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            sarif = json.loads(out_path.read_text())
+            self.assertEqual(sarif["version"], "2.1.0")
+
+    def test_output_to_missing_dir_is_usage_error(self):
+        code, _, err = run_cli(
+            ["audit", str(EXAMPLES / "vector-safe.toml"), "--no-config",
+             "--output", "/nonexistent-dir-xyz/report.txt"])
+        self.assertEqual(code, 2)
+        self.assertIn("出力エラー", err)
+
+    def test_multiple_paths_and_double_dash(self):
+        # MegaLinter list_of_files: all files in one invocation,
+        # after a literal -- separator.
+        code, out, _ = run_cli(
+            ["audit", "--no-config", "--",
+             str(EXAMPLES / "vector-safe.toml"),
+             str(EXAMPLES / "fluent-bit-safe.conf")])
+        self.assertIn(code, (0, 1))
+        self.assertIn("logpipe-audit audit:", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -116,7 +116,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（54件＋G001/G002）
+## ルール（61件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -208,7 +208,22 @@ gt/gte が閾値によらず常に真、lt/lte が常に偽。0・欠落・非�
 振る舞う。5.2.2/5.1.5 実測） /
 F032 filesystem＋複数宛先＋無制限リトライの up chunk pool 共有
 （storage.max_chunks_up 既定128は全 filesystem 入力共有で宛先別予約なし。
-片宛先の長期不達で正常宛先まで滞留しうる、#11370、info）
+片宛先の長期不達で正常宛先まで滞留しうる、#11370、info） /
+F033 http_server.max_connections が下層 net.max_connections（既定64×
+ワーカー）の実効上限を超えて到達不能（公式 5.2.2 注意喚起、--dry-run は
+無言で通過、実測） /
+F034 接続・リクエスト上限キーを SERVICE に書くと警告1行で無視される
+（上げたつもりの上限が効かず既定64のまま、5.2.2 実測） /
+F035 parser.max_json_tokens が実効上限16Mi超で効かない（2147483647 は
+413 でなく 400 化、公式） /
+F036 解凍後上限と buffer 上限の矛盾（opentelemetry は buffer 超分が
+到達不能、他は解凍後上限≦buffer で圧縮経路の実効上限が下がる、info） /
+F037 アイドルタイムアウト無効＋有限の接続上限（アイドル接続が全
+スロットを占有しうる、公式警告、low） /
+F038 ネットワーク入力でない入力への net.max_connections は異常終了
+（tail / dummy / cpu で SIGABRT、--dry-run・実行時とも、5.2.2 実測） /
+F039 net.max_connections の非整数値（abc / -1 / 1.5）が警告なしで
+受理される（実効上限が意図と一致する保証なし、5.2.2 実測、low）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

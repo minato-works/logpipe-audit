@@ -120,14 +120,37 @@ VECTOR_TEMPLATES = "https://vector.dev/docs/reference/templates/"
 # validate (exit 78). Top-level elasticsearch `index` is an unknown
 # field on 0.64 (bulk.index is the current spelling).
 OWN_MEASUREMENT_TEMPLATE = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ再現）"
+# Fluent Bit 5.2.2 request/connection limits (official release notes
+# and Networking / pipeline pages, checked 2026-12-23): each stream
+# listener accepts 64 concurrent connections by default
+# (net.max_connections, per listener worker, 0 disables); over the
+# limit new connections are accepted and closed with no server log
+# (unix_socket excepted). http_server.max_connections is a separate
+# HTTP-layer cap and does not raise the net cap. Decoded-body and
+# parser limits answer 413 for the whole request, unlogged for the
+# http/elasticsearch inputs. Measured 2026-12-23 on 5.2.2 --dry-run
+# (and runtime for the crash): the contradiction shapes below all
+# pass --dry-run silently; limit keys in SERVICE only warn
+# "unknown service property ... ignored" (exit 0); parser.* on a
+# non-parser input and http_server.* on forward are load errors
+# (loud, no rule); net.max_connections on a non-network input
+# (tail/dummy/cpu) aborts the process (SIGABRT) in --dry-run and at
+# runtime; net.max_connections abc/-1/1.5 is accepted with no
+# warning. The workers/max_connections aliases are accepted on all
+# five shared-HTTP inputs.
+FLUENT_LIMITS_522 = ("https://fluentbit.io/announcements/v5.2.2/ / "
+                     "https://docs.fluentbit.io/manual/administration/"
+                     "networking.md")
+OWN_MEASUREMENT_FB_LIMITS = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                             "実バイナリ --dry-run／実行）")
 FLUENT_REWRITE_TAG = "https://docs.fluentbit.io/manual/pipeline/filters/rewrite-tag"
 FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multiline-stacktrace.md"
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 22)]
-    + [f"F{i:03d}" for i in range(1, 30)]
+    [f"V{i:03d}" for i in range(1, 23)]
+    + [f"F{i:03d}" for i in range(1, 40)]
     + ["G001", "G002"])
 # Fluent Bit kafka output passes rdkafka.{property} through to
 # librdkafka (official kafka output docs; acks=1 is the documented
@@ -3498,6 +3521,260 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "storage）／https://github.com/fluent/fluent-bit/"
                     "issues/11370",
                     FLUENT_APPLIES, "SERVICE"))
+
+    # F033-F039: Fluent Bit 5.2.2 request/connection limits. Only
+    # contradictions between settings (or a measured crash / silent
+    # ignore) are reported; an unset limit alone is not, because the
+    # client count and batch shape are not in the config file and
+    # the defaults are fine for sidecar use. See
+    # OWN_MEASUREMENT_FB_LIMITS for what was measured.
+    _http_inputs = {"http", "opentelemetry", "elasticsearch",
+                    "splunk", "prometheus_remote_write"}
+    _stream_inputs = _http_inputs | {"forward", "tcp", "mqtt"}
+    _non_network_inputs = {
+        "tail", "dummy", "cpu", "mem", "disk", "netif", "thermal",
+        "systemd", "exec", "stdin", "kubernetes_events",
+        "fluentbit_metrics", "process_exporter_metrics",
+        "node_exporter_metrics", "docker_events", "winlog",
+        "winevtlog", "kmsg", "health"}
+
+    def _int_value(raw):
+        """Strict non-negative int or None (placeholder/invalid)."""
+        if raw is None or _is_placeholder(raw):
+            return None
+        t = str(raw).strip().strip("\"'")
+        return int(t) if re.fullmatch(r"[0-9]+", t) else None
+
+    def _http_size(raw):
+        """http_server.* size: decimal suffixes (4M = 4,000,000,
+        official opentelemetry page); KiB/MiB read as binary."""
+        if raw is None or _is_placeholder(raw):
+            return None
+        m = re.fullmatch(
+            r"\s*([0-9]+(?:\.[0-9]+)?)\s*"
+            r"(KiB|MiB|GiB|KB|MB|GB|K|M|G|bytes)?\s*",
+            str(raw).strip().strip("\"'"), re.IGNORECASE)
+        if not m:
+            return None
+        mult = {"kib": 1024, "mib": 1024**2, "gib": 1024**3,
+                "kb": 1000, "mb": 1000**2, "gb": 1000**3,
+                "k": 1000, "m": 1000**2, "g": 1000**3,
+                "bytes": 1, None: 1}
+        return int(float(m.group(1))
+                   * mult[(m.group(2) or "").lower() or None])
+
+    def _is_stream(c) -> bool:
+        name = (c.get("name") or "").lower()
+        if name in _stream_inputs:
+            return True
+        # syslog defaults to mode unix_udp: only tcp/unix_tcp
+        # listeners are connection-capped (official syslog page).
+        return name == "syslog" and (c.get("mode") or "").strip() \
+            .lower() in ("tcp", "unix_tcp")
+
+    # F034: limit keys written in SERVICE/service are ignored with
+    # one warning line (measured 5.2.2, exit 0, classic and YAML).
+    # The operator raised a cap that never applies, so the input
+    # keeps the 64-connection default and closes new connections
+    # without a server log.
+    if service is not None:
+        misplaced = [k for k in (
+            "net.max_connections", "net.io_timeout",
+            "http_server.max_connections",
+            "http_server.max_decoded_body_size",
+            "http_server.buffer_max_size",
+            "http_server.idle_timeout",
+            "parser.max_records", "parser.max_json_tokens",
+            "parser.max_form_fields") if service.get(k) is not None]
+        if misplaced:
+            f.append(Finding(
+                "F034", "medium",
+                "接続・リクエスト上限キーが SERVICE に書かれて無視される",
+                "SERVICE の " + "、".join(misplaced) + " は入力プラグイン"
+                "側の設定で、SERVICE では unknown service property と"
+                "警告1行だけ出て無視される（Fluent Bit 5.2.2 実測、"
+                "終了コード0）。上げたつもりの上限は効かず、入力は"
+                "既定（同時接続64等）のまま新規接続をサーバ側無ログで"
+                "閉じうる。",
+                "各入力（INPUT / pipeline.inputs）のセクションへ移す。",
+                FLUENT_LIMITS_522 + "／" + OWN_MEASUREMENT_FB_LIMITS,
+                "Fluent Bit 5.2.2（実測）", "SERVICE"))
+
+    for c in inputs:
+        name = (c.get("name") or "").lower()
+        net_raw = c.get("net.max_connections")
+        net_val = _int_value(net_raw)
+        # F038: net.max_connections on a non-network input aborts
+        # the process (measured SIGABRT, --dry-run and runtime).
+        # A defaults-anchor merge can carry the key onto tail.
+        if net_raw is not None and name in _non_network_inputs:
+            f.append(Finding(
+                "F038", "medium",
+                "ネットワーク入力でない入力への net.max_connections"
+                "（異常終了）",
+                name + " 入力に net.max_connections がある。Fluent "
+                "Bit 5.2.2 実測では tail / dummy / cpu 入力でこの"
+                "キーを付けると --dry-run でも実行時でもプロセスが"
+                "異常終了（SIGABRT）した。未知キーとして弾かれる"
+                "のではなく落ちるため、defaults アンカーのマージ等で"
+                "混入すると全入力が止まる。",
+                name + " 入力から net.max_connections を外す。"
+                "接続上限は forward / tcp / mqtt / HTTP系など"
+                "リスナー入力にだけ書く。",
+                OWN_MEASUREMENT_FB_LIMITS,
+                "Fluent Bit 5.2.2（実測）", c.label))
+            continue
+        if not _is_stream(c):
+            continue
+        # F039: a non-integer net.max_connections is accepted with
+        # no warning (measured abc / -1 / 1.5); the effective cap
+        # is then whatever the parser made of it, not the intent.
+        if net_raw is not None and net_val is None \
+                and not _is_placeholder(net_raw):
+            f.append(Finding(
+                "F039", "low",
+                "net.max_connections の値が整数でない（無言で受理）",
+                "net.max_connections = " + str(net_raw).strip()
+                + " は整数ではない。Fluent Bit 5.2.2 実測では abc / "
+                "-1 / 1.5 のいずれも警告なしで --dry-run を通過した。"
+                "実効の接続上限が意図した値になっている保証はない"
+                "（既定64のままか、無制限化しているかは設定からは"
+                "分からない）。",
+                "正の整数（0 は上限解除）で書き直す。",
+                FLUENT_LIMITS_522 + "／" + OWN_MEASUREMENT_FB_LIMITS,
+                "Fluent Bit 5.2.2（実測）", c.label))
+        workers = _int_value(c.get("http_server.workers", "workers"))
+        workers = workers if workers and workers > 0 else 1
+        # F033: HTTP-layer cap above the effective net cap is
+        # unreachable (official 5.2.2 warning; measured silent).
+        if name in _http_inputs:
+            http_cap = _int_value(c.get("http_server.max_connections",
+                                        "max_connections"))
+            if http_cap and net_val != 0:
+                effective = (net_val if net_val is not None else 64) \
+                    * workers
+                if http_cap > effective:
+                    f.append(Finding(
+                        "F033", "medium",
+                        "http_server.max_connections が下層の接続上限"
+                        "を超えている（到達不能）",
+                        f"http_server.max_connections = {http_cap} だが、"
+                        f"実効の同時接続上限は net.max_connections"
+                        f"（{'明示値' + str(net_val) if net_val is not None else '既定64'}"
+                        f" × ワーカー{workers} = {effective}）で頭打ちに"
+                        "なる。http_server 側は別レイヤーの上限で、"
+                        "net 側を引き上げない（公式 5.2.2 注意喚起、"
+                        "--dry-run は無言で通過することを実測）。上限"
+                        "到達時は新規接続を受け付けて即閉じ、サーバ側"
+                        "にはログが残らない。",
+                        f"net.max_connections を {http_cap} 以上"
+                        "（ワーカー数を考慮）に上げるか、"
+                        "http_server.max_connections を実効上限以下に"
+                        "合わせる。想定接続数の2倍以上が公式の目安"
+                        "（半分超でアイドル間引きが始まるため）。",
+                        FLUENT_LIMITS_522 + "／"
+                        + OWN_MEASUREMENT_FB_LIMITS,
+                        "Fluent Bit 5.2.2（公式＋実測）", c.label))
+            # F035: parser.max_json_tokens above the 16Mi effective
+            # cap does nothing (official); 2147483647 additionally
+            # turns over-cap requests into 400 instead of 413.
+            if name in ("http", "elasticsearch", "splunk"):
+                tok_raw = c.get("parser.max_json_tokens")
+                tok = _parse_size_value(
+                    str(tok_raw).strip().strip("\"'")
+                    if tok_raw is not None else None)
+                if tok is not None and tok > 16 * 1024**2 \
+                        and not _is_placeholder(tok_raw):
+                    special = ("ちょうど 2147483647 の場合は上限超"
+                               "リクエストが 413 でなく 400 になる"
+                               "（公式）。" if tok == 2147483647 else "")
+                    f.append(Finding(
+                        "F035", "info",
+                        "parser.max_json_tokens が実効上限 16Mi を"
+                        "超えている（効かない）",
+                        f"parser.max_json_tokens = {tok_raw} だが実効"
+                        "上限は 16Mi（16,777,216 トークン）で、それ"
+                        "より大きく設定しても効かない（公式）。"
+                        + special
+                        + "上限超のリクエストは全体が 413 で破棄"
+                        "され、http / elasticsearch 入力ではサーバ側"
+                        "無ログになる。",
+                        "16Mi 以下に合わせるか、クライアント側で"
+                        "リクエストを分割する前提を明示する。",
+                        FLUENT_LIMITS_522,
+                        "Fluent Bit 5.2.2（公式）", c.label))
+            # F036: decoded-body cap vs wire buffer contradiction.
+            decoded_raw = c.get("http_server.max_decoded_body_size")
+            decoded = _http_size(decoded_raw)
+            buffer_raw = c.get("http_server.buffer_max_size",
+                               "buffer_max_size")
+            buffer = _http_size(buffer_raw)
+            if decoded:
+                if name == "opentelemetry":
+                    eff_buffer = buffer if buffer is not None \
+                        else 64 * 1024**2
+                    if decoded > eff_buffer:
+                        f.append(Finding(
+                            "F036", "info",
+                            "opentelemetry の解凍後上限が buffer 上限を"
+                            "超えている（到達不能）",
+                            f"http_server.max_decoded_body_size = "
+                            f"{decoded_raw} だが、opentelemetry 入力は"
+                            "解凍後も buffer_max_size"
+                            f"（{buffer_raw if buffer is not None else '既定64MiB'}）"
+                            "との照合で弾かれるため、超えた分は効か"
+                            "ない（公式）。大きい OTLP リクエストは"
+                            "解凍後上限だけ上げても通らない。",
+                            "buffer_max_size も併せて上げる。",
+                            FLUENT_LIMITS_522,
+                            "Fluent Bit 5.2.2（公式）", c.label))
+                elif buffer is not None and decoded <= buffer:
+                    f.append(Finding(
+                        "F036", "info",
+                        "解凍後上限がワイヤ上限以下（圧縮リクエストは"
+                        "解凍後上限が先に効く）",
+                        f"http_server.max_decoded_body_size = "
+                        f"{decoded_raw} が buffer_max_size = "
+                        f"{buffer_raw} 以下である。圧縮リクエストは"
+                        "展開後に大きくなるため、実効の受付上限は"
+                        "解凍後上限側で決まり、バッファを上げた分は"
+                        "圧縮経路では効かない（超過は 413 で全体破棄、"
+                        "http / elasticsearch は無ログ）。意図的な"
+                        "厳格化なら問題ないため info とした。",
+                        "意図的でなければ解凍後上限を buffer の"
+                        "数倍（既定は4倍）に合わせる。",
+                        FLUENT_LIMITS_522,
+                        "Fluent Bit 5.2.2（公式）", c.label))
+        # F037: idle timeout disabled under a finite connection
+        # cap lets idle connections hold every slot (official
+        # warning). HTTP inputs: idle_timeout 0 with no positive
+        # net.io_timeout override. Other stream inputs:
+        # net.io_timeout explicitly 0 (default is now 600s).
+        io_timeout = _parse_duration_secs(c.get("net.io_timeout"))
+        idle_disabled = False
+        if name in _http_inputs:
+            idle_raw = c.get("http_server.idle_timeout")
+            idle_val = _parse_duration_secs(idle_raw)
+            idle_disabled = idle_val == 0 and not (
+                io_timeout and io_timeout > 0)
+        elif c.get("net.io_timeout") is not None:
+            idle_disabled = io_timeout == 0
+        if idle_disabled and net_val != 0:
+            f.append(Finding(
+                "F037", "low",
+                "アイドルタイムアウト無効＋有限の接続上限"
+                "（アイドル接続が全スロットを占有しうる）",
+                "アイドルタイムアウトが無効化されている一方、同時"
+                "接続上限は有限"
+                f"（{'明示値' + str(net_val) if net_val is not None else '既定64'}"
+                "／ワーカー）である。公式は、アイドル接続が全"
+                "スロットを占有して新規クライアントを締め出し"
+                "うると警告している。上限到達時の切断はサーバ側"
+                "無ログのため、締め出しに気づきにくい。",
+                "アイドルタイムアウトを有効に戻すか、接続上限を"
+                "想定同時接続数に対して十分大きくする。",
+                FLUENT_LIMITS_522,
+                "Fluent Bit 5.2.2（公式）", c.label))
 
     f.extend(_audit_fluent_routing(comps))
     return f
