@@ -116,14 +116,14 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（47件＋G001/G002）
+## ルール（54件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
 V006 ewma_alpha 値域外（公式 0<値<1） / V007 initial_concurrency=0（0.32以降） /
 V008 retry_max_duration_secs の意味（総時間ではなく間隔上限、既定30秒。2秒設定でも14秒間に12回試行継続を0.64.0で実測） /
 V009 reduce に件数／周期のフラッシュ上限なし（アイドルは expire_after_ms 既定30秒で吐き出されるが、ホットグループは無期限。expire 明示が5分超は medium、それ以外は low） / V010 disk buffer に max_size なし /
-V011 acknowledgements・healthcheck の bool 省略記法（0.64 で読み込み拒否、実測） /
+V011 acknowledgements・healthcheck・nats jetstream・splunk_hec acknowledgements の bool 省略記法（true/false とも 0.64 で読み込み拒否、実測） /
 V012 blackhole sink（意図的破棄、info） /
 V013 行き先のない出力（route / exclusive_route の分岐・_unmatched 未接続、
 remap の dropped 未接続、sink に到達しない source は high、transform は medium。
@@ -149,7 +149,8 @@ V019 破棄型 transform の極端値・構造（sample 保持率1%以下、thro
 V020 kafka librdkafka_options の喪失設定（acks=0 は配送確認なしで medium、
 acks=1 は info、message.timeout.ms 30秒未満は low。validate は通る、0.64.0 実測） /
 V021 loki out_of_order_action（drop は順序外破棄で low、旧表記 deny は
-0.64 で読み込み拒否のため medium。既定は 0.39 で accept に変更）
+0.64 で読み込み拒否のため medium。既定は 0.39 で accept に変更） /
+V022 source 側の旧 acknowledgements 設定（bool／オブジェクト形式とも 0.64 で削除・読み込み拒否、実測。splunk_hec のオブジェクト形式は対象外）
 
 Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
 F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /
@@ -204,7 +205,10 @@ F030 processor condition の引用なし数値 value（value: 200 は eq/regex �
 引用した "200" は両方に一致する。5.2.2/5.1.5 実測） /
 F031 processor condition の閾値演算子 gt/lt/gte/lte（正の数値フィールドでは
 gt/gte が閾値によらず常に真、lt/lte が常に偽。0・欠落・非数値は 0 として
-振る舞う。5.2.2/5.1.5 実測）
+振る舞う。5.2.2/5.1.5 実測） /
+F032 filesystem＋複数宛先＋無制限リトライの up chunk pool 共有
+（storage.max_chunks_up 既定128は全 filesystem 入力共有で宛先別予約なし。
+片宛先の長期不達で正常宛先まで滞留しうる、#11370、info）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

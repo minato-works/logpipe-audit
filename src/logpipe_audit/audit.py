@@ -391,10 +391,12 @@ def _vector_components_from_mapping(data: dict):
     if not any(c.kind in ("sink", "transform") for c in comps):
         return None
     ack = data.get("acknowledgements")
-    global_ack = isinstance(ack, dict) and ack.get("enabled") is True
-    # acknowledgements = true (bool shorthand): intended-on, but Vector
-    # 0.64.0 rejects it at load time (measured; V011).
-    return comps, global_ack, ack is True
+    # acknowledgements = true/false (bool shorthand): Vector 0.64.0
+    # rejects both at load time (measured; V011). global_ack keeps the
+    # intended-on meaning so V001 still fires for the false form.
+    global_ack = (isinstance(ack, dict) and ack.get("enabled") is True) \
+        or ack is True
+    return comps, global_ack, isinstance(ack, bool)
 
 
 def _strip_quotes(value: str) -> str:
@@ -512,7 +514,9 @@ def _vector_components_fallback(text: str):
             continue
         m = re.match(r"acknowledgements\s*[:=]\s*(true|false)\s*$", stripped, re.IGNORECASE)
         if m and current is None and not line[:1].isspace():
-            global_ack_bool = m.group(1).lower() == "true"
+            global_ack_bool = True
+            if m.group(1).lower() == "true":
+                global_ack = True
             continue
         # YAML top-level section
         m = re.match(r"(sources|transforms|sinks|acknowledgements)\s*:\s*(#.*)?$", stripped)
@@ -2023,8 +2027,8 @@ def _audit_vector_components(comps, global_ack: bool,
                 OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
     if global_ack_bool:
         f.append(Finding("V011", "medium", "acknowledgements の bool 省略記法",
-                         "global の acknowledgements = true は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object）。アップグレードでパイプライン自体が起動しなくなる。",
-                         "acknowledgements.enabled = true のオブジェクト形式に書き換える。",
+                         "global の acknowledgements = true/false は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object、2026-12-23 実測）。アップグレードでパイプライン自体が起動しなくなる。",
+                         "acknowledgements.enabled = true/false のオブジェクト形式に書き換える。単に削除すると配送確認の意図が消える。",
                          OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
     for c in comps:
         if c.kind == "source":
@@ -2053,6 +2057,34 @@ def _audit_vector_components(comps, global_ack: bool,
                         VECTOR_FILE_SOURCE + "（glob_minimum_cooldown_ms）／"
                         + DISCOVERY_MEASUREMENT,
                         VECTOR_APPLIES, c.label))
+            ack_keys = [k for k in c.props
+                        if k == "acknowledgements"
+                        or k.startswith("acknowledgements.")]
+            if ack_keys and stype == "splunk_hec":
+                if (c.get("acknowledgements") or "").lower() in (
+                        "true", "false"):
+                    f.append(Finding(
+                        "V011", "medium",
+                        "splunk_hec acknowledgements の bool 省略記法",
+                        "splunk_hec source の acknowledgements = true/false "
+                        "は Vector 0.64.0 で読み込み時に拒否される"
+                        "（validate 終了コード78、Expected object、"
+                        "2026-12-23 実測）。オブジェクト形式は受け付けられる。",
+                        "acknowledgements.enabled = true/false の"
+                        "オブジェクト形式に書き換える。",
+                        OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
+            elif ack_keys:
+                f.append(Finding(
+                    "V022", "medium",
+                    "source 側の旧 acknowledgements 設定（0.64 で削除）",
+                    "source の acknowledgements 設定（bool／オブジェクト"
+                    "形式とも）は Vector 0.64.0 で削除され、読み込み時に"
+                    "拒否される（validate 終了コード78、removed setting、"
+                    "2026-12-23 実測）。単に削除して直すと、意図していた"
+                    "配送確認が静かに消える。",
+                    "source から外し、下流 sink か global で "
+                    "acknowledgements.enabled = true を有効化する。",
+                    OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
             continue
         if c.kind == "transform":
             ttype = (c.get("type") or "").lower()
@@ -2069,10 +2101,13 @@ def _audit_vector_components(comps, global_ack: bool,
         if c.kind != "sink":
             continue
         ack_bool = (c.get("acknowledgements") or "").lower() in ("true", "false")
-        if ack_bool or (c.get("healthcheck") or "").lower() in ("true", "false"):
-            f.append(Finding("V011", "medium", "acknowledgements / healthcheck の bool 省略記法",
-                             "acknowledgements = true や healthcheck = false のような bool 省略記法は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object）。アップグレードでパイプライン自体が起動しなくなる。",
-                             "acknowledgements.enabled = true / healthcheck.enabled = false のオブジェクト形式に書き換える。",
+        jetstream_bool = (c.get("type") or "").lower() == "nats" and \
+            (c.get("jetstream") or "").lower() in ("true", "false")
+        if ack_bool or jetstream_bool or \
+                (c.get("healthcheck") or "").lower() in ("true", "false"):
+            f.append(Finding("V011", "medium", "acknowledgements / healthcheck / jetstream の bool 省略記法",
+                             "acknowledgements = true、healthcheck = false、nats sink の jetstream = true のような bool 省略記法は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object、2026-12-23 実測）。アップグレードでパイプライン自体が起動しなくなる。",
+                             "acknowledgements.enabled / healthcheck.enabled / jetstream.enabled のオブジェクト形式に書き換える。",
                              OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
         sink_type = (c.get("type") or "").lower()
         if sink_type == "blackhole":
@@ -2112,7 +2147,7 @@ def _audit_vector_components(comps, global_ack: bool,
         inherited_note = ("ただしこの sink は YAML アンカー／マージキーで値を継承しており、"
                           "実効値が監査対象内で見えないため info とした。アンカー定義側で"
                           "buffer/ack が設定されているか確認すること。" if inherited else "")
-        ack_on = (global_ack or global_ack_bool
+        ack_on = (global_ack
                   or _truthy(c.get("acknowledgements.enabled") or "")
                   or (c.get("acknowledgements") or "").lower() == "true")
         if not ack_on:
@@ -3380,6 +3415,90 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "developerguide/firelens-docker-buffer-limit.html",
                     FLUENT_APPLIES, "SERVICE"))
 
+    # F032: storage.max_chunks_up is one up-chunk pool shared by every
+    # filesystem-buffered input, with no per-destination reservation
+    # (official Backpressure / Buffering docs). With 2+ destinations
+    # and an unlimited-retry one, a long outage at low traffic fills
+    # the pool with small up chunks and stalls healthy destinations
+    # too (fluent/fluent-bit#11370: 126/128 occupied). The shape is
+    # also a deliberate redundancy design, so info only. Corpus check
+    # 2026-12-23: 0 of 6 decidable real configs fired.
+    if service is not None:
+        storage_path = service.get("storage.path")
+        fs_inputs = [c for c in inputs
+                     if effective_storage(c) == "filesystem"
+                     and not _is_placeholder(c.get("storage.type"))]
+        fs_emitters = [c for c in comps if c.kind == "filter"
+                       and (c.get("name") or "").lower() in (
+                           "rewrite_tag", "multiline")
+                       and (c.get("emitter_storage.type") or "")
+                       .strip().lower() == "filesystem"]
+        # Suppression: when every filesystem source is a tail input
+        # with pause_on_chunks_overlimit on, F024 already reports the
+        # pool-limit loss path; do not double-report. (F024 currently
+        # fires for tail inputs only, so other pause-on inputs keep
+        # F032 rather than going silent.)
+        pause_covered = bool(fs_inputs) and not fs_emitters and all(
+            (c.get("name") or "").lower() == "tail" and _truthy(
+                c.get("storage.pause_on_chunks_overlimit") or "")
+            for c in fs_inputs)
+        if storage_path and not _is_placeholder(storage_path) \
+                and (fs_inputs or fs_emitters) and not pause_covered:
+            fs_tags = [c.get("tag") for c in fs_inputs]
+            unknown_tag = bool(fs_emitters) or any(
+                not t or _is_placeholder(t) for t in fs_tags)
+
+            def receives_fs_chunks(out) -> bool:
+                if unknown_tag:
+                    return True
+                if out.get("match_regex"):
+                    return True  # cannot prove disjointness
+                match = out.get("match")
+                if not match or _is_placeholder(match):
+                    return True
+                return any(_glob_intersects(t, match) for t in fs_tags)
+
+            dests = [o for o in outputs
+                     if (o.get("name") or "").lower() not in (
+                         "null", "stdout")
+                     and receives_fs_chunks(o)]
+            unlimited = [o for o in dests
+                         if (o.get("retry_limit") or "").strip().lower()
+                         in ("false", "no_limits")]
+            if len(dests) >= 2 and unlimited:
+                raw_cap = service.get("storage.max_chunks_up")
+                cap = _to_float(raw_cap)
+                cap_text = (f"明示値{int(cap)}" if cap is not None
+                            else "既定128")
+                others = [o.label for o in dests if o not in unlimited]
+                f.append(Finding(
+                    "F032", "info",
+                    "filesystem＋複数宛先＋無制限リトライで up chunk "
+                    "pool（storage.max_chunks_up）を共有している",
+                    f"storage.max_chunks_up（{cap_text}）は filesystem "
+                    "buffering を使う全入力で共有される up chunk 数の"
+                    "上限で、宛先ごとの予約はない。無制限リトライの宛先（"
+                    + ", ".join(o.label for o in unlimited)
+                    + "）が長時間不達になると、低流量時に生じる小さい "
+                    "chunk が up のまま滞留して pool を占有し、正常な"
+                    "宛先（" + (", ".join(others) if others else "他の宛先")
+                    + "）向け chunk まで up できず遅延・滞留し、流量"
+                    "急増時には損失につながりうる（fluent/fluent-bit"
+                    "#11370 で 126/128 占有が報告）。storage."
+                    "total_limit_size はバイト基準のため、小 chunk の"
+                    "大量滞留には効かない。意図的な冗長構成でも起こり"
+                    "うるため info とした。明示値を大きくしてある場合は"
+                    "その分だけ猶予が延びるが上限自体は残る。",
+                    "up/busy chunk 数（fluentbit_metrics 等）を監視し、"
+                    "想定障害時間×chunk 生成速度に対して storage."
+                    "max_chunks_up が足りるか見積もる。増やす場合は"
+                    "メモリ増と交換になる。宛先ごとに分離したい場合は "
+                    "Fluent Bit インスタンス分割を検討する。",
+                    FLUENT_MANUAL + "（Backpressure / Buffering and "
+                    "storage）／https://github.com/fluent/fluent-bit/"
+                    "issues/11370",
+                    FLUENT_APPLIES, "SERVICE"))
+
     f.extend(_audit_fluent_routing(comps))
     return f
 
@@ -3726,7 +3845,8 @@ def _vector_globals(text: str):
         _has(text, r"acknowledgements[^\n]*\n(?:[^\n]*\n){0,3}?\s*enabled\s*[:=]\s*true")
         or _has(text, r"acknowledgements\s*[:=]\s*\{[^}]*enabled\s*[:=]\s*true")
         or _has(text, r"acknowledgements\.enabled\s*[:=]\s*true"))
-    ack_bool = _has(text, r"(?m)^\s*acknowledgements\s*[:=]\s*true\s*$")
+    ack_bool = _has(text, r"(?m)^\s*acknowledgements\s*[:=]\s*(?:true|false)\s*$")
+    ack = ack or _has(text, r"(?m)^\s*acknowledgements\s*[:=]\s*true\s*$")
     return ack, ack_bool
 
 

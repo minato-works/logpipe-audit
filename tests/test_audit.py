@@ -378,6 +378,62 @@ class TestVector064Reproduction20261222(unittest.TestCase):
             self.assertIn("V011", rules, text)
             self.assertNotIn("V001", rules, text)
 
+    def test_bool_shorthand_false_and_other_positions(self):
+        # Measured 2026-12-23 on Vector 0.64.0: global false, splunk_hec
+        # source bool and nats jetstream bool are all rejected at load
+        # (exit 78, Expected object), like the sink forms in V011.
+        _, findings = audit("acknowledgements = false\n" + self._sink(""))
+        rules = {f.rule for f in findings}
+        self.assertIn("V011", rules)
+        # Intended-off must not suppress the missing-ack finding.
+        self.assertIn("V001", rules)
+        _, findings = audit("acknowledgements: false\nsinks:\n  out:\n"
+                            "    type: http\n    inputs: [\"in\"]\n"
+                            "    buffer:\n      type: disk\n"
+                            "      max_size: 2147483648\n")
+        rules = {f.rule for f in findings}
+        self.assertIn("V011", rules)
+        self.assertIn("V001", rules)
+        splunk = ("[sources.in]\ntype = \"splunk_hec\"\n"
+                  "address = \"0.0.0.0:8088\"\n")
+        _, findings = audit(splunk + "acknowledgements = true\n"
+                            + self._sink("acknowledgements.enabled = true\n"))
+        rules = {f.rule for f in findings}
+        self.assertIn("V011", rules)
+        self.assertNotIn("V022", rules)
+        # splunk_hec object form is the supported indexer-ack config.
+        _, findings = audit(splunk + "[sources.in.acknowledgements]\n"
+                            "enabled = true\n"
+                            + self._sink("acknowledgements.enabled = true\n"))
+        rules = {f.rule for f in findings}
+        self.assertNotIn("V011", rules)
+        self.assertNotIn("V022", rules)
+        nats = ("[sources.in]\ntype = \"demo_logs\"\nformat = \"json\"\n"
+                "[sinks.out]\ntype = \"nats\"\ninputs = [\"in\"]\n"
+                "url = \"nats://127.0.0.1:4222\"\nsubject = \"x\"\n"
+                "acknowledgements.enabled = true\n")
+        for extra in ("jetstream = true\n", "jetstream = false\n"):
+            _, findings = audit(nats + extra)
+            self.assertIn("V011", {f.rule for f in findings}, extra)
+        _, findings = audit(nats + "[sinks.out.jetstream]\nenabled = true\n")
+        self.assertNotIn("V011", {f.rule for f in findings})
+
+    def test_v022_source_side_acknowledgements_removed(self):
+        # Measured 2026-12-23 on Vector 0.64.0: a non-splunk source
+        # acknowledgements setting is rejected in bool and object form
+        # alike (exit 78, removed setting).
+        src = "[sources.in]\ntype = \"demo_logs\"\nformat = \"json\"\n"
+        for extra in ("acknowledgements = true\n",
+                      "acknowledgements = false\n",
+                      "[sources.in.acknowledgements]\nenabled = true\n"):
+            _, findings = audit(src + extra
+                                + self._sink("acknowledgements.enabled = true\n"))
+            rules = {f.rule for f in findings}
+            self.assertIn("V022", rules, extra)
+            self.assertNotIn("V011", rules, extra)
+        _, findings = audit(src + self._sink("acknowledgements.enabled = true\n"))
+        self.assertNotIn("V022", {f.rule for f in findings})
+
     def test_v005_downgraded_v006_v007_confirmed_wording(self):
         base = "acknowledgements.enabled = true\n"
         _, f5 = audit(self._sink(base + "[sinks.out.request.adaptive_concurrency]\n"
@@ -3008,3 +3064,79 @@ pipeline:
             "key: secret", "key: tag\n            value: 200")
         _, findings = audit(text)
         self.assertNotIn("F030", {f.rule for f in findings})
+
+
+class TestF032MaxChunksUp(unittest.TestCase):
+    """storage.max_chunks_up shared-pool combination rule (info).
+
+    Official docs: one up-chunk pool (default 128) shared by all
+    filesystem-buffered inputs, no per-destination reservation;
+    fluent/fluent-bit#11370 reported 126/128 occupied by a stalled
+    unlimited-retry destination. Corpus firing rate checked
+    2026-12-23 (0 of 6 decidable real configs).
+    """
+
+    SERVICE = "[SERVICE]\n    storage.path /var/flb\n%s"
+    TAIL_FS = ("[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+               "    DB /tmp/x.db\n    Tag app.*\n"
+               "    storage.type filesystem\n%s")
+    OUT = "[OUTPUT]\n    Name %s\n    Match %s\n    Retry_Limit %s\n"
+
+    def rules(self, text):
+        _, findings = audit(text)
+        return findings
+
+    def test_fires_two_destinations_one_unlimited(self):
+        text = (self.SERVICE % "" + self.TAIL_FS % ""
+                + self.OUT % ("es", "app.*", "False")
+                + self.OUT % ("loki", "app.*", "5"))
+        f032 = [f for f in self.rules(text) if f.rule == "F032"]
+        self.assertEqual([f.severity for f in f032], ["info"])
+        self.assertIn("既定128", f032[0].detail)
+
+    def test_fires_explicit_large_cap_shown(self):
+        text = (self.SERVICE % "    storage.max_chunks_up 1024\n"
+                + self.TAIL_FS % ""
+                + self.OUT % ("es", "app.*", "no_limits")
+                + self.OUT % ("syslog", "app.*", "False"))
+        f032 = [f for f in self.rules(text) if f.rule == "F032"]
+        self.assertEqual(len(f032), 1)
+        self.assertIn("明示値1024", f032[0].detail)
+
+    def test_no_fire_memory_single_or_finite(self):
+        memory = (self.SERVICE % ""
+                  + (self.TAIL_FS % "").replace("filesystem", "memory")
+                  + self.OUT % ("es", "app.*", "False")
+                  + self.OUT % ("loki", "app.*", "False"))
+        single = (self.SERVICE % "" + self.TAIL_FS % ""
+                  + self.OUT % ("es", "app.*", "False"))
+        finite = (self.SERVICE % "" + self.TAIL_FS % ""
+                  + self.OUT % ("es", "app.*", "5")
+                  + self.OUT % ("loki", "app.*", "10"))
+        stdout_only = (self.SERVICE % "" + self.TAIL_FS % ""
+                       + self.OUT % ("es", "app.*", "False")
+                       + self.OUT % ("stdout", "app.*", "False"))
+        for text in (memory, single, finite, stdout_only):
+            self.assertNotIn("F032", {f.rule for f in self.rules(text)})
+
+    def test_no_fire_disjoint_memory_destination(self):
+        text = (self.SERVICE % "" + self.TAIL_FS % ""
+                + "[INPUT]\n    Name dummy\n    Tag metrics.*\n"
+                + self.OUT % ("es", "app.*", "False")
+                + self.OUT % ("loki", "metrics.*", "False"))
+        self.assertNotIn("F032", {f.rule for f in self.rules(text)})
+
+    def test_pause_all_tail_suppressed_f024_only(self):
+        text = (self.SERVICE % ""
+                + self.TAIL_FS % "    storage.pause_on_chunks_overlimit On\n"
+                + self.OUT % ("es", "app.*", "False")
+                + self.OUT % ("loki", "app.*", "5"))
+        rules = {f.rule for f in self.rules(text)}
+        self.assertNotIn("F032", rules)
+        self.assertIn("F024", rules)
+
+    def test_no_fire_without_storage_path(self):
+        text = (self.TAIL_FS % ""
+                + self.OUT % ("es", "app.*", "False")
+                + self.OUT % ("loki", "app.*", "False"))
+        self.assertNotIn("F032", {f.rule for f in self.rules(text)})

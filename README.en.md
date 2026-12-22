@@ -157,7 +157,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (47 + G001/G002)
+## Rules (54 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -169,8 +169,7 @@ budget; measured on 0.64.0: a 2s cap still retried 12 times in 14s) /
 V009 `reduce` with no count/period flush bound (idle groups flush at
 the default `expire_after_ms` of 30s, but a hot group never expires;
 explicit expiry over 5 minutes is medium, otherwise low) / V010 disk buffer without
-`max_size` / V011 boolean shorthand for acknowledgements/healthcheck
-(rejected at load time on 0.64, measured) / V012 `blackhole` sink
+`max_size` / V011 boolean shorthand for acknowledgements/healthcheck/nats jetstream/splunk_hec acknowledgements (both true and false rejected at load on 0.64, measured) / V012 `blackhole` sink
 (intentional discard, info) / V013 outputs that lead nowhere
 (unwired `route` / `exclusive_route` branches and `_unmatched`, unwired
 remap `dropped`, sources that reach no sink are high, transforms
@@ -205,7 +204,8 @@ no delivery confirmation at all; `acks=1` info;
 `message.timeout.ms` under 30s low; validate passes, measured
 on 0.64.0) / V021 loki `out_of_order_action` (`drop` low; the old
 spelling `deny` is rejected at load on 0.64, medium; the default
-changed to `accept` in 0.39).
+changed to `accept` in 0.39) /
+V022 legacy source-side `acknowledgements` (bool and object forms removed and rejected at load on 0.64, measured; splunk_hec object form exempt).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -275,7 +275,11 @@ F030 unquoted numeric processor condition value (`value: 200` never matches
 F031 processor condition threshold operators `gt`/`lt`/`gte`/`lte` (for
 positive numeric fields `gt`/`gte` are always true and `lt`/`lte` always
 false regardless of threshold; 0/absent/non-numeric behave as 0; measured
-on 5.2.2/5.1.5).
+on 5.2.2/5.1.5) /
+F032 shared up-chunk pool with filesystem + multiple destinations +
+unlimited retry (`storage.max_chunks_up`, default 128, is shared by all
+filesystem inputs with no per-destination reservation; a stalled
+destination can stall healthy ones, fluent-bit#11370, info).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
