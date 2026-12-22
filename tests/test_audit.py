@@ -2923,3 +2923,55 @@ pipeline:
         _, findings = audit(fb)
         self.assertIn("G002", {f.rule for f in findings
                                if f.severity == "high"})
+
+
+class TestFluentProcessorCondition(unittest.TestCase):
+    """F027/F028: condition absent-field semantics (measured 5.2.2)."""
+
+    BASE = """
+pipeline:
+  inputs:
+    - name: dummy
+      processors:
+        logs:
+          - name: content_modifier
+            action: delete
+            key: secret
+            condition:
+              op: and
+              rules:
+                - field: {field}
+                  op: {op}
+                  value: error
+  outputs:
+    - name: stdout
+      match: "*"
+"""
+
+    def rules_for(self, field, op):
+        _, findings = audit(self.BASE.format(field=field, op=op))
+        return {f.rule for f in findings}
+
+    def test_negation_destructive_fires_f027(self):
+        for op in ("neq", "not_in", "not_regex"):
+            self.assertIn("F027", self.rules_for("$level", op))
+
+    def test_positive_destructive_no_f027(self):
+        self.assertNotIn("F027", self.rules_for("$level", "eq"))
+
+    def test_field_without_dollar_fires_f028(self):
+        self.assertIn("F028", self.rules_for("level", "eq"))
+        self.assertNotIn("F028", self.rules_for("$level", "eq"))
+
+    def test_operator_key_fires_f029(self):
+        text = self.BASE.format(field="$level", op="eq").replace(
+            "              op: and", "              operator: OR")
+        _, findings = audit(text)
+        self.assertIn("F029", {f.rule for f in findings})
+
+    def test_non_destructive_negation_no_f027(self):
+        text = self.BASE.format(field="$level", op="neq").replace(
+            "action: delete", "action: insert").replace(
+            "key: secret", "key: tag\n            value: x")
+        _, findings = audit(text)
+        self.assertNotIn("F027", {f.rule for f in findings})

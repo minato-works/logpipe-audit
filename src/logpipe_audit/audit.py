@@ -127,7 +127,7 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 22)]
-    + [f"F{i:03d}" for i in range(1, 27)]
+    + [f"F{i:03d}" for i in range(1, 30)]
     + ["G001", "G002"])
 # Fluent Bit kafka output passes rdkafka.{property} through to
 # librdkafka (official kafka output docs; acks=1 is the documented
@@ -164,6 +164,25 @@ OWN_MEASUREMENT_DUP = ("自社実測（2026-12-22、Vector 0.64.0 validate が "
 # the file map wins over the process environment (measured).
 OWN_MEASUREMENT_INLINE = ("自社実測（2026-12-23、Fluent Bit 5.2.2 / "
                           "Vector 0.64.0 実バイナリ再現）")
+# Measured 2026-12-23 (03:30 session), Fluent Bit 5.2.2, dummy input
+# + content_modifier delete processor: a condition rule whose field is
+# absent from the record (typo'd $levle, or a field some records lack)
+# evaluates neq / not_in / not_regex as TRUE, so the destructive
+# processor applies to every such record (3/3 secret deleted, no
+# warning, --dry-run passes). eq on an absent field is false (never
+# applies). A field written without the record-accessor $ (field:
+# level) never matches eq and always matches neq -- same absent-field
+# semantics. Unknown processor keys (conditon:) and unknown rule
+# operators (equals) are load errors, and a missing/empty rules array
+# is a load error, so those need no rule. condition op is
+# case-insensitive (AND/OR work) and operator: AND is ignored with
+# rules still evaluated as AND. eq compares as string: value: "200"
+# matches numeric 200, value: 200 (unquoted) never matches; gt works
+# with both. Unquoted boolean value is a load error.
+OWN_MEASUREMENT_FB_CONDITION = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                                "実バイナリ再現）")
+FLUENT_PROCESSORS = ("https://docs.fluentbit.io/manual/data-pipeline/"
+                     "processors")
 VECTOR_ENV_INTERPOLATION = ("Vector 環境変数補間は 0.57 以降既定で無効"
                             "（公式ドキュメント）。有効化フラグなしでは"
                             "列挙・真偽値位置のプレースホルダは読み込み"
@@ -2504,6 +2523,101 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "行内コメントは正常に処理される。",
             "コメントを独立行に移すか、YAML 形式に移行する。",
             OWN_MEASUREMENT_INLINE, FLUENT_APPLIES, c.label))
+
+
+    # F027/F028: processor condition absent-field semantics (measured
+    # 5.2.2, see OWN_MEASUREMENT_FB_CONDITION). Negation operators
+    # treat a missing field as a match, so a typo'd field name -- or
+    # records that simply lack the field -- widen a destructive
+    # processor (content_modifier delete/hash, sql projection, grep
+    # exclude) to every such record, silently. A field written
+    # without the $ record-accessor prefix is always absent.
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            parts = [x for x in entry.split("|") if x]
+            if not parts:
+                continue
+            pname = parts[0].strip().lower()
+            kv = {}
+            ops = []
+            fields = []
+            for part in parts[1:]:
+                if "=" not in part:
+                    continue
+                k, v = part.split("=", 1)
+                k, v = k.strip().lower(), v.strip()
+                kv.setdefault(k, v)
+                if k == "op":
+                    ops.append(v.lower())
+                elif k == "field":
+                    fields.append(v)
+            destructive = (
+                (pname == "content_modifier"
+                 and kv.get("action", "").lower() in ("delete", "hash"))
+                or pname == "sql"
+                or (pname == "grep" and "exclude" in kv))
+            neg_ops = [o for o in ops
+                       if o in ("neq", "not_in", "not_regex")]
+            if destructive and neg_ops:
+                f.append(Finding(
+                    "F027", "medium",
+                    "否定条件付き破壊的 processor は欠けたフィールドにも"
+                    "適用される",
+                    pname + " processor の condition に否定演算子（"
+                    + "、".join(sorted(set(neg_ops)))
+                    + "）がある。Fluent Bit 5.2.2 実測では、条件の"
+                    "フィールドがレコードに無い場合（綴り間違い、"
+                    "一部のレコードにだけ無い等）に否定条件は真になり、"
+                    "削除・ハッシュ化・射影がその全レコードに無言で"
+                    "適用された（--dry-run も通過、警告なし）。"
+                    "限定したつもりの範囲が全件に広がりうる。",
+                    "フィールド名の綴りを確認し、対象レコードに必ず"
+                    "存在するフィールドで条件を書く。欠落レコードを"
+                    "除外したい場合は eq/in 等の肯定条件に書き換える"
+                    "か、意図的であれば抑制設定で明示する。",
+                    FLUENT_PROCESSORS + "（conditional processing）／"
+                    + OWN_MEASUREMENT_FB_CONDITION,
+                    FLUENT_APPLIES, c.label))
+            if "operator" in kv:
+                # Measured 5.2.2: condition-level operator: is not
+                # read; op defaults to AND, so operator: OR silently
+                # becomes AND (mixed true/false rules did not apply),
+                # while operator: AND works by accident. Rule-level
+                # operator: is a load error (missing 'op'), no rule.
+                f.append(Finding(
+                    "F029", "medium",
+                    "processor condition の operator: は読まれない"
+                    "（OR のつもりが AND になる）",
+                    pname + " processor の condition に公式外の "
+                    "operator: " + kv["operator"] + " がある。"
+                    "Fluent Bit 5.2.2 実測では condition の結合演算子は "
+                    "op: and|or で、operator: は無視されて既定の AND "
+                    "になる。OR のつもりだと条件が狭まり、processor が"
+                    "想定より実行されない（警告なし、--dry-run 通過）。"
+                    "AND の場合は偶然一致して動く。",
+                    "operator: を op: and / op: or に書き換える。",
+                    FLUENT_PROCESSORS + "（conditional processing）／"
+                    + OWN_MEASUREMENT_FB_CONDITION,
+                    FLUENT_APPLIES, c.label))
+            bad_fields = [x for x in fields if x and not x.startswith("$")]
+            if bad_fields:
+                f.append(Finding(
+                    "F028", "medium",
+                    "processor condition の field に $ がない",
+                    pname + " processor の condition field「"
+                    + "、".join(bad_fields)
+                    + "」は record accessor 形式（$field）ではない。"
+                    "Fluent Bit 5.2.2 実測では $ なしの field は"
+                    "存在しないフィールドとして扱われ、eq では決して"
+                    "一致せず（processor が一切実行されない）、neq "
+                    "では常に一致した（全件適用）。どちらも警告なしで"
+                    "--dry-run を通過する。",
+                    "field を $field 形式（ネストは $field['child']）"
+                    "に直す。",
+                    FLUENT_PROCESSORS + "（conditional processing）／"
+                    + OWN_MEASUREMENT_FB_CONDITION,
+                    FLUENT_APPLIES, c.label))
 
     for c in inputs:
         storage = effective_storage(c)

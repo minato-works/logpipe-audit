@@ -258,7 +258,17 @@ comments; the rest of the line is the value. On `Match` every event
 is deleted and on `Retry_Limit` it falls back to the default 1 with
 one warning, so high; on `storage.type` it is a startup error, so
 medium. Measured on 5.2.2. YAML inline comments are handled
-normally and not flagged).
+normally and not flagged) /
+F027 destructive processor with a negated condition (`neq`/`not_in`/
+`not_regex` evaluate true when the field is absent, so content_modifier
+delete/hash, sql, or grep exclude can widen to every record; a typo'd
+field passes `--dry-run` with no warning, measured on 5.2.2) /
+F028 processor condition field without `$` (not record-accessor form, so
+the field counts as absent: `eq` never matches, `neq` always does;
+measured on 5.2.2) /
+F029 processor condition `operator:` (unofficial spelling is ignored and
+the combinator defaults to AND, so an intended OR silently becomes AND;
+measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
