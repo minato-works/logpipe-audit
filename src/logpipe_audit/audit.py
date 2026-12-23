@@ -150,7 +150,7 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 43)]
-    + [f"F{i:03d}" for i in range(1, 63)]
+    + [f"F{i:03d}" for i in range(1, 65)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1209,8 +1209,11 @@ def _parse_fluent_classic(text: str):
         if m:
             key = m.group(1).lower()
             value = _strip_quotes(m.group(2).strip())
-            if key == "systemd_filter" and key in current_props:
-                # systemd_filter is repeatable (official); keep every
+            if key in ("systemd_filter", "remove", "remove_wildcard",
+                       "remove_regex", "rename", "set", "add",
+                       "copy") and key in current_props:
+                # systemd_filter and modify rules are repeatable
+                # (official); keep every
                 # occurrence comma-joined (YAML list flattening shape)
                 # so F045 can see same-key contradictions instead of
                 # only the last line.
@@ -2579,6 +2582,20 @@ FLUENT_FILTERS = "https://docs.fluentbit.io/manual/pipeline/filters/"
 # with the nested value.
 OWN_MEASUREMENT_2330 = ("自社実測（2026-12-23、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
+# Measured 2026-12-24 (00:30 session), Fluent Bit 5.2.2 dummy input:
+# modify Remove / Rename (old name) / Remove_wildcard k_ (prefix
+# match, no glob) before grep Regex k_env delivered 0/1, while
+# Remove_wildcard k_* and kubernetes. removed nothing (the pattern
+# is a literal key prefix, so a trailing * or . only matches keys
+# literally starting that way) and re-adding the field with Set
+# restored delivery. kubernetes filter against a local mock API
+# returning a ~40KB pod object: Buffer_Size 32k attached no
+# kubernetes metadata ("cannot increase buffer: current=32000
+# requested=64768 max=32000"), Buffer_Size 0 attached it; a later
+# grep on $kubernetes['labels']['app'] then drops every record
+# whose metadata is missing.
+OWN_MEASUREMENT_0030 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
 
 # Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
 # fields.match = [] passes validate and delivers 1 of 5 distinct
@@ -5488,6 +5505,121 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     + OWN_MEASUREMENT_2330,
                     FLUENT_APPLIES, c.label))
 
+    # F063/F064 (measured 5.2.2, see OWN_MEASUREMENT_0030): modify
+    # deleting a field a later grep Regex still requires, and the
+    # kubernetes filter Buffer_Size default (32k) dropping pod
+    # metadata for large pod specs. Remove_wildcard is a literal
+    # key-prefix match, not a glob: k_* removes nothing.
+    deleted = []  # [match, exact set, prefix list, conditional, label, readded set]
+    k8s_filters = []  # [match, buffer_bytes or None, placeholder, label, grep_ref]
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        fname = (c.get("name") or "").lower()
+        fmatch = (c.get("match") or "*").strip() or "*"
+        if fname == "kubernetes":
+            raw_buf = c.get("buffer_size")
+            k8s_filters.append([fmatch, _parse_size_value(raw_buf),
+                                _is_placeholder(raw_buf), c.label, False])
+            for entry in deleted:
+                entry[5].add("kubernetes")
+            continue
+        if fname == "modify":
+            exact, prefixes = set(), []
+            for raw in (c.get("remove") or "").split(","):
+                key = raw.strip().split()[0].lower() if raw.strip() else ""
+                if key and not _is_placeholder(key):
+                    exact.add(key)
+            for raw in (c.get("remove_wildcard") or "").split(","):
+                pat = raw.strip().split()[0].lower() if raw.strip() else ""
+                if pat and "*" not in pat and not _is_placeholder(pat):
+                    prefixes.append(pat)
+            readded = set()
+            for raw in (c.get("rename") or "").split(","):
+                parts = raw.strip().split()
+                if len(parts) >= 2 and not _is_placeholder(parts[0]):
+                    exact.add(parts[0].lower())
+                    readded.add(parts[1].lower())
+            for prop in ("set", "add", "copy"):
+                for raw in (c.get(prop) or "").split(","):
+                    parts = raw.strip().split()
+                    if parts:
+                        # copy source dest: dest is last token
+                        readded.add(parts[-1].lower() if prop == "copy"
+                                    else parts[0].lower())
+            for entry in deleted:
+                entry[5].update(readded)
+            if exact or prefixes:
+                deleted.append([fmatch, exact, prefixes,
+                                bool(c.get("condition")), c.label,
+                                set(readded)])
+            continue
+        if fname != "grep":
+            continue
+        value = (c.get("regex") or "").strip()
+        m = re.match(r"\$?(\w+)", value)
+        if not m:
+            continue
+        field = m.group(1).lower()
+        if field == "kubernetes":
+            for entry in k8s_filters:
+                if _glob_intersects(entry[0], fmatch):
+                    entry[4] = True
+        for dmatch, exact, prefixes, conditional, dlabel, readded in deleted:
+            if field in readded or not _glob_intersects(dmatch, fmatch):
+                continue
+            hit = field if field in exact else next(
+                (pat for pat in prefixes if field.startswith(pat)), None)
+            if hit is None:
+                continue
+            f.append(Finding(
+                "F063", "medium" if conditional else "high",
+                "modify で削除したフィールドを後段 grep が参照",
+                f"前段 modify（{dlabel}）が {hit} を削除／改名する"
+                f"が、後段 grep Regex は {field} を参照している。"
+                "欠落フィールドへの Regex は不一致として破棄され"
+                "るため、対象は全て落ちる（5.2.2 実測: Remove／"
+                "Rename 旧名／Remove_wildcard 前方一致のいずれでも"
+                "0件、Set で再付与すると配送。Remove_wildcard は"
+                "glob でなくキー前方一致で、k_* のような * 付きは"
+                "何も消さない）。"
+                + ("Condition 付きのため条件成立時のみ。" if conditional else ""),
+                "grep を modify より前に置くか、参照先を残る"
+                "フィールド名に変える。削除が意図的なら grep 側の"
+                "条件も合わせて外す。",
+                FLUENT_FILTERS + "modify／" + OWN_MEASUREMENT_0030,
+                FLUENT_APPLIES, c.label))
+    for kmatch, buf, placeholder, klabel, grep_ref in k8s_filters:
+        if placeholder:
+            sev, why = "info", "Buffer_Size はプレースホルダで実効値不明"
+        elif buf is None:
+            sev, why = "low", "Buffer_Size 未設定（既定32k）"
+        elif buf == 0 or buf >= 256 * 1024:
+            continue
+        elif buf <= 32 * 1024:
+            sev, why = "low", f"Buffer_Size={buf}バイト"
+        else:
+            sev, why = "info", f"Buffer_Size={buf}バイト（256k未満）"
+        if grep_ref and sev == "low":
+            sev = "medium"
+        f.append(Finding(
+            "F064", sev,
+            "kubernetes フィルタ Buffer_Size でメタデータが欠落しうる",
+            f"{why}。Pod spec（annotations 等）が大きいと API "
+            "応答が上限を超えて破棄され、kubernetes メタデータが"
+            "付かない（5.2.2 実測: 約40KBの Pod 応答で32kでは"
+            "メタデータなし＋cannot increase buffer 警告、0"
+            "（無制限）では付与）。"
+            + ("後段 grep が kubernetes を参照しているため、"
+               "欠落したレコードはそのまま全件破棄される。"
+               if grep_ref else
+               "後段がメタデータに依存すると欠落が破棄に転化する。"),
+            "Buffer_Size 0（無制限）か十分大きい値（256k以上）"
+            "にする。メモリ上限とのトレードオフは Pod spec の"
+            "実サイズで判断する。",
+            FLUENT_FILTERS + "kubernetes／" + OWN_MEASUREMENT_0030,
+            FLUENT_APPLIES, klabel))
+
     # F051: throttle filter at an extreme effective rate. Defaults
     # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely
     # adding the filter caps the matched stream at ~1 record/sec and
@@ -6695,7 +6827,7 @@ _FLUENT_OPERATOR_CRD = re.compile(
 
 def _unknown_kind_finding(text: str) -> Finding:
     # A Fluent Operator CRD is a recognized Fluent Bit configuration
-    # shape that logpipe-audit does not parse yet. Reporting it as a mere
+    # shape that Pipewatch does not parse yet. Reporting it as a mere
     # info G001 would let CI pass on a completely unaudited config --
     # the false-assurance failure G002 exists to prevent.
     if _FLUENT_OPERATOR_CRD.search(text):
@@ -6706,11 +6838,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "Pipewatch 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
     return Finding("G001", "info", "設定種別を判定できない",
                    "Vector / Fluent Bit の特徴が見つからなかった。",
                    "--kind vector|fluent-bit で明示する。",
-                   "logpipe-audit 本体の判定ロジック", "—")
+                   "Pipewatch 本体の判定ロジック", "—")
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:
@@ -6902,7 +7034,7 @@ def expand_config_paths(paths):
         path = Path(raw)
         if path.is_dir():
             # Skip hidden entries below the given directory (e.g.
-            # .github/, .logpipe-audit.yaml), but not because an ancestor
+            # .github/, .pipewatch.yaml), but not because an ancestor
             # is hidden or the path is relative: auditing
             # ~/.config/vector or ../configs must find its files.
             found = []

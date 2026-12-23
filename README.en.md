@@ -1,5 +1,7 @@
 # logpipe-audit
 
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE)
+
 A local-only audit CLI that statically analyses Vector / Fluent Bit log
 pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
@@ -159,7 +161,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (104 + G001/G002)
+## Rules (106 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -477,7 +479,14 @@ field Regex drops everything, 0 of 3 measured 5.2.2, medium) /
 F061 Lua filter runtime errors drop the record (nil index, 0 of 3
 measured 5.2.2, low) /
 F062 `nest` lift without `Add_prefix` overwriting same-name fields
-(`namespace_name` replaced by the nested value, measured 5.2.2, low).
+(`namespace_name` replaced by the nested value, measured 5.2.2, low) /
+F063 a field deleted by `modify` still required by a later grep
+(`Remove` / `Rename` old name / `Remove_wildcard` prefix match drop
+everything, measured 5.2.2, high; `Remove_wildcard` is a literal
+prefix, so `k_*` removes nothing) /
+F064 `kubernetes` filter `Buffer_Size` default 32k (large pod specs
+lose their metadata; with a downstream grep reference the records
+drop instead; measured with a ~40KB pod response, low-medium).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

@@ -1,5 +1,7 @@
 # logpipe-audit
 
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE)
+
 Vector / Fluent Bit のログパイプライン設定を静的解析し、エラーなくログが消える
 「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
 設定ファイルは外部送信せず、ローカルで完結する。
@@ -118,7 +120,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（104件＋G001/G002）
+## ルール（106件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -377,7 +379,13 @@ F060 record_modifier allowlist_key の後段 grep が除外済みフィールド
 F061 Lua フィルタ実行時エラーでレコード破棄（nil 参照で3件中0件を
 5.2.2実測、low） /
 F062 nest lift Add_prefix なしの同名上書き（namespace_name が nested
-値に置換を5.2.2実測、low）
+値に置換を5.2.2実測、low） /
+F063 modify で削除したフィールドを後段 grep が参照（Remove／Rename
+旧名／Remove_wildcard 前方一致で全件破棄を5.2.2実測、high。
+Remove_wildcard は glob でなく前方一致で k_* は何も消さない） /
+F064 kubernetes フィルタ Buffer_Size 既定32k（大きな Pod spec で
+メタデータ欠落、後段 grep 参照時は破棄に転化。約40KB応答で実測、
+low〜medium）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

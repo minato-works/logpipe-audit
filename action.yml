@@ -12,6 +12,9 @@ inputs:
     description: Config kind (vector|fluent-bit; empty = auto-detect).
     required: false
     default: ""
+branding:
+  icon: search
+  color: blue
 runs:
   using: composite
   steps:

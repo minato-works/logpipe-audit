@@ -848,7 +848,7 @@ class TestRoutingDeadEnds20261222(unittest.TestCase):
     is deleted at routing time. Fluent Bit 5.2.2: Tag kube.app with only
     Match app.* delivered 0/3, --dry-run exit 0, no warning. Vector
     0.64.0: route _unmatched unwired dropped 2/3, validate warned
-    "has no consumers" but exited 0. Before F011/V013 logpipe-audit also
+    "has no consumers" but exited 0. Before F011/V013 Pipewatch also
     exited 0 on both."""
 
     FB = ("[SERVICE]\n    storage.path /tmp/buf\n"
@@ -1919,7 +1919,7 @@ class TestSuppressions(unittest.TestCase):
         from pathlib import Path as _P
         from logpipe_audit.cli import main
         with tempfile.TemporaryDirectory() as td:
-            cfg = _P(td) / ".logpipe-audit.yaml"
+            cfg = _P(td) / ".pipewatch.yaml"
             # Suppress every high rule in vector-risky.toml by rule.
             _, findings = audit(
                 (EXAMPLES / "vector-risky.toml").read_text())
@@ -3518,7 +3518,7 @@ class TestBufferTopology20261223(unittest.TestCase):
             cfg.mkdir(parents=True)
             (cfg / "vector.yaml").write_text(
                 "sinks:\n  out:\n    type: http\n    inputs: [in]\n")
-            (cfg / ".logpipe-audit.yaml").write_text("suppressions: []\n")
+            (cfg / ".pipewatch.yaml").write_text("suppressions: []\n")
             _, findings = audit_files([str(cfg)])
             self.assertNotIn("G002", {f.rule for f in findings})
             self.assertIn("V002", {f.rule for f in findings})
@@ -4704,3 +4704,90 @@ class TestSession2330Rules(unittest.TestCase):
             "    Operation lift\n    Nested_under kubernetes\n"
             "    Add_prefix k8s_\n")
         self.assertEqual([x for x in f if x.rule == "F062"], [])
+
+
+class TestSession0030Rules(unittest.TestCase):
+    """F063/F064 measured 2026-12-24 (Fluent Bit 5.2.2)."""
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def _classic(self, filters):
+        return self._fb(
+            "[INPUT]\n    Name dummy\n    Dummy {\"x\":1}\n"
+            + filters
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_known_rules_covers_new_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F063", "F064"):
+            self.assertIn(rule, KNOWN_RULES)
+
+    def test_f063_remove_wildcard_prefix_high(self):
+        f = self._classic(
+            "[FILTER]\n    Name modify\n    Match *\n"
+            "    Remove_wildcard k_\n"
+            "[FILTER]\n    Name grep\n    Match *\n"
+            "    Regex k_env prod\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F063"], ["high"])
+
+    def test_f063_star_pattern_no_finding(self):
+        # Measured: Remove_wildcard is a literal prefix, k_* is a no-op.
+        f = self._classic(
+            "[FILTER]\n    Name modify\n    Match *\n"
+            "    Remove_wildcard k_*\n"
+            "[FILTER]\n    Name grep\n    Match *\n"
+            "    Regex k_env prod\n")
+        self.assertEqual([x for x in f if x.rule == "F063"], [])
+
+    def test_f063_remove_and_rename_high(self):
+        for rule in ("Remove level\n", "Rename level severity\n"):
+            f = self._classic(
+                "[FILTER]\n    Name modify\n    Match *\n"
+                "    " + rule
+                + "[FILTER]\n    Name grep\n    Match *\n"
+                "    Regex level ^ERROR$\n")
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "F063"], ["high"])
+
+    def test_f063_readded_no_finding(self):
+        f = self._classic(
+            "[FILTER]\n    Name modify\n    Match *\n"
+            "    Remove_wildcard k_\n"
+            "[FILTER]\n    Name modify\n    Match *\n"
+            "    Set k_env prod\n"
+            "[FILTER]\n    Name grep\n    Match *\n"
+            "    Regex k_env prod\n")
+        self.assertEqual([x for x in f if x.rule == "F063"], [])
+
+    def test_f063_condition_medium(self):
+        f = self._classic(
+            "[FILTER]\n    Name modify\n    Match *\n"
+            "    Condition Key_exists debug\n"
+            "    Remove level\n"
+            "[FILTER]\n    Name grep\n    Match *\n"
+            "    Regex level ^ERROR$\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F063"], ["medium"])
+
+    def test_f064_default_buffer_low(self):
+        f = self._classic(
+            "[FILTER]\n    Name kubernetes\n    Match kube.*\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F064"], ["low"])
+
+    def test_f064_grep_ref_medium(self):
+        f = self._classic(
+            "[FILTER]\n    Name kubernetes\n    Match kube.*\n"
+            "[FILTER]\n    Name grep\n    Match kube.*\n"
+            "    Regex $kubernetes['labels']['app'] myapp\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F064"], ["medium"])
+
+    def test_f064_unlimited_no_finding(self):
+        f = self._classic(
+            "[FILTER]\n    Name kubernetes\n    Match kube.*\n"
+            "    Buffer_Size 0\n")
+        self.assertEqual([x for x in f if x.rule == "F064"], [])

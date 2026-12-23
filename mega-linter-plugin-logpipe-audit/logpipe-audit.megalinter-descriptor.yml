@@ -1,17 +1,11 @@
 # MegaLinter external plugin descriptor for logpipe-audit.
 #
-# NOT YET USABLE: logpipe-audit is not published on PyPI yet, so the
-# install / native_install blocks at the bottom are commented out on
-# purpose. MegaLinter runs install.dockerfile RUN lines without
-# checking `disabled`, so an active pip install of an unpublished
-# package would fail for anyone who references this descriptor.
-# Activation checklist (same change as the first PyPI release):
-#   1. Publish logpipe-audit to PyPI and make the repository public.
-#   2. Uncomment install + native_install below (version pins must
-#      match the package version; tests/test_cli.py enforces this).
-#   3. Verify locally with a file:// PLUGINS reference: good/bad
-#      samples, SARIF counts, LOGPIPE_AUDIT_CLI_LINT_MODE=file.
-#   4. Only then document the PLUGINS URL in the README.
+# logpipe-audit 0.1.0 is published on PyPI (2026-12-23), so the
+install / native_install blocks are active. Version pins must
+# match the package version; tests/test_cli.py enforces this.
+# Usage:
+#   PLUGINS:
+#     - https://raw.githubusercontent.com/minato-works/logpipe-audit/v0.1.0/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
 descriptor_id: LOGPIPE_AUDIT
 descriptor_type: tooling_format
 descriptor_flavors:
@@ -88,21 +82,20 @@ linters:
     examples:
       - "logpipe-audit audit vector.toml fluent-bit.yaml"
       - "logpipe-audit audit --format sarif --output report.sarif -- vector.toml fluent-bit.conf"
-    # --- Activation blocks: uncomment at first PyPI release ---
-    # install:
-    #   dockerfile:
-    #     - RUN pip install --no-cache-dir "logpipe-audit==0.1.0"
-    # native_install:
-    #   method: pip
-    #   version: "0.1.0"
-    #   packages:
-    #     - "logpipe-audit==0.1.0"
-    #   requires:
-    #     - runtime: python
-    #       version: ">=3.11"
-    #   platforms:
-    #     - linux/amd64
-    #     - linux/arm64
-    #     - darwin/amd64
-    #     - darwin/arm64
-    #     - windows/amd64
+    install:
+      dockerfile:
+        - RUN pip install --no-cache-dir "logpipe-audit==0.1.0"
+    native_install:
+      method: pip
+      version: "0.1.0"
+      packages:
+        - "logpipe-audit==0.1.0"
+      requires:
+        - runtime: python
+          version: ">=3.11"
+      platforms:
+        - linux/amd64
+        - linux/arm64
+        - darwin/amd64
+        - darwin/arm64
+        - windows/amd64

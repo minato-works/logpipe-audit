@@ -191,17 +191,15 @@ class TestMegaLinterDescriptor(unittest.TestCase):
                        "cli_lint_warnings_count: sarif"):
             self.assertIn(needle, text)
 
-    def test_install_blocks_commented_until_pypi_release(self):
+    def test_install_blocks_active_and_pinned(self):
         import re
         text = self._text()
-        # No active install of the unpublished package.
-        self.assertIsNone(re.search(r"^\s+- RUN pip install", text, re.M))
-        self.assertIsNone(re.search(r"^\s+native_install:", text, re.M))
-        # Commented pins stay in sync with the package version so
-        # activation cannot silently ship a stale version.
+        self.assertIsNotNone(re.search(r"^\s+- RUN pip install", text, re.M))
+        self.assertIsNotNone(re.search(r"^\s+native_install:", text, re.M))
+        # Pins stay in sync with the package version.
         pins = re.findall(r"logpipe-audit==([0-9][^\"\s]*)", text)
         self.assertEqual(pins, [__version__, __version__])
-        self.assertIn('#   version: "%s"' % __version__, text)
+        self.assertIn('version: "%s"' % __version__, text)
 
     def test_content_markers_match_examples_not_unrelated(self):
         import re
