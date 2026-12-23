@@ -413,6 +413,22 @@ OWN_MEASUREMENT_ES_BUFFER = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                              "実バイナリ再現）")
 OWN_MEASUREMENT_TAIL_LONG = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                              "実バイナリ再現）")
+# Vector 0.64.0, stdin -> remap -> file sink, encoding.codec=text:
+# del(.message) and .body = del(.message) delivered a single empty
+# line, exit 0, no warning. . = parse_json!(.message) delivered an
+# empty line when the parsed object had no message key, and the
+# inner message when it did. Reassigning .message after deletion
+# delivered the new value.
+OWN_MEASUREMENT_TEXT_CODEC = ("自社実測（2026-12-23、Vector 0.64.0 "
+                              "実バイナリ再現）")
+# Vector 0.64.0, stdin -> http sink, batch.max_events=100000,
+# batch.timeout_secs=8: nothing arrived within 4s, the event was
+# delivered at ~8s. validate rejects timeout_secs<=0 and
+# max_events=0 but accepts 3600. generate-schema defaults:
+# realtime sinks timeout_secs=1, bulk/object-store sinks
+# (aws_s3/azure_blob/gcp_cloud_storage/webhdfs) =300.
+OWN_MEASUREMENT_BATCH = ("自社実測（2026-12-23、Vector 0.64.0 "
+                         "実バイナリ再現）")
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -1891,6 +1907,150 @@ def _v016_findings(c: Component, dropped_consumers) -> list[Finding]:
     return f
 
 
+
+def _remap_message_state(source: str):
+    """Final .message state after a remap source: 'deleted',
+    'replaced' (whole-event assignment, payload-dependent),
+    'assigned', or None; plus whether a deletion looks conditional.
+    Last operation in source order wins."""
+    events = []
+    for m in re.finditer(r'del\(\s*\."?message"?\s*\)', source):
+        events.append((m.start(), "deleted"))
+    for m in re.finditer(r'\."?message"?\s*=(?!=)', source):
+        events.append((m.start(), "assigned"))
+    for m in re.finditer(r"(?m)(?:^|[;{]\s*)\.\s*=(?!=)", source):
+        events.append((m.start(), "replaced"))
+    if not events:
+        return None, False
+    pos, state = max(events)
+    conditional = state == "deleted" and bool(
+        re.search(r"\bif\b", source[:pos]))
+    return state, conditional
+
+
+def _v033_findings(c: Component, comps) -> list[Finding]:
+    """encoding.codec=text/raw_message with message deleted upstream.
+
+    text/raw_message emit only the message field. Measured 0.64.0:
+    an upstream remap del(.message) (or rename via del) delivers an
+    empty line per event, exit 0, no warning; whole-event replace
+    (. = parse_json!(.message)) delivers empty lines whenever the
+    parsed object has no message key. Any upstream reassignment of
+    .message suppresses the finding (conservative: chain order
+    across branches is not fully resolved)."""
+    codec = (c.get("encoding.codec") or "").strip().strip("\"'").lower()
+    if codec not in ("text", "raw_message"):
+        return []
+    by_id = {_vector_component_id(comp): comp for comp in comps
+             if comp.kind == "transform"}
+    seen, stack, remaps = set(), list(_vector_inputs(c) or []), []
+    while stack:
+        base = stack.pop().split(".")[0]
+        if base in seen or base not in by_id:
+            continue
+        seen.add(base)
+        comp = by_id[base]
+        if (comp.get("type") or "").lower() == "remap":
+            remaps.append(comp)
+        stack.extend(_vector_inputs(comp) or [])
+    deleted = replaced = assigned = conditional = False
+    culprit = ""
+    for comp in remaps:
+        state, cond = _remap_message_state(comp.get("source") or "")
+        if state == "deleted":
+            deleted, culprit = True, _vector_component_id(comp)
+            conditional = conditional or cond
+        elif state == "replaced":
+            replaced = True
+            culprit = culprit or _vector_component_id(comp)
+        elif state == "assigned":
+            assigned = True
+    if assigned or not (deleted or replaced):
+        return []
+    if deleted and not conditional:
+        severity = "high"
+        what = ("上流 remap（" + culprit + "）が del(.message) で"
+                "本文を削除している")
+    elif deleted:
+        severity = "medium"
+        what = ("上流 remap（" + culprit + "）に条件付きの"
+                "del(.message) がある")
+    else:
+        severity = "medium"
+        what = ("上流 remap（" + culprit + "）がイベント全体を"
+                "置換している（. = parse_json!(.message) 等）")
+    return [Finding(
+        "V033", severity,
+        "codec=text/raw_message だが上流で message が消える",
+        "encoding.codec=" + codec + " は message フィールドだけを"
+        "出力するが、" + what + "。0.64.0 実測では空行だけが配送"
+        "され、終了コード0・警告なしだった（全体置換の場合は置換後"
+        "オブジェクトに message キーが無いイベントが空行になる）。"
+        "件数は合うため気づきにくい。log_schema の message_key を"
+        "変えている場合はそのキー名で読み替える。",
+        "本文が要るなら codec=json にするか、上流で .message を"
+        "残す／再代入する。意図的なら理由を記録して抑制する。",
+        VECTOR_REQUEST + "（encoding codec text / raw_message）／"
+        + VECTOR_REMAP + "／" + OWN_MEASUREMENT_TEXT_CODEC,
+        VECTOR_APPLIES, c.label)]
+
+
+def _v034_findings(c: Component, sink_type: str,
+                   debug_sink: bool) -> list[Finding]:
+    """Extreme batch.timeout_secs: long unflushed window.
+
+    Measured 0.64.0: with max_events huge and timeout_secs=8 the
+    event arrived only at ~8s. Defaults are 1s (realtime sinks) /
+    300s (bulk object-store sinks) per generate-schema. Graceful
+    shutdown flushes, but kill/crash inside the window loses the
+    unflushed batch with the memory buffer; low-traffic streams
+    also look undelivered for the whole window."""
+    raw = c.get("batch.timeout_secs")
+    if raw is None:
+        return []
+    if _is_placeholder(raw):
+        return [Finding(
+            "V034", "info", "batch.timeout_secs はプレースホルダ",
+            "実効値不明。極端に大きいと低流量時に長時間未配送となり、"
+            "kill/クラッシュ時は未 flush 分が消えるため、展開後の"
+            "値を確認すること（既定はリアルタイム系1秒、"
+            "オブジェクトストレージ系300秒）。",
+            "展開後の値を確認する。",
+            VECTOR_REQUEST + "（batch timeout_secs）／"
+            + OWN_MEASUREMENT_BATCH,
+            VECTOR_APPLIES, c.label)]
+    val = _to_float(raw)
+    if val is None or val <= 0:
+        return []  # validate rejects <= 0 (measured 0.64.0)
+    bulk = sink_type in ("aws_s3", "azure_blob",
+                         "gcp_cloud_storage", "webhdfs")
+    if bulk:
+        severity = ("medium" if val > 21600
+                    else "low" if val > 3600 else None)
+        default_note = "オブジェクトストレージ系の既定300秒"
+    else:
+        severity = ("medium" if val > 600
+                    else "low" if val > 60 else None)
+        default_note = "リアルタイム系 sink の既定1秒"
+    if severity is None:
+        return []
+    if debug_sink:
+        severity = "info"
+    return [Finding(
+        "V034", severity,
+        "batch.timeout_secs が大きい（未配送ウィンドウ）",
+        "batch.timeout_secs=" + str(raw) + "（" + default_note
+        + "）。バッチは max_events/max_bytes 到達か timeout 経過で"
+        "しか flush されず（0.64.0 実測: timeout 8秒で配送も約8秒"
+        "遅延）、低流量ではその間「届いていない」状態が続く。"
+        "正常終了時は flush されるが、ウィンドウ内の kill/"
+        "クラッシュでは未 flush 分がメモリバッファと一緒に消える。",
+        "遅延許容と損失ウィンドウに見合う値か確認する。アーカイブ"
+        "用途の意図的な長周期なら理由を記録して抑制する。",
+        VECTOR_REQUEST + "（batch timeout_secs）／"
+        + OWN_MEASUREMENT_BATCH,
+        VECTOR_APPLIES, c.label)]
+
 def _retry_wait_estimate(attempts: int, initial: float, cap: float) -> float:
     """Upper bound on total backoff wait: delays follow a Fibonacci
     sequence from retry_initial_backoff_secs, each capped at
@@ -3054,6 +3214,8 @@ def _audit_vector_components(comps, global_ack: bool,
         if c.has_suffix("retry_max_duration_secs"):
             f.append(_v008_finding(c.label))
         f.extend(_v017_findings(c, debug_sink, inherited))
+        f.extend(_v033_findings(c, comps))
+        f.extend(_v034_findings(c, sink_type, debug_sink))
         f.extend(_v018_findings(c, comps, debug_sink, inherited))
         if sink_type in ("elasticsearch", "opensearch"):
             rrp = c.get("request_retry_partial")

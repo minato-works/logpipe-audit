@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（82件＋G001/G002）
+## ルール（84件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -185,6 +185,14 @@ V032 sink encoding が message を落とす（except_fields に
 message、only_fields / csv.fields に message 無しは medium、
 only_fields=[] は {} 配送で high。本文なし配送・終了コード0を
 0.64.0 実測。PII 除去等の意図的なら抑制で明示）
+V033 codec=text/raw_message だが上流 remap が message を消す
+（del(.message) は空行配送で high、条件付き削除・全体置換
+. = parse_json!(.message) は medium。再代入があれば対象外。
+空行配送・終了コード0・警告なしを0.64.0実測）
+V034 batch.timeout_secs 極端値（リアルタイム系は60秒超 low・
+600秒超 medium、オブジェクトストレージ系は3600秒超 low・
+21600秒超 medium。既定は1秒／300秒。未 flush ウィンドウ内の
+kill/クラッシュで消える。配送遅延を0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で

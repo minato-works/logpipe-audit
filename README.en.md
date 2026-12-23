@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (82 + G001/G002)
+## Rules (84 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -254,6 +254,16 @@ Kubernetes API). V032 sink `encoding` drops `message`
 `csv.fields` without it, medium; `only_fields=[]`
 delivers `{}`, high; measured 0.64.0, exit 0; suppress
 with a reason when intentional, e.g. PII stripping).
+V033 `codec=text/raw_message` but an upstream remap deletes
+`message` (`del(.message)` delivers empty lines, high;
+conditional deletion or whole-event replace such as
+`. = parse_json!(.message)`, medium; suppressed when
+`.message` is reassigned upstream; empty-line delivery,
+exit 0, no warning, measured 0.64.0). V034 extreme
+`batch.timeout_secs` (realtime sinks >60s low, >600s medium;
+object-store sinks >3600s low, >21600s medium; defaults
+1s/300s; kill/crash inside the unflushed window loses the
+batch; delivery delay measured 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`

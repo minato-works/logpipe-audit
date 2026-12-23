@@ -3961,3 +3961,64 @@ class TestMergedEncodingEsBuffer(unittest.TestCase):
             self.assertEqual(
                 [x.severity for x in f if x.rule == "F050"], want,
                 buf)
+
+
+class TestTextCodecBatchTimeout(unittest.TestCase):
+    """V033/V034 (2026-12-23 18:30; both measured on 0.64.0)."""
+
+    def test_text_codec_message_deleted(self):
+        def vec(source, codec="text"):
+            text = ("[sources.in]\n"
+                    'type = "demo_logs"\n'
+                    "[transforms.t]\n"
+                    'type = "remap"\ninputs = ["in"]\n'
+                    "source = '" + source + "'\n"
+                    "[sinks.out]\n"
+                    'type = "file"\ninputs = ["t"]\n'
+                    'path = "/tmp/out.log"\n'
+                    "[sinks.out.encoding]\n"
+                    'codec = "' + codec + '"\n')
+            return audit(text)[1]
+        cases = [
+            ("del(.message)", "text", ["high"]),
+            (".body = del(.message)", "text", ["high"]),
+            ("del(.message)", "raw_message", ["high"]),
+            ('if .level == "debug" { del(.message) }',
+             "text", ["medium"]),
+            (". = parse_json!(.message)", "text", ["medium"]),
+            ('del(.message); .message = "restored"', "text", []),
+            (". = parse_json!(.message); .message = .msg",
+             "text", []),
+            ("del(.message)", "json", []),
+            ('.level = "info"', "text", []),
+        ]
+        for source, codec, want in cases:
+            f = vec(source, codec)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V033"], want,
+                source + " / " + codec)
+
+    def test_batch_timeout_extreme(self):
+        def vec(sink_type, timeout):
+            text = ("[sources.in]\n"
+                    'type = "demo_logs"\n'
+                    "[sinks.out]\n"
+                    'type = "' + sink_type + '"\n'
+                    'inputs = ["in"]\n'
+                    "[sinks.out.batch]\n"
+                    "timeout_secs = " + timeout + "\n")
+            return audit(text)[1]
+        cases = [
+            ("http", "3600", ["medium"]),
+            ("http", "120", ["low"]),
+            ("http", "30", []),
+            ("http", '"${BATCH_TIMEOUT}"', ["info"]),
+            ("aws_s3", "300", []),
+            ("aws_s3", "7200", ["low"]),
+            ("aws_s3", "86400", ["medium"]),
+        ]
+        for sink_type, timeout, want in cases:
+            f = vec(sink_type, timeout)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V034"], want,
+                sink_type + " " + timeout)
