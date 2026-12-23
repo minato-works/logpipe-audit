@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 28)]
-    + [f"F{i:03d}" for i in range(1, 46)]
+    [f"V{i:03d}" for i in range(1, 29)]
+    + [f"F{i:03d}" for i in range(1, 47)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -323,6 +323,28 @@ FLUENT_SYSTEMD = ("https://docs.fluentbit.io/manual/data-pipeline/"
                   "inputs/systemd.md")
 OWN_MEASUREMENT_FB_SYSTEMD = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                               "--dry-run）")
+# Measured 2026-12-23 (14:30 session), Vector 0.64.0 real binary,
+# file source -> file sink: the default max_line_bytes is 102400 and
+# a line over the limit is discarded whole (not truncated), with one
+# ERROR log that is then rate-limit suppressed. max_line_bytes=100
+# delivered 3/5 (209-char and 200k lines discarded); a line exactly
+# 100 bytes was delivered and 101 was discarded. =0 delivered 0/5
+# with no error or warning at all. validate passes all of these and
+# kubernetes_logs accepts the option too. Fluent Bit 5.2.2 real
+# binary, dummy -> parser (json, Key_Name log) -> stdout: by default
+# stream / kubernetes / log all disappear from the parsed record;
+# Reserve_Data On keeps stream/kubernetes but not log, and only
+# Reserve_Data + Preserve_Key keeps log. A later grep Regex on
+# $kubernetes['namespace_name'] then delivered 0/1 by default and
+# 1/1 with Reserve_Data On; grep Regex log delivered 0/1 even with
+# Reserve_Data On (Preserve_Key off). Official parser filter docs
+# state the same defaults.
+OWN_MEASUREMENT_MAX_LINE = ("自社実測（2026-12-23、Vector 0.64.0 "
+                           "実バイナリ再現）")
+FLUENT_PARSER = ("https://docs.fluentbit.io/manual/pipeline/"
+                 "filters/parser")
+OWN_MEASUREMENT_RESERVE = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                           "実バイナリ再現）")
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -2592,6 +2614,44 @@ def _audit_vector_components(comps, global_ack: bool,
                         VECTOR_FILE + "（ignore_older_secs）／"
                         + OWN_MEASUREMENT_IGNORE_OLDER,
                         VECTOR_APPLIES, c.label))
+            if stype in ("file", "kubernetes_logs"):
+                raw_ml = c.get("max_line_bytes")
+                ml = _to_float(raw_ml)
+                if raw_ml is not None and (_is_placeholder(raw_ml)
+                                           or (ml is not None
+                                               and 0 <= ml <= 8192)):
+                    if _is_placeholder(raw_ml):
+                        sev = "info"
+                    elif ml == 0:
+                        sev = "high"
+                    elif ml <= 1024:
+                        sev = "medium"
+                    else:
+                        sev = "low"
+                    f.append(Finding(
+                        "V028", sev,
+                        "max_line_bytes が小さい（超過行は丸ごと破棄）",
+                        "max_line_bytes は"
+                        + ("プレースホルダで実効値不明"
+                           if _is_placeholder(raw_ml)
+                           else f"{ml:g}バイト")
+                        + "（既定102400バイト）。上限を超える行は"
+                        "切り捨てではなく行全体が破棄される。長い行は"
+                        "例外・監査レコード・1行JSONであることが多く、"
+                        "障害時に要る行ほど消える。0.64.0 実測では"
+                        "=100 で209文字と20万文字の行が破棄され5行中"
+                        "3行だけ配送（ちょうど100バイトは配送、101は"
+                        "破棄）、=0 では警告もエラーもなく0件配送"
+                        "だった。破棄時の ERROR ログはレート制限で"
+                        "抑制される。validate はすべて通る。閾値"
+                        "（1KiB／8KiB）は公式推奨ではなく、構造化"
+                        "ログ1行が超えやすい長さからの目安。",
+                        "想定する最大行長より大きくするか、外して"
+                        "既定102400に戻す。意図的な上限なら理由を"
+                        "記録して抑制する。",
+                        VECTOR_FILE + "（max_line_bytes）／"
+                        + OWN_MEASUREMENT_MAX_LINE,
+                        VECTOR_APPLIES, c.label))
             continue
         if c.kind == "transform":
             ttype = (c.get("type") or "").lower()
@@ -3965,6 +4025,105 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_MANUAL + "（Grep / Kubernetes filter、"
                     "Merge_Log / Keep_Log）／" + OWN_MEASUREMENT_DISCARD,
                     FLUENT_APPLIES, c.label))
+
+    # F046: parser filter drops fields a later grep still references.
+    # Only provable provenance is flagged: `kubernetes` added by an
+    # earlier kubernetes filter (lost unless Reserve_Data On) and the
+    # parser's own Key_Name (lost unless Preserve_Key On, measured
+    # 5.2.2: default loses stream/kubernetes/log, Reserve_Data keeps
+    # stream/kubernetes only, +Preserve_Key keeps log; a later grep
+    # Regex on the lost field delivered 0/1). A bare Reserve_Data
+    # warning would flag intentional drops, so a downstream grep
+    # Regex (inclusion: missing field drops) or a second parser on
+    # the same Key_Name is required. Exclude is not flagged (it only
+    # stops excluding). A modify/record_modifier re-adding the field
+    # between parser and grep cancels the finding.
+    k8s_seen = False
+    parser_loss = []  # (match, lost fields, reserve, preserve, key)
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        fname = (c.get("name") or "").lower()
+        if fname == "kubernetes":
+            k8s_seen = True
+            continue
+        if fname in ("modify", "record_modifier"):
+            props_text = " ".join(str(v) for v in c.props.values()).lower()
+            for _m, lost, _r, _p, _k in parser_loss:
+                lost.difference_update(
+                    {x for x in list(lost) if x in props_text})
+            continue
+        if fname == "parser":
+            key = (c.get("key_name") or "").strip()
+            pmatch = (c.get("match") or "*").strip() or "*"
+            for omatch, lost, _r, _p, _k in parser_loss:
+                if key and key.lower() in lost and \
+                        _glob_intersects(omatch, pmatch):
+                    f.append(Finding(
+                        "F046", "medium",
+                        "parser フィルタで消えるフィールドを後段 "
+                        "parser が参照",
+                        f"前段 parser が {key} を削除する設定"
+                        "（Reserve_Data / Preserve_Key の既定は"
+                        "どちらも無効、公式＋5.2.2 実測）の後段で、"
+                        f"別 parser が Key_Name {key} を読もうと"
+                        "している。パース結果に同名キーが含まれ"
+                        "ない限り、2段目は対象を失う。",
+                        "前段 parser に Reserve_Data On（Key_Name "
+                        "自体も要るなら Preserve_Key On も）を付ける"
+                        "か、2段目の Key_Name をパース後の"
+                        "フィールド名に変える。",
+                        FLUENT_PARSER + "（Reserve_Data / "
+                        "Preserve_Key）／" + OWN_MEASUREMENT_RESERVE,
+                        FLUENT_APPLIES, c.label))
+            reserve = _truthy(c.get("reserve_data") or "")
+            preserve = _truthy(c.get("preserve_key") or "")
+            lost = set()
+            if not reserve and k8s_seen:
+                lost.add("kubernetes")
+            if not preserve and key and not _is_placeholder(key):
+                lost.add(key.lower())
+            if lost:
+                parser_loss.append(
+                    (pmatch, lost, reserve, preserve, key))
+            continue
+        if fname != "grep":
+            continue
+        value = (c.get("regex") or "").strip()
+        m = re.match(r"\$?(\w+)", value)
+        if not m:
+            continue
+        field = m.group(1).lower()
+        gmatch = (c.get("match") or "*").strip() or "*"
+        for pmatch, lost, reserve, preserve, key in parser_loss:
+            if field not in lost or not _glob_intersects(pmatch, gmatch):
+                continue
+            if field == "kubernetes":
+                cause = ("kubernetes フィルタが付けた kubernetes "
+                         "フィールドは、parser の Reserve_Data が"
+                         "有効でないとパース成功時に消える")
+                fix = ("parser に Reserve_Data On を付けるか、"
+                       "grep を parser より前に置く。")
+            else:
+                cause = (f"parser の Key_Name {key} は Preserve_Key "
+                         "が有効でないと消える（Reserve_Data On "
+                         "だけでは残らない）")
+                fix = ("parser に Preserve_Key On（他の元"
+                       "フィールドも要るなら Reserve_Data On も）"
+                       "を付けるか、grep を parser より前に置くか、"
+                       "パース後のフィールド名で参照する。")
+            f.append(Finding(
+                "F046", "medium",
+                "parser フィルタで消えるフィールドを後段 grep が参照",
+                cause + "（公式＋5.2.2 実測: 既定では stream / "
+                "kubernetes / log が全て消え、後段 grep Regex は"
+                "欠落フィールドで破棄するため対象レコードが"
+                "落ちる）。パース結果に同名キーが含まれる場合"
+                "だけは参照が成立する。",
+                fix,
+                FLUENT_PARSER + "（Reserve_Data / Preserve_Key）／"
+                + OWN_MEASUREMENT_RESERVE,
+                FLUENT_APPLIES, c.label))
 
     # F018: explicit tiny Grace. Measured 5.2.2: Flush 15 / Grace 0-5
     # still delivered on SIGTERM (shutdown flush is immediate) and an

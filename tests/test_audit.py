@@ -3701,3 +3701,78 @@ class TestIgnoreOlderAndSystemdFilter20261223(unittest.TestCase):
                      "    systemd_filter _SYSTEMD_UNIT=a.service\n"
                      "    systemd_filter_type and\n")
         self.assertFalse([x for x in f if x.rule == "F045"])
+
+
+class TestMaxLineAndReserveData20261223(unittest.TestCase):
+    """V028/F046 (2026-12-23 14:30 session, measured)."""
+
+    def _vector(self, extra, stype="file"):
+        text = ("[sources.in]\n"
+                f'type = "{stype}"\n'
+                'include = ["/var/log/app.log"]\n' + extra +
+                "[sinks.out]\ntype = \"blackhole\"\n"
+                'inputs = ["in"]\n')
+        return audit(text)[1]
+
+    def test_max_line_bytes_ladder(self):
+        cases = [("max_line_bytes = 0\n", ["high"]),
+                 ("max_line_bytes = 100\n", ["medium"]),
+                 ("max_line_bytes = 1024\n", ["medium"]),
+                 ("max_line_bytes = 8192\n", ["low"]),
+                 ("max_line_bytes = 65536\n", []),
+                 ("", [])]
+        for extra, want in cases:
+            f = self._vector(extra)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V028"], want, extra)
+        f = self._vector("max_line_bytes = 100\n", "kubernetes_logs")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V028"], ["medium"])
+
+    def _fb(self, filters):
+        text = ("[INPUT]\n    Name tail\n    Tag kube.app\n"
+                "    Path /var/log/app.log\n"
+                "    DB /tmp/flb.db\n" + filters +
+                "[OUTPUT]\n    Name null\n    Match *\n")
+        return audit(text)[1]
+
+    _K8S = ("[FILTER]\n    Name kubernetes\n    Match kube.*\n")
+    _PARSER = ("[FILTER]\n    Name parser\n    Match kube.*\n"
+               "    Key_Name log\n    Parser json\n")
+    _GREP_K8S = ("[FILTER]\n    Name grep\n    Match kube.*\n"
+                 "    Regex $kubernetes['namespace_name'] ^prod$\n")
+    _GREP_LOG = ("[FILTER]\n    Name grep\n    Match kube.*\n"
+                 "    Regex log hello\n")
+
+    def test_reserve_data_kubernetes_grep(self):
+        f = self._fb(self._K8S + self._PARSER + self._GREP_K8S)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F046"], ["medium"])
+        # Reserve_Data On keeps kubernetes: no finding
+        f = self._fb(self._K8S + self._PARSER.replace(
+            "Parser json\n", "Parser json\n    Reserve_Data On\n")
+            + self._GREP_K8S)
+        self.assertFalse([x for x in f if x.rule == "F046"])
+        # no kubernetes filter before: provenance unprovable, no finding
+        f = self._fb(self._PARSER + self._GREP_K8S)
+        self.assertFalse([x for x in f if x.rule == "F046"])
+
+    def test_preserve_key_log_grep(self):
+        # Reserve_Data alone does not keep the Key_Name
+        f = self._fb(self._PARSER.replace(
+            "Parser json\n", "Parser json\n    Reserve_Data On\n")
+            + self._GREP_LOG)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F046"], ["medium"])
+        f = self._fb(self._PARSER.replace(
+            "Parser json\n",
+            "Parser json\n    Reserve_Data On\n"
+            "    Preserve_Key On\n") + self._GREP_LOG)
+        self.assertFalse([x for x in f if x.rule == "F046"])
+        # grep before the parser is fine
+        f = self._fb(self._GREP_LOG + self._PARSER)
+        self.assertFalse([x for x in f if x.rule == "F046"])
+        # Exclude only stops excluding: not flagged
+        f = self._fb(self._PARSER + self._GREP_LOG.replace(
+            "Regex log", "Exclude log"))
+        self.assertFalse([x for x in f if x.rule == "F046"])
