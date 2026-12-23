@@ -146,6 +146,8 @@ OWN_MEASUREMENT_FB_LIMITS = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
 FLUENT_REWRITE_TAG = "https://docs.fluentbit.io/manual/pipeline/filters/rewrite-tag"
 OWN_MEASUREMENT_0330 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
                         "実バイナリ、dummy入力で配送件数を確認）")
+OWN_MEASUREMENT_0430 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multiline-stacktrace.md"
 
 # Every rule ID the audit can emit; suppression config validates
@@ -486,6 +488,42 @@ class Component:
 
     def has_suffix(self, suffix: str) -> bool:
         return any(k == suffix or k.endswith("." + suffix) for k in self.props)
+
+
+# Measured 2026-12-24 on Fluent Bit 5.2.2: rewrite_tag evaluates
+# multiple Rule lines in order and fires only the first match (the
+# first rule's new tag was delivered/lost exactly as written, in
+# classic, YAML duplicate-key and YAML list forms); record_modifier
+# whitelist_key lines accumulate as a union; grep's first Regex
+# decides inclusion (pass-then-fail delivered, fail-then-pass
+# dropped) while any matching Exclude drops. Keeping only the last
+# occurrence therefore both missed first-Rule losses and invented
+# losses the binary does not produce.
+_REPEATABLE_FLUENT_KEYS = frozenset({
+    "rule", "whitelist_key", "allowlist_key", "blacklist_key",
+    "regex", "exclude"})
+
+
+def _remember_repeated(props, key, value):
+    if key in _REPEATABLE_FLUENT_KEYS:
+        prev = props.get("_repeated." + key, "")
+        props["_repeated." + key] = (prev + "\n" if prev else "") + value
+
+
+def _prop_values(comp, *keys):
+    values = []
+    for key in keys:
+        repeated = comp.props.get("_repeated." + key)
+        if repeated is not None:
+            values.extend(repeated.splitlines())
+        elif comp.get(key) is not None:
+            values.append(comp.get(key))
+    return values
+
+
+def _first_prop_value(comp, key):
+    values = _prop_values(comp, key)
+    return values[0] if values else None
 
 
 def _has(text: str, pattern: str) -> bool:
@@ -1211,6 +1249,7 @@ def _parse_fluent_classic(text: str):
         if m:
             key = m.group(1).lower()
             value = _strip_quotes(m.group(2).strip())
+            _remember_repeated(current_props, key, value)
             if key in ("systemd_filter", "remove", "remove_wildcard",
                        "remove_regex", "rename", "set", "add",
                        "copy") and key in current_props:
@@ -1271,6 +1310,7 @@ def _parse_fluent_yaml(text: str):
     route_entry = None          # [signal, name, cond, default, rules, [to]]
     route_dest_block = False    # inside a block `outputs:` list
     route_entries = {}          # id(comp) -> [route_entry, ...]
+    pending_repeat = None       # (key, indent) awaiting block list items
 
     def add_merged(comp, props):
         merged.setdefault(id(comp), {}).update(props)
@@ -1283,6 +1323,18 @@ def _parse_fluent_yaml(text: str):
         indent = len(line) - len(line.lstrip())
         is_item = stripped.startswith("- ") or stripped == "-"
         body = stripped[2:].strip() if stripped.startswith("- ") else stripped
+
+        # Block list under a repeatable direct key (`rule:` then
+        # `- $level ...` items; measured effective on 5.2.2).
+        if pending_repeat is not None and current is not None:
+            pkey, pindent = pending_repeat
+            if is_item and indent > pindent:
+                value = _strip_quotes(_strip_yaml_comment(body))
+                if value:
+                    _remember_repeated(current.props, pkey, value)
+                    current.props[pkey] = value
+                continue
+            pending_repeat = None
 
         # Anchor capture: flat scalar children of `key: &anchor`.
         if capture is not None:
@@ -1419,9 +1471,13 @@ def _parse_fluent_yaml(text: str):
             routes_indent = indent if key == "routes" and not value else None
             route_signal = None
             route_entry = None
+            pending_repeat = None
             if value and not (value.startswith("{")
                               and not value.startswith("{{")):
+                _remember_repeated(current.props, key, value)
                 current.props[key] = value
+            elif not value and key in _REPEATABLE_FLUENT_KEYS:
+                pending_repeat = (key, indent)
         elif routes_indent is not None and indent > routes_indent:
             # Direct routes (F052): record signal/name/condition shape;
             # route items are not processors or components.
@@ -1887,9 +1943,17 @@ def _audit_fluent_routing(comps) -> list[Finding]:
     # tag containing $ (record accessor / $TAG) or a placeholder,
     # an output with Match_Regex / placeholder / missing Match, or
     # another rewrite_tag whose Match may catch the new tag makes
-    # the outcome unprovable -> info or skip, never high.
-    for flt in rewrite_filters:
-        rule = (flt.get("rule") or "").strip()
+    # the outcome unprovable -> info or skip, never high. Every Rule
+    # line is judged: measured 5.2.2, multiple Rules fire first-match
+    # only, so an earlier Rule with no receiver loses its records
+    # even when a later Rule is routed correctly.
+    seen_rewrite_rules = set()
+    for flt, rule in [(flt, rule) for flt in rewrite_filters
+                      for rule in _prop_values(flt, "rule")]:
+        rule = rule.strip()
+        if (id(flt), rule) in seen_rewrite_rules:
+            continue
+        seen_rewrite_rules.add((id(flt), rule))
         tokens = rule.split()
         if len(tokens) < 3:
             continue
@@ -2759,8 +2823,10 @@ OWN_MEASUREMENT_DEDUPE_SAMPLE = (
 # and throttle threshold 0 are rejected by validate (exit 78), so
 # they are not rules.
 OWN_MEASUREMENT_DISCARD = "自社実測（2026-12-22、Vector 0.64.0 / Fluent Bit 5.2.2 実バイナリ再現）"
-_LOW_CARDINALITY = frozenset({"level", "severity", "status", "host",
-                              "service", "env", "environment"})
+_LOW_CARDINALITY = frozenset({
+    "level", "severity", "log_level", "priority", "status", "host",
+    "hostname", "service", "service_name", "env", "environment",
+    "namespace", "namespace_name", "cluster", "region"})
 _IDENTIFYING_FIELDS = frozenset({
     "message", "msg", "id", "event_id", "request_id", "trace_id",
     "span_id", "uuid", "guid", "seq", "sequence"})
@@ -2923,21 +2989,33 @@ def _v019_findings(c: Component) -> list[Finding]:
                     + OWN_MEASUREMENT_DEDUPE_SAMPLE,
                     VECTOR_APPLIES, c.label))
         if match:
-            low_card = len(match) == 1 and match[0].lower() \
-                in _LOW_CARDINALITY
+            normalized = [x.lower().lstrip(".").rsplit(".", 1)[-1]
+                          for x in match]
+            all_low_card = all(x in _LOW_CARDINALITY
+                               for x in normalized)
             f.append(Finding(
-                "V019", "low",
-                "dedupe のキーが欠落・低カーディナリティで潰れうる",
+                "V019", "medium" if all_low_card else "low",
+                ("dedupe のキーが低カーディナリティ項目だけで"
+                 "別イベントが潰れる" if all_low_card else
+                 "dedupe のキーが欠落・低カーディナリティで潰れうる"),
                 f"fields.match = {match} で重複判定する。キー"
                 "フィールドが全イベントで欠落すると「欠落同士＝一致」"
                 "となり、2件目以降が全て重複として破棄される"
                 "（0.64.0 実測: tenant 欠落の異なる3件中1件のみ通過）。"
-                + ("単一の低カーディナリティ項目だけのキーでは、"
-                   "別イベントが大量に潰れる。" if low_card else ""),
+                + ("キー全体が level/service/host 等の分類項目だけ"
+                   "だと、message・id・timestamp が異なる別イベントも"
+                   "同一視される（0.64.0 実測: level+service+host で"
+                   "異なる5件中3件、level のみで2件のみ配送。"
+                   "level+message では5件全て配送）。意図的な"
+                   "アラート抑制でない限り、本文や識別子を含めること。"
+                   + cache_note if all_low_card else ""),
                 "キーフィールドが全イベントに付く保証（上流 remap の"
                 "既定値代入等）を確認し、識別子として十分な項目を"
-                "組み合わせる。破棄メトリクスを監視する。",
-                OWN_MEASUREMENT_DISCARD + "（dedupe 欠落キー）",
+                "組み合わせる。意図的な抑制なら理由を記録して抑制し、"
+                "破棄メトリクスを監視する。",
+                VECTOR_DEDUPE + "（fields.match）／"
+                + OWN_MEASUREMENT_DISCARD + "（dedupe 欠落キー）／"
+                + OWN_MEASUREMENT_0430 + "（低カーディナリティキー）",
                 VECTOR_APPLIES, c.label))
     elif ttype == "tag_cardinality_limit":
         action = (c.get("limit_exceeded_action") or "").strip().lower()
@@ -5658,40 +5736,64 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_APPLIES, c.label))
             continue
         if fname == "record_modifier":
-            raw = c.get("allowlist_key", "whitelist_key")
             # F069: comma-joined whitelist is one literal key name,
             # not a list (measured 5.2.2: Whitelist_key level,message
-            # dropped 3/3 even for records carrying level; separate
-            # Whitelist_key lines delivered 3/3; a record with none
-            # of the whitelisted keys is emptied and dropped). The
-            # YAML list form arrives bracketed and is excluded.
-            if (raw and "," in raw and not raw.strip().startswith("[")
-                    and not _is_placeholder(raw)):
+            # alone dropped 3/3 even for records carrying level).
+            # Separate whitelist_key lines accumulate as a union
+            # (measured 2026-12-24: level,message plus a message
+            # line delivered message only; plus level and message
+            # lines nothing is lost), so severity depends on which
+            # intended keys other lines actually keep. The YAML list
+            # form arrives bracketed and is a real list.
+            effective, comma_values = set(), []
+            for raw in _prop_values(c, "allowlist_key",
+                                    "whitelist_key"):
+                if _is_placeholder(raw):
+                    continue
+                value = raw.strip()
+                if value.startswith("[") and value.endswith("]"):
+                    effective.update(
+                        k.strip().strip("\"'").lower()
+                        for k in value[1:-1].split(",") if k.strip())
+                elif "," in value:
+                    comma_values.append(value)
+                else:
+                    effective.update(k.lower() for k in value.split()
+                                     if k)
+            for raw in comma_values:
+                intended = {k.strip().lower() for k in raw.split(",")
+                            if k.strip()}
+                missing = sorted(intended - effective)
+                if not missing:
+                    continue
                 f.append(Finding(
-                    "F069", "high",
+                    "F069", "high" if not effective else "medium",
                     "record_modifier の whitelist がカンマ区切り"
                     "（単一キー名として扱われる）",
-                    f"whitelist_key の値 {raw.strip()} はカンマ区切り"
+                    f"whitelist_key の値 {raw} はカンマ区切り"
                     "リストではなく、カンマを含む単一のキー名として"
                     "扱われる（5.2.2 実測: Whitelist_key level,message"
-                    " では level を持つレコードも3件中0件配送、"
-                    "警告なし。キーごとに Whitelist_key 行を分ける"
-                    "と3件配送）。その名前のキーを持たないレコードは"
-                    "全フィールド除去され破棄されるため、対象は"
-                    "ほぼ全て消える。",
+                    " のみでは level を持つレコードも3件中0件配送、"
+                    "警告なし）。"
+                    + ("有効な whitelist_key が他に無いため、その名前"
+                       "のキーを持たないレコードは全フィールド除去"
+                       "され破棄され、対象はほぼ全て消える。"
+                       if not effective else
+                       f"他の whitelist_key 行で {sorted(effective)} "
+                       f"は残るため全件破棄ではないが、{missing} は"
+                       "除去される（5.2.2 実測: level,message に"
+                       "message 行を足すと message のみ配送）。"),
                     "キーごとに whitelist_key 行を分けて書く"
                     "（YAML ではリスト形式）。",
                     FLUENT_FILTERS + "record-modifier／"
-                    + OWN_MEASUREMENT_0330,
+                    + OWN_MEASUREMENT_0330 + "／" + OWN_MEASUREMENT_0430,
                     FLUENT_APPLIES, c.label))
-            if raw:
-                keys = {k.strip().lower() for k in
-                        re.split(r"[,\s]+", raw) if k.strip()}
-                if keys and not any(_is_placeholder(k) for k in keys):
-                    allowlist = (fmatch, keys, c.label)
+            if effective and not any(_is_placeholder(k)
+                                     for k in effective):
+                allowlist = (fmatch, effective, c.label)
             continue
         if fname == "grep" and allowlist:
-            value = (c.get("regex") or "").strip()
+            value = (_first_prop_value(c, "regex") or "").strip()
             m = re.match(r"\$?(\w+)", value)
             if not m:
                 continue
@@ -5766,7 +5868,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             continue
         if fname != "grep":
             continue
-        value = (c.get("regex") or "").strip()
+        value = (_first_prop_value(c, "regex") or "").strip()
         m = re.match(r"\$?(\w+)", value)
         if not m:
             continue
@@ -6250,11 +6352,14 @@ def _audit_fluent_components(comps) -> list[Finding]:
             # rewrite_tag Rule ... true (KEEP) retains the original
             # record on its normal path; only the re-emitted copy is
             # volatile (real-world shape: error-notification copies).
-            # The classic parser keeps only the last Rule line, so this
-            # downgrade applies only when the visible rule keeps.
-            keep = (fname == "rewrite_tag"
-                    and (c.get("rule") or "").strip().lower()
-                    .endswith(" true"))
+            # With multiple Rules the downgrade applies only when
+            # every Rule keeps (a KEEP=false Rule loses its original
+            # into the volatile emitter leg).
+            rules = (_prop_values(c, "rule")
+                     if fname == "rewrite_tag" else [])
+            keep = bool(rules) and all(
+                rule.strip().lower().endswith(" true")
+                for rule in rules)
             f.append(Finding(
                 "F017", ("low" if any_filesystem else "info") if keep
                 else ("medium" if any_filesystem else "low"),
@@ -6301,9 +6406,16 @@ def _audit_fluent_components(comps) -> list[Finding]:
                  "マージ成功分（log が消えた分）が全て落ちる"),
                 ("exclude", "low",
                  "除外が一切効かなくなる")):
-            value = (c.get(key) or "").strip()
-            m = re.match(r"\$?(\w+)\s+", value)
-            if m and m.group(1).lower() == "log":
+            # First Regex decides inclusion; any Exclude can
+            # drop (measured 5.2.2, 2026-12-24).
+            values = ([_first_prop_value(c, "regex")]
+                      if key == "regex"
+                      else _prop_values(c, "exclude"))
+            if any(re.match(r"\$?(\w+)\s+", (value or "").strip())
+                   and re.match(r"\$?(\w+)\s+",
+                                (value or "").strip())
+                   .group(1).lower() == "log"
+                   for value in values):
                 f.append(Finding(
                     "F021", severity,
                     f"kubernetes Keep_Log Off の後段で grep {key} が log を参照",
@@ -6383,7 +6495,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             continue
         if fname != "grep":
             continue
-        value = (c.get("regex") or "").strip()
+        value = (_first_prop_value(c, "regex") or "").strip()
         m = re.match(r"\$?(\w+)", value)
         if not m:
             continue

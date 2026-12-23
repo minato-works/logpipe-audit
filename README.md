@@ -149,7 +149,9 @@ loki labels は破棄でなくラベル省略で配送されるため一段下�
 0.64.0 実測。YAML の source: | ブロック文字列も読む） /
 V019 破棄型 transform の極端値・構造（sample 保持率1%以下、throttle 許容
 1件/分以下、dedupe fields.match は欠落同士が一致して2件目以降が全落ちする
-ため low、filter は .dropped 接続不可で info。意図的破棄自体は指摘しない） /
+ため low、level/service/host 等の低カーディナリティ項目だけのキーは
+message・id が異なる別イベントも潰れるため medium、filter は .dropped
+接続不可で info。意図的破棄自体は指摘しない） /
 V020 kafka librdkafka_options の喪失設定（acks=0 は配送確認なしで medium、
 acks=1 は info、message.timeout.ms 30秒未満は low。validate は通る、0.64.0 実測） /
 V021 loki out_of_order_action（drop は順序外破棄で low、旧表記 deny は
@@ -399,10 +401,13 @@ F066 kafka 入力の group_id／offset 開始位置が既定値のまま
 F067 multiline フィルタ Buffer 明示 off（chunk 境界で分割され継続行が
 孤立、tail でも5.2.2実測、medium。未設定の既定は on で対象外） /
 F068 rewrite_tag の新タグに一致する OUTPUT がない（KEEP=false は
-high・KEEP=true は複製だけ消えて medium、動的タグは info。5.2.2実測で
-新タグ受け口なしは3件中0件配送・警告なし） /
+high・KEEP=true は複製だけ消えて medium、動的タグは info。複数 Rule は
+全て判定し、最初に一致した Rule だけが発火する。5.2.2実測で新タグ
+受け口なしは配送ゼロ・警告なし） /
 F069 record_modifier の whitelist カンマ区切り（単一キー名として
-扱われ全件破棄、5.2.2実測、high。キーごとに分けるか YAML リスト形式）
+扱われ、他に有効な whitelist_key が無ければ全件破棄で high、あれば
+不足フィールドだけ消えて medium。5.2.2実測。キーごとに分けるか
+YAML リスト形式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

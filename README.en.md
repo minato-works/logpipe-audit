@@ -201,7 +201,9 @@ notch lower. All measured on 0.64.0; YAML `source: |` block
 scalars are read) /
 V019 discard-transform extremes (sample keep rate <=1%, throttle
 <=1/min, dedupe `fields.match` low because missing==missing
-collapses distinct events, filter info as `.dropped` cannot be
+collapses distinct events, medium when the key is only
+low-cardinality fields such as level/service/host so distinct
+messages/ids collapse too, filter info as `.dropped` cannot be
 wired; intentional discard itself is not flagged) /
 V020 kafka `librdkafka_options` loss settings (`acks=0` medium —
 no delivery confirmation at all; `acks=1` info;
@@ -506,11 +508,13 @@ boundaries and continuations arrive orphaned, measured on 5.2.2 even
 with tail, medium; the unset default is on and not flagged) /
 F068 rewrite_tag new tag with no matching OUTPUT (high when
 KEEP=false, medium when only the re-emitted copy vanishes with
-KEEP=true, info for dynamic tags; measured 0/3 delivered with no
-warning on 5.2.2) /
+KEEP=true, info for dynamic tags; every Rule is judged, only the
+first matching Rule fires; measured delivered-zero with no warning
+on 5.2.2) /
 F069 comma-joined record_modifier whitelist (treated as one literal
-key name, everything dropped, measured on 5.2.2, high; use one
-whitelist_key line per key or a YAML list).
+key name; high when no other effective whitelist_key remains,
+medium when only the missing fields are stripped; measured on
+5.2.2; use one whitelist_key line per key or a YAML list).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

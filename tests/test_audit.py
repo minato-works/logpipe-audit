@@ -306,6 +306,129 @@ class TestTolerance(unittest.TestCase):
             tolerance("[sinks.out]\ntype = \"http\"\n", 0)
 
 
+class TestSession0430RepeatedProps(unittest.TestCase):
+    """Repeated Fluent Bit properties + dedupe coarse key.
+
+    Measured 2026-12-24: Fluent Bit 5.2.2 rewrite_tag fires only
+    the first matching Rule (classic, YAML duplicate key and YAML
+    list forms all lost the first Rule's records when its new tag
+    had no receiver); whitelist_key lines accumulate as a union;
+    grep's first Regex decides inclusion. Vector 0.64.0 dedupe
+    match=[level,service,host] delivered 3/5 distinct events,
+    [level] 2/5, [level,message] 5/5.
+    """
+
+    def _findings(self, text, rule):
+        return [x for x in audit(text)[1] if x.rule == rule]
+
+    def test_f068_first_rule_no_receiver_high(self):
+        f = self._findings(
+            "[INPUT]\n    Name dummy\n    Tag app.log\n"
+            "[FILTER]\n    Name rewrite_tag\n    Match app.*\n"
+            "    Rule $level ^error$ other.tag false\n"
+            "    Rule $level ^info$ app.info false\n"
+            "[OUTPUT]\n    Name stdout\n    Match app.*\n", "F068")
+        self.assertEqual([x.severity for x in f], ["high"])
+
+    def test_f068_yaml_duplicate_and_list_rules(self):
+        head = ("pipeline:\n  inputs:\n    - name: dummy\n"
+                "      tag: app.log\n  filters:\n"
+                "    - name: rewrite_tag\n      match: app.*\n")
+        tail = ("  outputs:\n    - name: stdout\n"
+                "      match: app.*\n")
+        duplicate = (head
+                     + "      rule: $level ^error$ other.tag false\n"
+                     + "      rule: $level ^info$ app.info false\n"
+                     + tail)
+        listed = (head + "      rule:\n"
+                  + "        - $level ^error$ other.tag false\n"
+                  + "        - $level ^info$ app.info false\n"
+                  + tail)
+        for text in (duplicate, listed):
+            f = self._findings(text, "F068")
+            self.assertEqual([x.severity for x in f], ["high"], text)
+
+    def test_f017_mixed_keep_rules_not_downgraded(self):
+        base = ("[SERVICE]\n    storage.path /var/lib/flb\n"
+                "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+                "    DB /var/lib/flb/app.db\n"
+                "    storage.type filesystem\n"
+                "    Skip_Long_Lines On\n")
+        mixed = (base + "[FILTER]\n    Name rewrite_tag\n"
+                 "    Match app.*\n"
+                 "    Rule $level ^error$ app.error true\n"
+                 "    Rule $level ^warn$ app.warn false\n"
+                 "[OUTPUT]\n    Name http\n    Match *\n"
+                 "    Retry_Limit False\n")
+        self.assertEqual(
+            [x.severity for x in self._findings(mixed, "F017")],
+            ["medium"])
+        all_keep = mixed.replace("app.warn false", "app.warn true")
+        self.assertEqual(
+            [x.severity for x in self._findings(all_keep, "F017")],
+            ["low"])
+
+    def test_f069_comma_plus_other_whitelist_medium(self):
+        text = ("[INPUT]\n    Name dummy\n    Tag app.log\n"
+                "[FILTER]\n    Name record_modifier\n    Match *\n"
+                "    Whitelist_key level,message\n"
+                "    Whitelist_key message\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            [x.severity for x in self._findings(text, "F069")],
+            ["medium"])
+        covered = text.replace(
+            "    Whitelist_key message\n",
+            "    Whitelist_key level\n"
+            "    Whitelist_key message\n")
+        self.assertEqual(self._findings(covered, "F069"), [])
+
+    def test_f060_allowlist_union_any_order(self):
+        text = ("[INPUT]\n    Name dummy\n    Tag app.log\n"
+                "[FILTER]\n    Name record_modifier\n    Match *\n"
+                "    allowlist_key level\n"
+                "    allowlist_key message\n"
+                "[FILTER]\n    Name grep\n    Match *\n"
+                "    Regex level ^ERROR$\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._findings(text, "F060"), [])
+
+    def test_f063_first_regex_decides(self):
+        head = ("[INPUT]\n    Name dummy\n    Tag app.log\n"
+                "[FILTER]\n    Name modify\n    Match *\n"
+                "    Remove level\n"
+                "[FILTER]\n    Name grep\n    Match *\n")
+        tail = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        first_deleted = head + ("    Regex level ^ERROR$\n"
+                                "    Regex message ^x$\n") + tail
+        first_kept = head + ("    Regex message ^x$\n"
+                             "    Regex level ^ERROR$\n") + tail
+        self.assertEqual(
+            [x.severity for x in self._findings(first_deleted, "F063")],
+            ["high"])
+        self.assertEqual(self._findings(first_kept, "F063"), [])
+
+    def test_v019_dedupe_all_low_cardinality_medium(self):
+        def vector(match):
+            return self._findings(
+                "[sources.in]\ntype = \"stdin\"\n"
+                "[transforms.dd]\ntype = \"dedupe\"\n"
+                "inputs = [\"in\"]\n"
+                f"fields.match = {match}\n"
+                "[sinks.out]\ntype = \"console\"\n"
+                "inputs = [\"dd\"]\n", "V019")
+        self.assertEqual(
+            [x.severity for x in vector(
+                '["level", "service", "host"]')], ["medium"])
+        self.assertEqual(
+            [x.severity for x in vector('["level"]')], ["medium"])
+        self.assertEqual(
+            [x.severity for x in vector(
+                '["level", "message"]')], ["low"])
+        self.assertEqual(
+            [x.severity for x in vector('["tenant"]')], ["low"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
