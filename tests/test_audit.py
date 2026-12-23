@@ -5277,3 +5277,112 @@ class TestSession0730Rules(unittest.TestCase):
         f = self._fb_tail("")
         self.assertEqual(self._sev(f, "F013"), ["medium"])
         self.assertEqual(self._sev(f, "F071"), [])
+
+
+class TestSession0830Rules(unittest.TestCase):
+    """F072/F073/F074 measured 2026-12-24 (Fluent Bit 5.2.2).
+
+    rate_gate udp max_records 5: 60 datagrams at 50/s -> 18
+    delivered; no gate / gate without limit -> 60/60. throttle
+    Match * shared bucket: app.a+app.b 40 each -> 25 total, no
+    warning; per-tag instances -> 50. s3 unreachable endpoint +
+    no_retries: delete left no store file and no delete log;
+    quarantine/unset moved chunk to quarantine/; invalid value
+    passes --dry-run, fails real startup.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_f072_udp_rate_gate_medium(self):
+        f = self._fb(
+            "[INPUT]\n    Name udp\n    Port 5140\n"
+            "    rate_gate On\n    rate_gate.max_records 5\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F072"), ["medium"])
+
+    def test_f072_gate_without_limit_no_finding(self):
+        f = self._fb(
+            "[INPUT]\n    Name udp\n    Port 5140\n"
+            "    rate_gate On\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F072"), [])
+
+    def test_f072_syslog_tcp_low_and_tail_exempt(self):
+        f = self._fb(
+            "[INPUT]\n    Name syslog\n    Mode tcp\n"
+            "    rate_gate On\n    rate_gate.max_bytes 1M\n"
+            "[INPUT]\n    Name tail\n    Path /var/log/a.log\n"
+            "    Tag app\n    DB /tmp/flb.db\n"
+            "    rate_gate On\n    rate_gate.max_records 5\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F072"), ["low"])
+
+    def test_f073_s3_delete_no_retries_high(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "[OUTPUT]\n    Name s3\n    Match *\n"
+            "    bucket b\n    region us-east-1\n"
+            "    retry_exhausted_action delete\n"
+            "    Retry_Limit no_retries\n")
+        self.assertEqual(self._sev(f, "F073"), ["high"])
+
+    def test_f073_s3_delete_default_retry_low(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "[OUTPUT]\n    Name s3\n    Match *\n"
+            "    bucket b\n    region us-east-1\n"
+            "    retry_exhausted_action delete\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F073"), ["low"])
+
+    def test_f073_s3_invalid_action_high(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "[OUTPUT]\n    Name s3\n    Match *\n"
+            "    bucket b\n    region us-east-1\n"
+            "    retry_exhausted_action leave\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F073"), ["high"])
+
+    def test_f073_s3_quarantine_limit_low_unset_clean(self):
+        base = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name s3\n    Match *\n"
+                "    bucket b\n    region us-east-1\n"
+                "    Retry_Limit 5\n")
+        f = self._fb(base + "    quarantine_dir_limit_size 100M\n")
+        self.assertEqual(self._sev(f, "F073"), ["low"])
+        f = self._fb(base)
+        self.assertEqual(self._sev(f, "F073"), [])
+
+    def test_f074_throttle_broad_match_low(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.a\n"
+            "[FILTER]\n    Name throttle\n    Match *\n"
+            "    Rate 5\n    Window 5\n    Interval 1\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F074"), ["low"])
+
+    def test_f074_throttle_exact_match_and_extreme_rate_clean(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.a\n"
+            "[FILTER]\n    Name throttle\n    Match app.a\n"
+            "    Rate 5\n    Window 5\n    Interval 1\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F074"), [])
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.a\n"
+            "[FILTER]\n    Name throttle\n    Match *\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"
+            "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(f, "F074"), [])
+        self.assertNotEqual(self._sev(f, "F051"), [])

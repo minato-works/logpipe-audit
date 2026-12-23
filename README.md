@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（116件＋G001/G002）
+## ルール（119件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -448,7 +448,21 @@ level|message は正規表現／glob でなくリテラルキー名。5.2.2実�
 F071 tail の truncate_long_lines 有効（長行は Buffer_Max_Size で切り詰めて
 配送され後半が無言で消える。5.2.2実測で20k JSONが約15kに切れ末尾消失・
 parse 失敗で生 log 化、警告なし。JSON parser 併用 medium、他 low。
-truncate 有効時は F013／F009 は出さない＝truncate が優先される実測）
+truncate 有効時は F013／F009 は出さない＝truncate が優先される実測 /
+F072 rate_gate 有効な udp/syslog 入力（5.1以降の入力共通 rate_gate は
+上限超過で pause するが udp には送信者通知も再送もなく、5.2.2実測で
+max_records 5・毎秒50件60件中18件しか配送されなかった。syslog は
+pause callback が無く append 拒否で落ちる。udp 系 medium、syslog tcp
+系 low。上限なし gate と tail/HTTP は対象外） /
+F073 s3 retry_exhausted_action（5.0.7以降。既定 quarantine は隔離保存
+だが delete は枯渇チャンクを恒久削除し削除専用ログも無い。5.2.2実測。
+no_retries/0 併用 high、Retry_Limit 小 medium、他 low。leave 等の不正値
+は --dry-run を通って実起動で初期化失敗し high。有限
+quarantine_dir_limit_size は上限到達後削除に切り替わり low） /
+F074 throttle フィルタの共有枠（制限はタグ単位でなくインスタンス単位で
+Match 全タグが1枠を奪い合う。5.2.2実測で app.a/app.b 各40件が Match *
+throttle Rate 5 で合計25件・警告なし、タグ別では50件。広域 Match low、
+Print_Status 有効 info。極端レートは F051）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

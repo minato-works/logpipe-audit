@@ -19,6 +19,12 @@ Fluent Bit 5.2.2 binaries.
   every event shares one bucket; measured), reduce coarse
   `group_by` folding distinct events into the first message
   (measured).
+- Fluent Bit rules F072–F074: `rate_gate` on udp/syslog inputs
+  (pause drops datagrams with no sender notification; measured
+  18/60 delivered), s3 `retry_exhausted_action delete` permanent
+  chunk deletion and invalid-value startup failure (measured),
+  throttle filter budget shared across all matched tags (measured
+  25 vs 50 delivered).
 - Fluent Bit rules F053–F071: routes signal/destination checks,
   OpenTelemetry body attributes, sampling percentage truncation,
   CloudWatch log-group template auto-create, FTS error mode, expect

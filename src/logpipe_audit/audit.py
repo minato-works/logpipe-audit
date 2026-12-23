@@ -169,12 +169,32 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # truncate (truncate wins).
 OWN_MEASUREMENT_0730 = ("自社実測（2026-12-24、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
+# Measured 2026-12-24 (08:30 session), Fluent Bit 5.2.2. rate_gate
+# (5.1+, per-input): udp input with rate_gate On +
+# rate_gate.max_records 5, 60 JSON datagrams at 50/s delivered
+# 18/60 (pause warn + per-datagram append error in the agent log,
+# nothing back to the sender); no gate and gate-without-limit
+# both delivered 60/60. throttle filter: two dummy inputs
+# (app.a/app.b, 40 each) behind one Match * throttle
+# (Rate 5/Window 5/Interval 1) delivered 25 total (12+13) with
+# no warning, while per-tag throttle instances delivered 50
+# (25+25) -- one shared bucket per filter instance, tag ignored.
+# s3 output, unreachable endpoint, Retry_Limit no_retries:
+# retry_exhausted_action delete left no file in store_dir and no
+# delete-specific log line; quarantine and unset both moved the
+# chunk under store_dir/<bucket>/quarantine/ (default is
+# quarantine); an invalid value (bogus/leave) passes --dry-run
+# but fails plugin init at real startup.
+OWN_MEASUREMENT_0830 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_RATE_GATE = ("https://docs.fluentbit.io/manual/administration/"
+                    "backpressure")
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 46)]
-    + [f"F{i:03d}" for i in range(1, 72)]
+    + [f"F{i:03d}" for i in range(1, 75)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6401,6 +6421,223 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "メトリクスで可視化する。",
             FLUENT_THROTTLE + "（Rate / Interval / Window）／"
             + OWN_MEASUREMENT_THROTTLE, FLUENT_APPLIES, c.label))
+
+    # F072: rate_gate on udp / syslog inputs. rate_gate (5.1+,
+    # per-input) pauses the input past the limit; for udp the
+    # paused datagrams are lost with nothing back to the sender
+    # (5.2.2 measured: max_records 5, 60 datagrams at 50/s ->
+    # 18 delivered, pause warn + append errors in the agent log
+    # only). syslog registers no pause callback (upstream
+    # #13180), so it keeps reading and the chunk append is
+    # rejected instead -- same loss, even over tcp/unix modes.
+    # Gate without a positive limit is inactive (measured
+    # 60/60), and tail/HTTP inputs pause into delay/retry, so
+    # only udp/syslog are flagged. backpressure defaults on and
+    # divides the effective limit under downstream pressure, so
+    # loss peaks exactly during a downstream outage.
+    for c in inputs:
+        in_name = (c.get("name") or "").lower()
+        if in_name not in ("udp", "syslog"):
+            continue
+        gate_raw = c.get("rate_gate")
+        if gate_raw is None or not _truthy(gate_raw):
+            if not _is_placeholder(gate_raw):
+                continue
+        max_rec_raw = c.get("rate_gate.max_records")
+        max_bytes_raw = c.get("rate_gate.max_bytes")
+        placeholder = any(_is_placeholder(x) for x in
+                          (gate_raw, max_rec_raw, max_bytes_raw))
+        max_rec = _to_float(max_rec_raw)
+        max_bytes = _parse_size_value(max_bytes_raw)
+        has_limit = (max_rec is not None and max_rec > 0) or \
+            (max_bytes is not None and max_bytes > 0)
+        if not has_limit and not placeholder:
+            continue
+        mode = (c.get("mode") or "").strip().lower()
+        if placeholder:
+            sev = "info"
+        elif in_name == "udp" or mode in ("udp", "unix_udp"):
+            sev = "medium"
+        else:
+            sev = "low"
+        bp_raw = c.get("rate_gate.backpressure")
+        bp_note = ("" if bp_raw is not None and not _truthy(bp_raw)
+                   else "rate_gate.backpressure は既定で有効で、"
+                   "下流が詰まるほど実効上限が設定値より下がるため、"
+                   "宛先障害時ほど落ちやすくなる。")
+        f.append(Finding(
+            "F072", sev,
+            "rate_gate 有効な udp/syslog 入力は pause 中の"
+            "データグラムが無言で消える",
+            "rate_gate（5.1以降の入力共通設定）は上限超過で入力を"
+            "pause するが、udp には送信者への通知も再送もない。"
+            "5.2.2 実測では rate_gate.max_records 5 で毎秒50件・"
+            "60件送ると18件しか配送されず、pause 警告と append "
+            "エラーはエージェント側ログにだけ出た。syslog は "
+            "pause callback 自体が無く（upstream #13180）、"
+            "読み続けたレコードが chunk append で拒否される。"
+            + bp_note
+            + ("値はプレースホルダで実効上限は不明なため info "
+               "とした。展開後の値を確認すること。"
+               if placeholder else ""),
+            "意図的な shed でなければ rate_gate を外すか上限を"
+            "想定ピーク以上に上げる。残すなら "
+            "fluentbit_input_rate_gate_limited メトリクスと pause "
+            "警告を監視し、送信側が再送できる経路（forward / "
+            "HTTP 等）への切替も検討する。",
+            FLUENT_RATE_GATE + "（rate gate / backpressure）／"
+            + OWN_MEASUREMENT_0830,
+            "Fluent Bit 5.1-5.2（rate_gate は5.1以降、挙動は "
+            "5.2.2 実測）", c.label))
+
+    # F073: s3 retry_exhausted_action (5.0.7+). Default is
+    # quarantine (measured: chunk moved under
+    # store_dir/<bucket>/quarantine/); explicit delete removes
+    # the stored chunk permanently once retries are exhausted,
+    # with no delete-specific log line (measured with
+    # no_retries against an unreachable endpoint: no file left).
+    # An invalid value such as leave passes --dry-run but fails
+    # plugin init at startup (measured). A finite
+    # quarantine_dir_limit_size turns quarantine back into
+    # deletion once the limit is reached (official docs/source;
+    # not measured). Unset alone is not flagged.
+    for c in outputs:
+        if (c.get("name") or "").lower() != "s3":
+            continue
+        action_raw = c.get("retry_exhausted_action")
+        qlimit_raw = c.get("quarantine_dir_limit_size")
+        if action_raw is None and qlimit_raw is None:
+            continue
+        if _is_placeholder(action_raw) or _is_placeholder(qlimit_raw):
+            f.append(Finding(
+                "F073", "info",
+                "s3 retry_exhausted_action はプレースホルダ",
+                "実効値不明。既定は quarantine（隔離保存）で、"
+                "delete だとリトライ枯渇チャンクが恒久削除される"
+                "（5.2.2 実測）。展開後の値を確認すること。",
+                "展開後の retry_exhausted_action が delete でない"
+                "か確認する。",
+                FLUENT_S3 + "（retry_exhausted_action）／"
+                + OWN_MEASUREMENT_0830,
+                "Fluent Bit 5.0.7-5.2（キー追加は公式リリース"
+                "ノート、挙動は 5.2.2 実測）", c.label))
+            continue
+        action = (action_raw or "").strip().strip("\"'").lower()
+        retry_raw = (c.get("retry_limit") or "").strip().lower()
+        if action and action not in ("delete", "quarantine"):
+            f.append(Finding(
+                "F073", "high",
+                "s3 retry_exhausted_action が不正値"
+                "（起動時に初期化失敗）",
+                "retry_exhausted_action は delete / quarantine "
+                "のみで、leave 等の値は存在しない。5.2.2 実測"
+                "では不正値は --dry-run を通過するが実起動で "
+                "invalid retry_exhausted_action value となり "
+                "s3 プラグイン初期化に失敗する。保持のつもりの"
+                "設定が、そもそも起動しない設定になっている。",
+                "保持したいなら quarantine（既定）にする。"
+                "delete は恒久削除を意図する場合のみ。",
+                FLUENT_S3 + "（retry_exhausted_action）／"
+                + OWN_MEASUREMENT_0830,
+                "Fluent Bit 5.0.7-5.2（キー追加は公式リリース"
+                "ノート、挙動は 5.2.2 実測）", c.label))
+        elif action == "delete":
+            rl = _to_float(c.get("retry_limit"))
+            if retry_raw == "no_retries" or rl == 0:
+                sev = "high"
+                why = ("Retry_Limit no_retries/0 との併用で、"
+                       "初回失敗で即座に恒久削除される")
+            elif rl is not None and rl <= 1:
+                sev = "medium"
+                why = "Retry_Limit が小さいため数回の失敗で恒久削除される"
+            else:
+                sev = "low"
+                why = ("リトライ枯渇（s3 の Retry_Limit 既定は5）"
+                       "で恒久削除される")
+            f.append(Finding(
+                "F073", sev,
+                "s3 retry_exhausted_action delete"
+                "（枯渇チャンクを恒久削除）",
+                "retry_exhausted_action delete では" + why + "。"
+                "5.2.2 実測（到達不能エンドポイント＋no_retries）"
+                "では store_dir にファイルが残らず、削除専用の"
+                "ログ行も出なかった。既定の quarantine なら"
+                "store_dir 配下の quarantine/ に隔離保存され、"
+                "後から回収できる。poison chunk や multipart "
+                "部品の課金停止を意図した正当な選択もありうる"
+                "ため、即削除の組合せ以外は低めに置いた。",
+                "回収可能性が要るなら quarantine に戻し、"
+                "quarantine_dir_limit_size と store_dir の永続性"
+                "を設計する。delete を残すなら理由を記録して"
+                "抑制する。",
+                FLUENT_S3 + "（retry_exhausted_action / "
+                "retry_limit）／" + OWN_MEASUREMENT_0830,
+                "Fluent Bit 5.0.7-5.2（キー追加は公式リリース"
+                "ノート、挙動は 5.2.2 実測）", c.label))
+        else:
+            qlimit = _parse_size_value(qlimit_raw)
+            if qlimit is not None and qlimit > 0:
+                f.append(Finding(
+                    "F073", "low",
+                    "s3 quarantine_dir_limit_size 有限"
+                    "（上限到達後は削除に切り替わる）",
+                    "quarantine（既定）でも "
+                    "quarantine_dir_limit_size に到達すると、"
+                    "新規の枯渇チャンクは隔離されず削除される"
+                    "（公式ドキュメント／ソース。実測は未実施）。"
+                    "「quarantine だから安全」と思っていると、"
+                    "長期障害の後半で静かに削除へ切り替わる。"
+                    "store_dir が /tmp 配下（既定 "
+                    "/tmp/fluent-bit/s3）なら隔離自体も再起動で"
+                    "消える。",
+                    "上限を想定障害時間×流量から逆算し、隔離量"
+                    "を監視する。store_dir は永続ボリュームに"
+                    "置く。",
+                    FLUENT_S3 + "（quarantine_dir_limit_size / "
+                    "store_dir）／" + OWN_MEASUREMENT_0830,
+                    "Fluent Bit 5.0.7-5.2（キー追加は公式"
+                    "リリースノート、隔離挙動は 5.2.2 実測）",
+                    c.label))
+
+    # F074: throttle filter budget is shared across every tag
+    # the instance matches (tag is ignored by the plugin;
+    # measured: app.a+app.b 40 each behind one Match * throttle
+    # Rate 5 delivered 25 total with no warning, per-tag
+    # instances delivered 50). F051 covers the extreme-rate
+    # case; this covers the broad-match starvation shape at
+    # otherwise plausible rates. Intentional flood protection
+    # is legitimate, hence low/info.
+    for c in comps:
+        if c.kind != "filter" or (c.get("name") or "").lower() != "throttle":
+            continue
+        match = (c.get("match") or "").strip().strip("\"'")
+        broad = "*" in match or c.get("match_regex") is not None
+        if not broad:
+            continue
+        rate = _to_float(c.get("rate"))
+        if rate is None or rate <= 1:
+            continue  # F051 territory (unset/invalid/extreme)
+        sev = "info" if _truthy(c.get("print_status") or "") else "low"
+        f.append(Finding(
+            "F074", sev,
+            "throttle フィルタの枠は Match 全タグで共有"
+            "（騒がしいタグが他を飢餓させる）",
+            "throttle の制限はタグ単位ではなくフィルタ"
+            "インスタンス単位で、Match に一致する全タグ・"
+            "全サービスが1つの枠を奪い合う。5.2.2 実測では "
+            "app.a / app.b 各40件を Match * の throttle "
+            "（Rate 5 / Window 5 / Interval 1）に通すと合計"
+            "25件（12+13）しか配送されず警告も出なかった"
+            "（タグ別インスタンスでは合計50件）。超過分は"
+            "破棄され、Print_Status（既定 false）でも破棄件数"
+            "は出ない。障害時に騒がしくなった1サービスが、"
+            "静かな重要ログの枠まで食う形になる。",
+            "タグ／サービスごとに throttle インスタンスを"
+            "分けるか、Match を騒がしいタグに絞る。意図的な"
+            "全体制限なら Print_Status と drop_records "
+            "メトリクスで可視化し、理由を記録して抑制する。",
+            FLUENT_THROTTLE + "（Rate / Window / Interval）／"
+            + OWN_MEASUREMENT_0830, FLUENT_APPLIES, c.label))
 
     # F052: direct routes without a pure default route. Measured on
     # 5.2.2: unmatched records are dropped even when a separate

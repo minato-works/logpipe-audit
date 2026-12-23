@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (116 + G001/G002)
+## Rules (119 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -568,7 +568,25 @@ F071 tail `truncate_long_lines` enabled (long lines are delivered cut at
 `Buffer_Max_Size` with the tail silently gone; measured on 5.2.2: a 20k
 JSON line cut to ~15k, tail marker lost, parse failed to a raw `log`
 field, no warning; medium with a JSON parser, otherwise low; F013/F009
-are suppressed when truncate is on, as truncate wins).
+are suppressed when truncate is on, as truncate wins) /
+F072 `rate_gate` on udp/syslog inputs (the 5.1+ per-input rate gate
+pauses the input past the limit, but udp has no sender notification or
+retransmission; measured on 5.2.2: `max_records 5`, 60 datagrams at
+50/s, only 18 delivered. syslog has no pause callback and drops via
+chunk-append rejection; udp modes medium, syslog tcp modes low; a gate
+without limits and tail/HTTP inputs are exempt) /
+F073 s3 `retry_exhausted_action` (5.0.7+; default `quarantine` keeps
+the chunk, `delete` permanently removes it on retry exhaustion with no
+delete-specific log line, measured on 5.2.2; high with
+`no_retries`/0, medium with a small `Retry_Limit`, otherwise low;
+invalid values such as `leave` pass `--dry-run` but fail plugin init at
+startup, high; a finite `quarantine_dir_limit_size` switches back to
+deletion at the limit, low) /
+F074 throttle filter shared budget (the limit is per filter instance,
+not per tag, so every matched tag competes for one bucket; measured on
+5.2.2: app.a/app.b 40 each behind one `Match *` throttle at Rate 5
+delivered 25 total with no warning, per-tag instances delivered 50;
+broad match low, info with `Print_Status`; extreme rates are F051).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
