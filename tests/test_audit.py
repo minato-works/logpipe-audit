@@ -3648,3 +3648,56 @@ class TestObjectKeyOverwrite20261223(unittest.TestCase):
         self.assertFalse([x for x in f if x.rule == "F044"])
         f = self._s3("    s3_key_format /logs/%Y\n")
         self.assertFalse([x for x in f if x.rule == "F044"])
+
+
+class TestIgnoreOlderAndSystemdFilter20261223(unittest.TestCase):
+    """V027/F045 (2026-12-23 13:30 session, measured)."""
+
+    def _vector(self, extra, stype="file"):
+        text = ("[sources.in]\n"
+                f'type = "{stype}"\n'
+                'include = ["/var/log/app.log"]\n' + extra +
+                "[sinks.out]\ntype = \"blackhole\"\n"
+                'inputs = ["in"]\n')
+        return audit(text)[1]
+
+    def test_vector_ignore_older_ladder(self):
+        cases = [("ignore_older_secs = 0\n", ["high"]),
+                 ("ignore_older_secs = 60\n", ["medium"]),
+                 ("ignore_older = 60\n", ["medium"]),
+                 ("ignore_older_secs = 1800\n", ["low"]),
+                 ("ignore_older_secs = 86400\n", []),
+                 ("", [])]
+        for extra, want in cases:
+            f = self._vector(extra)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V027"], want, extra)
+        f = self._vector("ignore_older_secs = 60\n", "kubernetes_logs")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V027"], ["medium"])
+
+    def _fb(self, extra):
+        text = ("[INPUT]\n    Name systemd\n    Tag host\n" + extra +
+                "[OUTPUT]\n    Name null\n    Match *\n")
+        return audit(text)[1]
+
+    def test_systemd_and_same_key_contradiction(self):
+        f = self._fb("    systemd_filter _SYSTEMD_UNIT=a.service\n"
+                     "    systemd_filter _SYSTEMD_UNIT=b.service\n"
+                     "    systemd_filter_type and\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F045"], ["high"])
+        # default or: the typical multi-unit enumeration is fine
+        f = self._fb("    systemd_filter _SYSTEMD_UNIT=a.service\n"
+                     "    systemd_filter _SYSTEMD_UNIT=b.service\n")
+        self.assertFalse([x for x in f if x.rule == "F045"])
+        # and across different keys is legitimate narrowing
+        f = self._fb("    systemd_filter _SYSTEMD_UNIT=a.service\n"
+                     "    systemd_filter PRIORITY=3\n"
+                     "    systemd_filter_type and\n")
+        self.assertFalse([x for x in f if x.rule == "F045"])
+        # same value twice is redundant, not contradictory
+        f = self._fb("    systemd_filter _SYSTEMD_UNIT=a.service\n"
+                     "    systemd_filter _SYSTEMD_UNIT=a.service\n"
+                     "    systemd_filter_type and\n")
+        self.assertFalse([x for x in f if x.rule == "F045"])

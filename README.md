@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（70件＋G001/G002）
+## ルール（72件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -165,7 +165,11 @@ high・明示 false medium） /
 V025 gcp_pubsub / sematext_logs の request_retry_partial は認識されるが
 無視される（validate は警告のみで exit 0、0.64.0 実測。部分再送の保証は
 得られていない、medium）
-V026 aws_s3 / gcp_cloud_storage の filename_append_uuid 無効（既定 true の UUID が無いと key_prefix＋時刻粒度だけでキーが決まり、同一バケット内の後続バッチが前バッチを上書きする。時刻なし／日粒度は high、分粒度 medium、秒粒度 low。validate 通過は 0.64.0 実測）
+V026 aws_s3 / gcp_cloud_storage の filename_append_uuid 無効（既定 true の UUID が無いと key_prefix＋時刻粒度だけでキーが決まり、同一バケット内の後続バッチが前バッチを上書きする。時刻なし／日粒度は high、分粒度 medium、秒粒度 low。validate 通過は 0.64.0 実測） /
+V027 file / kubernetes_logs の ignore_older_secs が短い（mtime が
+それより古い未読ファイルは警告なく読まれない。0 は high、5分未満
+medium、1時間未満 low。2時間前の未読5行が =60 で0件・未設定で5件を
+0.64.0 実測、validate は通る）
 
 Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
 F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /
@@ -253,7 +257,10 @@ F043 forward 出力の require_ack_response 未有効（既定 false で配送�
 F044 s3 static_file_path 有効＋$UUID/$INDEX なし（自動 UUID 付加を
 無効化するため、同じ時刻粒度バケット内の後続アップロードが同一キーを
 上書きする。日粒度 high、分粒度 medium、秒粒度 low。公式明記＋
-5.2.2 --dry-run 実測）
+5.2.2 --dry-run 実測） /
+F045 systemd 入力の systemd_filter_type and＋同一単一値キーの異値
+（_SYSTEMD_UNIT 等は同時一致不可能で収集ゼロ。既定 or の複数ユニット
+列挙は対象外。--dry-run 通過は 5.2.2 実測、high）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

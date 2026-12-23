@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 27)]
-    + [f"F{i:03d}" for i in range(1, 45)]
+    [f"V{i:03d}" for i in range(1, 28)]
+    + [f"F{i:03d}" for i in range(1, 46)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -301,6 +301,28 @@ VECTOR_RELEASE_039 = "https://vector.dev/releases/0.39.0/"
 # acks="0" + "message.timeout.ms"="5000" passes validate.
 OWN_MEASUREMENT_CAND13 = "自社実測（2026-12-22、Vector 0.64.0 実バイナリ validate）"
 
+# Measured 2026-12-23 (13:30 session), Vector 0.64.0 real binary,
+# fresh data_dir, file source -> file sink, 5 unread lines with mtime
+# 2h old: ignore_older_secs=60 delivered 0/5 with no warning (only an
+# INFO "Found new file to watch"), unset delivered 5/5, fresh file
+# with =60 delivered 5/5, =86400 delivered 5/5, and =0 on a fresh
+# file delivered 0/5. validate passes all of these, the alias
+# ignore_older, and ignore_older_secs on kubernetes_logs. Official
+# file source docs: default unset (no age-based ignoring), files
+# whose mtime is older than the value are ignored. Fluent Bit 5.2.2
+# --dry-run passes systemd_filter_type and with two different
+# _SYSTEMD_UNIT values; official systemd input docs say the default
+# filter type is or and and requires every filter to match, so a
+# single-valued journal field listed with two values can never
+# match (zero collection, no error).
+VECTOR_FILE = ("https://vector.dev/docs/reference/configuration/"
+               "sources/file/")
+OWN_MEASUREMENT_IGNORE_OLDER = ("自社実測（2026-12-23、Vector 0.64.0 "
+                                "実バイナリ再現）")
+FLUENT_SYSTEMD = ("https://docs.fluentbit.io/manual/data-pipeline/"
+                  "inputs/systemd.md")
+OWN_MEASUREMENT_FB_SYSTEMD = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                              "--dry-run）")
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -1038,7 +1060,14 @@ def _parse_fluent_classic(text: str):
         if m:
             key = m.group(1).lower()
             value = _strip_quotes(m.group(2).strip())
-            current_props[key] = value
+            if key == "systemd_filter" and key in current_props:
+                # systemd_filter is repeatable (official); keep every
+                # occurrence comma-joined (YAML list flattening shape)
+                # so F045 can see same-key contradictions instead of
+                # only the last line.
+                current_props[key] += "," + value
+            else:
+                current_props[key] = value
             # Classic format has no inline comments: the rest of the
             # line is the value (measured 5.2.2, see F026). Only
             # scalar keys are recorded -- free-text values (regex,
@@ -2525,6 +2554,44 @@ def _audit_vector_components(comps, global_ack: bool,
                     "source から外し、下流 sink か global で "
                     "acknowledgements.enabled = true を有効化する。",
                     OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
+            if stype in ("file", "kubernetes_logs"):
+                raw_io = c.get("ignore_older_secs", "ignore_older")
+                io = _to_float(raw_io)
+                if raw_io is not None and (_is_placeholder(raw_io)
+                                           or (io is not None
+                                               and io < 3600)):
+                    if _is_placeholder(raw_io):
+                        sev = "info"
+                    elif io == 0:
+                        sev = "high"
+                    elif io < 300:
+                        sev = "medium"
+                    else:
+                        sev = "low"
+                    f.append(Finding(
+                        "V027", sev,
+                        "ignore_older_secs が短く未読ファイルを捨てうる",
+                        "ignore_older_secs は"
+                        + ("プレースホルダで実効値不明"
+                           if _is_placeholder(raw_io)
+                           else f"{io:g}秒")
+                        + "。mtime がそれより古いファイルは無視される"
+                        "（既定は未設定＝無視しない、公式）。停止・障害が"
+                        "この時間を超えると、復旧時に未読分が古いと判定"
+                        "されて読まれない。0.64.0 実測では mtime 2時間前"
+                        "の未読5行が ignore_older_secs=60 で0件配送・"
+                        "警告なし（未設定では5件、86400では5件）、"
+                        "0 では新しいファイルでも0件だった。validate "
+                        "はすべて通る。閾値（5分／1時間）は公式推奨では"
+                        "なく、短い停止でも超え得る時間からの目安"
+                        "（Fluent Bit F023 と同じ物差し）。",
+                        "想定する最大停止時間より長くするか、外す"
+                        "（古いアーカイブ再読防止が目的でも 86400 等の"
+                        "長い値で足りることが多い）。意図的なら理由を"
+                        "記録して抑制する。",
+                        VECTOR_FILE + "（ignore_older_secs）／"
+                        + OWN_MEASUREMENT_IGNORE_OLDER,
+                        VECTOR_APPLIES, c.label))
             continue
         if c.kind == "transform":
             ttype = (c.get("type") or "").lower()
@@ -3088,6 +3155,50 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "コメントを独立行に移すか、YAML 形式に移行する。",
             OWN_MEASUREMENT_INLINE, FLUENT_APPLIES, c.label))
 
+
+    # F045: systemd_filter_type and + same single-valued key with
+    # different values can never match (official: default or, and
+    # requires all filters). Dry-run passes it (5.2.2 measured).
+    # Keys limited to fields journald sets once per entry; repeatable
+    # or free-form keys are not judged.
+    for c in inputs:
+        if (c.get("name") or "").lower() != "systemd":
+            continue
+        if (c.get("systemd_filter_type") or "").strip().lower() != "and":
+            continue
+        by_key = {}
+        for entry in (c.get("systemd_filter") or "").split(","):
+            if "=" not in entry:
+                continue
+            k, v = entry.split("=", 1)
+            by_key.setdefault(k.strip().upper(), set()).add(v.strip())
+        single = {"_SYSTEMD_UNIT", "_EXE", "SYSLOG_IDENTIFIER",
+                  "_HOSTNAME", "PRIORITY"}
+        bad = {k: sorted(v) for k, v in by_key.items()
+               if k in single and len(v) > 1}
+        if bad:
+            desc = "、".join(f"{k}=" + "／".join(v)
+                              for k, v in sorted(bad.items()))
+            placeholder = any(_is_placeholder(x)
+                              for v in bad.values() for x in v)
+            f.append(Finding(
+                "F045", "info" if placeholder else "high",
+                "systemd_filter_type and で同一キーの異値が矛盾"
+                "（収集ゼロ）",
+                "systemd_filter に " + desc + " があり、結合は and"
+                "（既定は or、公式）。and では全フィルタ一致が必須"
+                "だが、これらの journal フィールドは1エントリに"
+                "1値しか持たないため同時一致は不可能で、対象は"
+                "常時ゼロになる。複数ユニットを列挙する典型設定は"
+                "既定の or で初めて両方拾える。5.2.2 --dry-run は"
+                "この矛盾設定を通す（実測）ため、エラーではなく"
+                "「ログが来ない」だけになる。",
+                "複数ユニットの列挙が目的なら systemd_filter_type "
+                "を or（既定）に戻す。絞り込みが目的なら同一キー"
+                "の異値を1つにし、別キーとの組み合わせで書く。",
+                FLUENT_SYSTEMD + "（systemd_filter / "
+                "systemd_filter_type）／" + OWN_MEASUREMENT_FB_SYSTEMD,
+                FLUENT_APPLIES, c.label))
 
     # F027/F028: processor condition absent-field semantics (measured
     # 5.2.2, see OWN_MEASUREMENT_FB_CONDITION). Negation operators
