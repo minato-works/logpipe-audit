@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (63 + G001/G002)
+## Rules (64 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -207,7 +207,15 @@ no delivery confirmation at all; `acks=1` info;
 on 0.64.0) / V021 loki `out_of_order_action` (`drop` low; the old
 spelling `deny` is rejected at load on 0.64, medium; the default
 changed to `accept` in 0.39) /
-V022 legacy source-side `acknowledgements` (bool and object forms removed and rejected at load on 0.64, measured; splunk_hec object form exempt).
+V022 legacy source-side `acknowledgements` (bool and object forms removed and rejected at load on 0.64, measured; splunk_hec object form exempt) /
+V023 buffer topology (stage list) dead stages, last-stage overflow,
+empty list, and non-official type/when_full values (a disk stage behind
+a non-overflow stage is unreachable, so the sink is effectively
+memory-only and draws V002 high; a well-formed memory-to-disk overflow
+is low, per the official "not yet suitable for production, no ordering
+guarantee" warning; last-stage overflow, empty list, unreachable disk
+stage, and non-official values are medium; validate acceptance measured
+on 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`

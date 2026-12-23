@@ -129,8 +129,12 @@ def main(argv=None) -> int:
             bytes_per_minute = args.events_per_sec * args.avg_event_bytes * 60
         else:
             t.error("--rate-mib-per-min か --events-per-sec + --avg-event-bytes が必要")
-        kind, rows = tolerance_files(args.config, bytes_per_minute,
-                                     args.kind)
+        try:
+            kind, rows = tolerance_files(args.config, bytes_per_minute,
+                                         args.kind)
+        except (OSError, ValueError) as e:
+            print(f"logpipe-audit: toleranceエラー: {e}", file=sys.stderr)
+            return 2
         if args.json:
             print(json.dumps({"kind": kind, "files": args.config,
                               "bytes_per_minute": bytes_per_minute,

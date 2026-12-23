@@ -149,9 +149,21 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 23)]
+    [f"V{i:03d}" for i in range(1, 24)]
     + [f"F{i:03d}" for i in range(1, 42)]
     + ["G001", "G002"])
+# Measured 2026-12-23 (10:30 session), Vector 0.64.0 validate
+# --no-environment: a buffer topology (list of stages) is accepted in
+# YAML/TOML/JSON, including shapes the official buffering model says
+# not to use -- a single/last stage with when_full=overflow, an empty
+# list, and later stages behind a block/drop_newest stage (which can
+# never receive overflow). Unknown buffer type / when_full and a disk
+# stage without max_size are load errors (exit 78). The official docs
+# warn overflow buffers are not yet suitable for production and may
+# lose data, with no ordering guarantee across stages.
+OWN_MEASUREMENT_BUFFER_TOPOLOGY = (
+    "自社実測（2026-12-23、Vector 0.64.0 validate が buffer topology "
+    "の受理／拒否を確認）")
 # Fluent Bit kafka output passes rdkafka.{property} through to
 # librdkafka (official kafka output docs; acks=1 is the documented
 # recommended example). Measured 2026-12-22 (23:30 session): Fluent
@@ -392,6 +404,18 @@ def _flatten(obj, prefix="") -> dict:
                 props.update(_flatten(v, key))
             elif isinstance(v, bool):
                 props[key] = "true" if v else "false"
+            elif isinstance(v, (list, tuple)) and key == "buffer":
+                # Buffer topology: keep stages indexed (buffer.0.type,
+                # buffer.1.type, ...) instead of stringifying the list,
+                # which hid every stage after the first and made a
+                # memory->disk overflow topology look memory-only.
+                if not v:
+                    props["_buffer_empty"] = "true"
+                for i, stage in enumerate(v):
+                    if isinstance(stage, dict):
+                        props.update(_flatten(stage, f"buffer.{i}"))
+                    elif stage is not None:
+                        props[f"buffer.{i}"] = str(stage)
             elif isinstance(v, (list, tuple)):
                 props[key] = ",".join(str(x) for x in v)
             elif v is not None:
@@ -439,6 +463,38 @@ def _parse_inline_table(value: str) -> dict:
     return props
 
 
+def _parse_flow_buffer_list(value: str):
+    """'[{type: memory, ...}, {type: disk, ...}]' -> [stage props, ...].
+
+    Returns None when the value is not a flow list of inline tables.
+    An empty list returns [] (Vector 0.64.0 validate accepts it; the
+    audit reports it as an empty topology rather than guessing a
+    default stage)."""
+    v = value.strip()
+    if not (v.startswith("[") and v.endswith("]")):
+        return None
+    inner = v[1:-1].strip()
+    if not inner:
+        return []
+    stages, depth, quote, start = [], 0, None, None
+    for i, ch in enumerate(inner):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and start is not None:
+                stages.append(_parse_inline_table(inner[start:i + 1]))
+                start = None
+    return stages or None
+
+
 def _vector_components_fallback(text: str):
     """Section-split TOML-ish / YAML-ish Vector config when tomllib cannot
     be used (invalid TOML, placeholders, YAML). Returns (comps, global_ack)
@@ -452,6 +508,7 @@ def _vector_components_fallback(text: str):
     yaml_stack: list[tuple[int, str]] = []  # (indent, key) inside component
     yaml_defined: set[str] = set()   # component labels defined in YAML
     toml_defined: set[str] = set()   # exact TOML table headers seen
+    buffer_stage_counts: dict[str, int] = {}  # label -> next stage index
     # YAML anchors: Vector 0.64.0 accepts anchors/merge keys/aliases in
     # YAML configs (measured 2026-12-23: merge, whole-sink alias and
     # scalar alias all validate; a top-level `x-` anchor holder is an
@@ -515,6 +572,21 @@ def _vector_components_fallback(text: str):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        # TOML array-of-tables header: [[sinks.out.buffer]] (buffer
+        # topology stages; repeating the header is the point, not a
+        # duplicate definition).
+        m = re.match(r"\[\[\s*(sources|transforms|sinks)\.([^\].]+)((?:\.[^\]]+)?)\s*\]\]", stripped)
+        if m:
+            current = get_comp(m.group(1), m.group(2).strip("\"'"))
+            base_prefix = m.group(3).lstrip(".").lower()
+            if base_prefix == "buffer":
+                stage = buffer_stage_counts.get(current.label, 0)
+                buffer_stage_counts[current.label] = stage + 1
+                prefix = f"buffer.{stage}"
+            else:
+                prefix = base_prefix
+            yaml_section = None
+            continue
         # TOML section header: [sinks.out.buffer]
         m = re.match(r"\[\s*(sources|transforms|sinks)\.([^\].]+)((?:\.[^\]]+)?)\s*\]", stripped)
         if m:
@@ -549,12 +621,16 @@ def _vector_components_fallback(text: str):
             continue
         if yaml_section:
             indent = len(line) - len(line.lstrip())
-            if stripped.startswith("- ") and current is not None:
+            if (stripped == "-" or stripped.startswith("- ")) \
+                    and current is not None:
                 # Block-list items the key:value scan cannot see:
-                #   inputs:        routes:
-                #     - in           - name: errors
-                parent = yaml_stack[-1][1] if yaml_stack else ""
-                item = _strip_yaml_comment(stripped[2:])
+                #   inputs:        routes:          buffer:
+                #     - in           - name: errors   - type: memory
+                parent = ""
+                for ind, path in yaml_stack:
+                    if ind < indent:
+                        parent = path
+                item = _strip_yaml_comment(stripped[1:].strip())
                 if parent == "inputs" or parent.endswith(".inputs"):
                     prev = current.props.get("inputs", "")
                     record(current, "inputs",
@@ -567,6 +643,30 @@ def _vector_components_fallback(text: str):
                         record(current, "routes.names",
                                (prev + "," if prev else "")
                                + _strip_quotes(m.group(1).strip()))
+                elif parent == "buffer" or parent.endswith(".buffer"):
+                    # Buffer topology stage. Repeated keys across
+                    # stages are not duplicates; keys are indexed
+                    # (buffer.0.type, buffer.1.type, ...) so the audit
+                    # can tell reachable stages from dead ones.
+                    stage = buffer_stage_counts.get(current.label, 0)
+                    buffer_stage_counts[current.label] = stage + 1
+                    stage_path = f"{parent}.{stage}"
+                    while yaml_stack and yaml_stack[-1][0] >= indent:
+                        yaml_stack.pop()
+                    yaml_stack.append((indent, stage_path))
+                    if item.startswith("{"):
+                        stage_props = _parse_inline_table(item)
+                    else:
+                        km = re.match(
+                            r"""["']?([\w.-]+)["']?\s*:\s*(.*)$""", item)
+                        stage_props = ({km.group(1).lower():
+                                        _strip_quotes(km.group(2).strip())}
+                                       if km else {})
+                    for k, v in stage_props.items():
+                        full = f"{stage_path}.{k}"
+                        if full in current.props:
+                            current.props["_duplicate_key"] = "true"
+                        record(current, full, v)
                 continue
             if stripped.startswith("<<:"):
                 # YAML merge key: `<<: *anchor` or `<<: [*a, *b]`
@@ -604,7 +704,7 @@ def _vector_components_fallback(text: str):
             if am:
                 anchor_name = am.group(1)
                 value = (am.group(2) or "").strip()
-                if value and not value.startswith(("{", "*")):
+                if value and not value.startswith(("{", "*", "[")):
                     scalar_anchors[anchor_name] = _strip_quotes(value)
             elif re.fullmatch(r"\*[\w-]+", value):
                 alias_name = value[1:]
@@ -684,6 +784,27 @@ def _vector_components_fallback(text: str):
                     body_lines.append(nxt.strip())
                     idx += 1
                 record(current, full, "\n".join(body_lines))
+            elif full == "buffer" and value.startswith("["):
+                stages = _parse_flow_buffer_list(value)
+                if stages is None:
+                    record(current, full, _strip_quotes(value))
+                else:
+                    if any(k.startswith("buffer.")
+                           for k in current.props):
+                        current.props["_duplicate_key"] = "true"
+                    if not stages:
+                        record(current, "_buffer_empty", "true")
+                    if anchor_name is not None:
+                        anchors[anchor_name] = {
+                            f"{i}.{k}": v
+                            for i, stage in enumerate(stages)
+                            for k, v in stage.items()}
+                    for i, stage in enumerate(stages):
+                        buffer_stage_counts[current.label] = max(
+                            buffer_stage_counts.get(current.label, 0),
+                            i + 1)
+                        for k, v in stage.items():
+                            record(current, f"buffer.{i}.{k}", v)
             elif value == "":
                 yaml_stack.append((indent, full))
             elif value.startswith("{") and not value.startswith("{{"):
@@ -722,7 +843,17 @@ def _vector_components_fallback(text: str):
                 global_ack = True
             continue
         full = f"{prefix}.{key}" if prefix else key
-        if value.startswith("{") and not value.startswith("{{"):
+        if full == "buffer" and value.startswith("["):
+            stages = _parse_flow_buffer_list(value)
+            if stages is None:
+                current.props[full] = _strip_quotes(value)
+            elif not stages:
+                current.props["_buffer_empty"] = "true"
+            else:
+                for i, stage in enumerate(stages):
+                    for k, v in stage.items():
+                        current.props[f"buffer.{i}.{k}"] = v
+        elif value.startswith("{") and not value.startswith("{{"):
             for k, v in _parse_inline_table(value).items():
                 current.props[f"{full}.{k}"] = v
         else:
@@ -2008,6 +2139,227 @@ def _v019_findings(c: Component) -> list[Finding]:
     return f
 
 
+def _vector_buffer_stages(c: Component):
+    """Buffer stages in order: [{}] for the default/single-object form,
+    [{...}, {...}] for a topology, [] for an explicit empty list."""
+    if c.props.get("_buffer_empty") == "true":
+        return []
+    indexed: dict[int, dict] = {}
+    for k, v in c.props.items():
+        m = re.match(r"buffer\.(\d+)\.(.+)$", k)
+        if m:
+            indexed.setdefault(int(m.group(1)), {})[m.group(2)] = v
+    if indexed:
+        return [indexed[i] for i in sorted(indexed)]
+    stage = {k[len("buffer."):]: v for k, v in c.props.items()
+             if k.startswith("buffer.")}
+    if "max_size" not in stage and c.get("max_size") is not None:
+        stage["max_size"] = c.get("max_size")
+    return [stage]
+
+
+def _vector_buffer_findings(c: Component, debug_sink: bool,
+                            debug_note: str,
+                            inherited: bool) -> list[Finding]:
+    """V002/V003/V004/V010/V023 over buffer stages.
+
+    A stage is reachable only when every earlier stage overflows into
+    it. A disk stage behind a block/drop_newest stage therefore does
+    not make the sink durable, however reassuring it looks in review;
+    conversely a memory stage overflowing to disk is not the
+    memory-only default V002 exists to flag."""
+    f: list[Finding] = []
+    stages = _vector_buffer_stages(c)
+    durability_severity = "info" if debug_sink else "high"
+    inherited_note = ("ただしこの sink は YAML アンカー／マージキーで値を継承しており、"
+                      "実効値が監査対象内で見えないため info とした。アンカー定義側で"
+                      "buffer/ack が設定されているか確認すること。" if inherited else "")
+    if not stages:
+        f.append(Finding(
+            "V023", "info" if debug_sink else "medium",
+            "buffer topology が空（buffer: []）",
+            "buffer に空リストが指定されている。Vector 0.64.0 の "
+            "validate は受理する（実測）が、公式の buffering model が"
+            "定義する topology は2段以上で、空リストでどのバッファが"
+            "効くかは公式に保証されていない。耐久バッファが効いている"
+            "前提で運用してはいけない。",
+            "単段なら buffer.type / max_size のオブジェクト形式、"
+            "多段なら overflow でつないだ段のリストに書き換える。",
+            VECTOR_BUFFERING + "（Overflow to another buffer）／"
+            + OWN_MEASUREMENT_BUFFER_TOPOLOGY,
+            VECTOR_APPLIES, c.label))
+        f.append(Finding(
+            "V002", "info" if inherited else durability_severity,
+            "メモリバッファ使用",
+            "buffer: [] では disk バッファ段が確認できないため、"
+            "メモリ滞留分はプロセス異常終了で消える前提で扱う。"
+            + debug_note + inherited_note,
+            "buffer.type = \"disk\" にし、max_size は実効容量が "
+            "max_size-128MiB になる前提で決める。",
+            VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+        return f
+
+    def stage_type(stage):
+        return (stage.get("type") or "memory").strip().strip("\"'").lower()
+
+    def stage_when_full(stage):
+        return (stage.get("when_full") or "block").strip().strip("\"'").lower()
+
+    reachable = []
+    still_reachable = True
+    for stage in stages:
+        reachable.append(still_reachable)
+        if stage_when_full(stage) != "overflow":
+            still_reachable = False
+    reachable_disk = [i for i, s in enumerate(stages)
+                      if reachable[i] and stage_type(s) == "disk"]
+    unreachable = [i for i in range(len(stages)) if not reachable[i]]
+    unreachable_disk = [i for i in unreachable
+                        if stage_type(stages[i]) == "disk"]
+    placeholder_type = any(_is_placeholder(s.get("type"))
+                           for i, s in enumerate(stages) if reachable[i])
+
+    if not reachable_disk:
+        if unreachable_disk:
+            detail = (
+                f"disk バッファ段（{', '.join(str(i + 1) for i in unreachable_disk)}段目）"
+                "が設定されているが、前段が when_full=overflow でない"
+                "ため、満杯時にイベントは前段で block / drop_newest "
+                "され、disk 段へは到達しない。実効的にはメモリ"
+                "バッファのみで、プロセス異常終了で滞留分が消える。"
+                "設定レビューでは耐久化済みに見える分だけ危険。")
+        elif placeholder_type:
+            detail = ("buffer.type はプレースホルダで実効値は不明なため "
+                      "info とした。展開後の値が disk か確認すること。"
+                      + VECTOR_ENV_INTERPOLATION)
+        else:
+            detail = ("buffer既定はmemory（500イベント）で、未設定でも"
+                      "メモリバッファになる。プロセス異常終了で滞留分が"
+                      "全て消える。ディスクバッファなら損失は重複"
+                      "（数バッチ）に変換できる。")
+        f.append(Finding(
+            "V002",
+            "info" if (placeholder_type or inherited)
+            else durability_severity,
+            "メモリバッファ使用",
+            detail + debug_note + inherited_note,
+            "buffer.type = \"disk\" にするか、多段なら前段を "
+            "when_full = \"overflow\" にして disk 段へ到達させる。"
+            "max_size は実効容量が max_size-128MiB になる前提で決める。",
+            VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+
+    drop_stages = [i for i, s in enumerate(stages)
+                   if reachable[i]
+                   and stage_when_full(s) == "drop_newest"]
+    if drop_stages:
+        where = (f"（{', '.join(str(i + 1) for i in drop_stages)}段目）"
+                 if len(stages) > 1 else "")
+        f.append(Finding(
+            "V003", "info" if debug_sink else "medium",
+            "when_full = drop_newest",
+            f"バッファ満杯時に新しいイベントを捨てる{where}。"
+            "受理応答は成功のままなので送信元からは見えない。",
+            "損失を許容する設計か確認。許容しないなら block＋ack、"
+            "または容量増。破棄メトリクスを監視する。",
+            VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+
+    for i, stage in enumerate(stages):
+        if stage_type(stage) != "disk":
+            continue
+        where = f"（{i + 1}段目）" if len(stages) > 1 else ""
+        max_size = _parse_size_value(stage.get("max_size"))
+        if max_size is None:
+            max_placeholder = _is_placeholder(stage.get("max_size"))
+            f.append(Finding(
+                "V010",
+                "info" if (max_placeholder or inherited) else "medium",
+                "disk buffer に max_size がない",
+                f"diskバッファ{where}の max_size は必須項目。"
+                "無い設定は Vector 0.64.0 の validate で読み込み拒否"
+                "される（実測）。"
+                + ("ただし値はプレースホルダで実効値は不明なため info "
+                   "とした。展開後の値が公式最小以上か確認すること。"
+                   + VECTOR_ENV_INTERPOLATION if max_placeholder else ""),
+                "max_size を明示する（公式最小は約256MiB、実効容量は "
+                "max_size-128MiB で見積もる）。",
+                VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
+        elif reachable[i]:
+            eff = max_size - VECTOR_SEGMENT_RESERVATION
+            if max_size < VECTOR_DISK_MIN_BYTES:
+                f.append(Finding(
+                    "V004", "high",
+                    "disk buffer max_size が公式最小未満",
+                    f"max_size={max_size/1024**2:.0f}MiB{where} は公式最小"
+                    f"（約256MiB = {VECTOR_DISK_MIN_BYTES} bytes）未満。"
+                    "次セグメント予約128MiBを引いた実効容量もほぼ無い。",
+                    "max_size を最低でも 512MiB 以上にし、実効容量 = "
+                    "max_size-128MiB で見積もる。",
+                    VECTOR_BUFFERING + "（最小値）／" + OWN_MEASUREMENT
+                    + "（実効容量）",
+                    VECTOR_APPLIES, c.label))
+            elif max_size <= 512 * 1024**2:
+                f.append(Finding(
+                    "V004", "medium", "disk buffer 実効容量に注意",
+                    f"max_size={max_size/1024**2:.0f}MiB{where} の実効容量は"
+                    f"約{eff/1024**2:.0f}MiB。利用率メトリクスは満杯でも"
+                    "100%に届かない場合がある。",
+                    "容量アラートは利用率%ではなく絶対残量で張る。",
+                    OWN_MEASUREMENT, VECTOR_APPLIES, c.label))
+
+    issues: list[str] = []
+    severity = "low"
+    unknown = [i for i, s in enumerate(stages)
+               if (not _is_placeholder(s.get("type"))
+                   and stage_type(s) not in ("memory", "disk"))
+               or (not _is_placeholder(s.get("when_full"))
+                   and stage_when_full(s) not in
+                   ("block", "drop_newest", "overflow"))]
+    if unknown:
+        severity = "medium"
+        issues.append(
+            f"{', '.join(str(i + 1) for i in unknown)}段目の buffer.type / "
+            "when_full が公式の値（memory|disk、"
+            "block|drop_newest|overflow）でない。Vector 0.64.0 の "
+            "validate は読み込み拒否する（実測）ため、アップグレードや"
+            "設定投入でパイプライン自体が起動しなくなる。")
+    if unreachable:
+        if unreachable_disk or not reachable_disk:
+            severity = "medium"
+        issues.append(
+            f"{', '.join(str(i + 1) for i in unreachable)}段目は前段が "
+            "when_full=overflow でないため到達不能で、容量にも耐久性にも"
+            "寄与しない（validate は受理する、0.64.0 実測）。")
+    overflow_stages = [i for i, s in enumerate(stages)
+                       if stage_when_full(s) == "overflow"]
+    if overflow_stages:
+        last_overflow = overflow_stages[-1] == len(stages) - 1
+        if last_overflow:
+            severity = "medium"
+            issues.append(
+                "末段（または単段）が when_full=overflow だが、overflow "
+                "先の段がない。公式 buffering model は末段は block か "
+                "drop_newest でなければならないとし、validate が受理"
+                "する（0.64.0 実測）ことと挙動の保証は別である。")
+        else:
+            issues.append(
+                "overflow topology は公式 buffering model で「本番用途に"
+                "はまだ適さず、データ損失につながるバグがありうる」と"
+                "警告され、段をまたぐイベント順序も保証されない。"
+                "メモリ段に滞留した分はプロセス異常終了で消える。")
+    if issues:
+        f.append(Finding(
+            "V023", "info" if (debug_sink or inherited) else severity,
+            "buffer topology の到達不能段／overflow 前提",
+            "".join(issues),
+            "耐久性が要るなら単段 disk buffer + block を既定にし、"
+            "多段を使う場合は前段 overflow・末段 block/drop_newest "
+            "の形と順序保証なしを明示して抑制理由を残す。",
+            VECTOR_BUFFERING + "（Overflow to another buffer）／"
+            + OWN_MEASUREMENT_BUFFER_TOPOLOGY,
+            VECTOR_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False) -> list[Finding]:
     f: list[Finding] = []
@@ -2182,45 +2534,8 @@ def _audit_vector_components(comps, global_ack: bool,
                                 if ack_placeholder else "") + inherited_note,
                              "sink単位（またはglobal）で acknowledgements.enabled = true を設定する。source側の旧設定は0.21でsinkへ移動し0.64で削除された。送信側タイムアウトは最遅グループ到達時間より長くする。",
                              VECTOR_GUARANTEES, "Vector 0.21-0.64", c.label))
-        buffer_type = (c.get("buffer.type") or "memory").lower()
-        disk_buffer = buffer_type == "disk"
-        if not disk_buffer:
-            buffer_placeholder = _is_placeholder(c.get("buffer.type"))
-            f.append(Finding("V002", "info" if (buffer_placeholder or inherited) else durability_severity,
-                             "メモリバッファ使用",
-                             "buffer既定はmemory（500イベント）で、未設定でもメモリバッファになる。プロセス異常終了で滞留分が全て消える。ディスクバッファなら損失は重複（数バッチ）に変換できる。" + debug_note
-                             + ("ただし buffer.type はプレースホルダで実効値は不明なため info とした。展開後の値が disk か確認すること。" + VECTOR_ENV_INTERPOLATION
-                                if buffer_placeholder else "") + inherited_note,
-                             "buffer.type = \"disk\" にし、max_size は実効容量が max_size-128MiB になる前提で決める。",
-                             VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
-        if (c.get("buffer.when_full") or "").lower() == "drop_newest":
-            f.append(Finding("V003", "info" if debug_sink else "medium", "when_full = drop_newest",
-                             "バッファ満杯時に新しいイベントを捨てる。受理応答は成功のままなので送信元からは見えない。",
-                             "損失を許容する設計か確認。許容しないなら block＋ack、または容量増。破棄メトリクスを監視する。",
-                             VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
-        max_size = _parse_size_value(c.get("buffer.max_size", "max_size"))
-        if disk_buffer and max_size is None:
-            max_placeholder = _is_placeholder(c.get("buffer.max_size", "max_size"))
-            f.append(Finding("V010", "info" if (max_placeholder or inherited) else "medium",
-                             "disk buffer に max_size がない",
-                             "diskバッファの max_size は必須項目。無い設定は起動時エラーになるか、意図しない容量で動く。"
-                             + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値が公式最小以上か確認すること。" + VECTOR_ENV_INTERPOLATION
-                                if max_placeholder else ""),
-                             "max_size を明示する（公式最小は約256MiB、実効容量は max_size-128MiB で見積もる）。",
-                             VECTOR_BUFFERING, VECTOR_APPLIES, c.label))
-        if max_size is not None:
-            eff = max_size - VECTOR_SEGMENT_RESERVATION
-            if max_size < VECTOR_DISK_MIN_BYTES:
-                f.append(Finding("V004", "high", "disk buffer max_size が公式最小未満",
-                                 f"max_size={max_size/1024**2:.0f}MiB は公式最小（約256MiB = {VECTOR_DISK_MIN_BYTES} bytes）未満。次セグメント予約128MiBを引いた実効容量もほぼ無い。",
-                                 "max_size を最低でも 512MiB 以上にし、実効容量 = max_size-128MiB で見積もる。",
-                                 VECTOR_BUFFERING + "（最小値）／" + OWN_MEASUREMENT + "（実効容量）",
-                                 VECTOR_APPLIES, c.label))
-            elif max_size <= 512 * 1024**2:
-                f.append(Finding("V004", "medium", "disk buffer 実効容量に注意",
-                                 f"max_size={max_size/1024**2:.0f}MiB の実効容量は約{eff/1024**2:.0f}MiB。利用率メトリクスは満杯でも100%に届かない場合がある。",
-                                 "容量アラートは利用率%ではなく絶対残量で張る。",
-                                 OWN_MEASUREMENT, VECTOR_APPLIES, c.label))
+        f.extend(_vector_buffer_findings(c, debug_sink, debug_note,
+                                         inherited))
         dec = _to_float(c.get("request.adaptive_concurrency.decrease_ratio", "request.adaptive.decrease_ratio",
                                "adaptive.decrease_ratio", "decrease_ratio"))
         if dec is not None and not (0 < dec < 1):
@@ -2395,6 +2710,19 @@ def _audit_vector_whole(text: str) -> list[Finding]:
                          "バッファ満杯時に新しいイベントを捨てる。受理応答は成功のままなので送信元からは見えない。",
                          "損失を許容する設計か確認。許容しないなら block＋ack、または容量増。破棄メトリクスを監視する。",
                          VECTOR_BUFFERING, VECTOR_APPLIES))
+    if _has(text, r"when_full\s*[:=]\s*\"?overflow") or \
+            _has(text, r"buffer\s*[:=]\s*\[\s*\]"):
+        f.append(Finding(
+            "V023", "low", "buffer topology の到達不能段／overflow 前提",
+            "overflow topology は公式 buffering model で「本番用途には"
+            "まだ適さず、データ損失につながるバグがありうる」と警告され、"
+            "段をまたぐイベント順序も保証されない。断片監査では段の"
+            "到達可能性まで判定できないため、sink 全体を含む設定で"
+            "再監査すること。",
+            "耐久性が要るなら単段 disk buffer + block を既定にする。",
+            VECTOR_BUFFERING + "（Overflow to another buffer）／"
+            + OWN_MEASUREMENT_BUFFER_TOPOLOGY,
+            VECTOR_APPLIES))
     max_size = _size_bytes(text, "max_size")
     if disk_buffer and max_size is None:
         f.append(Finding("V010", "medium", "disk buffer に max_size がない",
@@ -3961,22 +4289,54 @@ def _tolerance_rows(kind, comps, bytes_per_minute):
                     row(c.label, "blackhole", 0,
                         "意図的破棄 sink。耐える時間は0分（V012）")
                     continue
-                buffer_type = (c.get("buffer.type") or "memory").lower()
-                if buffer_type == "disk":
-                    max_size = _parse_size_value(c.get("buffer.max_size", "max_size"))
-                    if max_size is None:
-                        row(c.label, "disk", None,
-                            "max_size が無く容量を計算できない（V010）")
-                    else:
-                        row(c.label, "disk",
-                            max(max_size - VECTOR_SEGMENT_RESERVATION, 0),
-                            "実効容量 = max_size - 128MiB（次セグメント予約、自社実測）")
+                stages = _vector_buffer_stages(c)
+                if not stages:
+                    row(c.label, "empty", None,
+                        "buffer: [] で段がなく容量を計算できない（V023）")
+                    continue
+                reachable, still = [], True
+                for stage in stages:
+                    reachable.append(still)
+                    if (stage.get("when_full") or "block").lower() != "overflow":
+                        still = False
+                disk_caps = []
+                memory_events = 0
+                unknown_disk = False
+                for stage, ok in zip(stages, reachable):
+                    if not ok:
+                        continue
+                    stype = (stage.get("type") or "memory").lower()
+                    if stype == "disk":
+                        max_size = _parse_size_value(stage.get("max_size"))
+                        if max_size is None:
+                            unknown_disk = True
+                        else:
+                            disk_caps.append(max(
+                                max_size - VECTOR_SEGMENT_RESERVATION, 0))
+                    elif stype == "memory":
+                        max_events = _to_float(stage.get("max_events"))
+                        memory_events += int(max_events) if max_events else 500
+                if disk_caps and not unknown_disk:
+                    note = ("到達可能な disk 段の実効容量合計"
+                            "（各段 max_size - 128MiB、自社実測）")
+                    if memory_events:
+                        note += (f"。ほかにメモリ段約{memory_events}"
+                                 "イベント分（揮発）")
+                    if not all(reachable):
+                        note += "。到達不能段は容量に含めていない（V023）"
+                    row(c.label, "disk" if len(stages) == 1 else "topology",
+                        sum(disk_caps), note)
+                elif unknown_disk:
+                    row(c.label, "disk", None,
+                        "max_size が無く容量を計算できない（V010）")
                 else:
-                    max_events = _to_float(c.get("buffer.max_events"))
-                    events = int(max_events) if max_events else 500
-                    row(c.label, "memory", None,
-                        f"メモリバッファは約{events}イベント分。流量ではなく"
-                        "イベント数で決まるため、平均イベントサイズから換算すること")
+                    events = memory_events or 500
+                    note = (f"メモリバッファは約{events}イベント分。流量ではなく"
+                            "イベント数で決まるため、平均イベントサイズから"
+                            "換算すること")
+                    if not all(reachable):
+                        note += "。到達不能な後段は容量に含めていない（V023）"
+                    row(c.label, "memory", None, note)
     elif kind == "fluent-bit":
         for c in comps:
             if c.kind != "output":
@@ -4207,11 +4567,23 @@ def expand_config_paths(paths):
     for raw in paths:
         path = Path(raw)
         if path.is_dir():
-            found = sorted(p for p in path.rglob("*")
-                           if p.is_file()
-                           and p.suffix.lower() in CONFIG_EXTENSIONS
-                           and not any(part.startswith(".")
-                                       for part in p.parts))
+            # Skip hidden entries below the given directory (e.g.
+            # .github/, .logpipe-audit.yaml), but not because an ancestor
+            # is hidden or the path is relative: auditing
+            # ~/.config/vector or ../configs must find its files.
+            found = []
+            for p in sorted(path.rglob("*")):
+                if not p.is_file() \
+                        or p.suffix.lower() not in CONFIG_EXTENSIONS:
+                    continue
+                try:
+                    rel_parts = p.relative_to(path).parts
+                except ValueError:
+                    rel_parts = p.parts
+                if any(part.startswith(".") and part not in (".", "..")
+                       for part in rel_parts):
+                    continue
+                found.append(p)
             if not found:
                 problems.append("ディレクトリに設定ファイルがない: "
                                 + str(path))
@@ -4360,10 +4732,17 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
 
 def tolerance_files(paths, bytes_per_minute: float,
                     kind: str | None = None) -> tuple[str, list[dict]]:
-    """tolerance() over merged multi-file configs / includes."""
+    """tolerance() over merged multi-file configs / includes.
+
+    Missing or unreadable inputs raise OSError instead of returning
+    an empty estimate: a capacity number computed from part of the
+    configuration is false assurance, the failure this tool exists
+    to prevent."""
     if bytes_per_minute <= 0:
         raise ValueError("bytes_per_minute must be positive")
-    files, _problems = expand_config_paths(paths)
+    files, problems = expand_config_paths(paths)
+    if problems:
+        raise FileNotFoundError("; ".join(problems))
     if not files:
         return kind or "unknown", []
     texts = [p.read_text(encoding="utf-8", errors="replace")

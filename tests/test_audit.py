@@ -3373,3 +3373,161 @@ class TestMixedKindFiles20261223(unittest.TestCase):
             kind, rows = tolerance_files([v, f], 1024**2)
             self.assertEqual(kind, "mixed")
             self.assertTrue(rows)
+
+
+class TestBufferTopology20261223(unittest.TestCase):
+    """Vector buffer topology (list of stages), measured 2026-12-23
+    against Vector 0.64.0 validate: topologies are accepted in
+    YAML/TOML/JSON, including a last/single overflow stage, an empty
+    list, and stages behind block/drop_newest that can never receive
+    overflow. Before this, YAML topologies drew a false G002 duplicate
+    + V002 high, and TOML/JSON topologies lost every stage after the
+    first in flattening."""
+
+    HEAD = ("sources:\n  in: {type: stdin}\nsinks:\n  out:\n"
+            "    type: http\n    inputs: [in]\n"
+            "    uri: https://example.com\n"
+            "    encoding: {codec: json}\n"
+            "    acknowledgements: {enabled: true}\n")
+
+    def rules(self, text):
+        _, findings = audit(text, "vector")
+        return {(f.rule, f.severity) for f in findings}, findings
+
+    def test_yaml_memory_overflow_disk_is_not_memory_only(self):
+        text = self.HEAD + (
+            "    buffer:\n"
+            "      - type: memory\n        max_events: 1000\n"
+            "        when_full: overflow\n"
+            "      - type: disk\n        max_size: 1073741824\n"
+            "        when_full: block\n")
+        rules, _ = self.rules(text)
+        self.assertNotIn(("G002", "high"), rules)
+        self.assertFalse([r for r, _ in rules if r == "V002"], rules)
+        # Official docs warn overflow is not production-ready: low.
+        self.assertIn(("V023", "low"), rules)
+        _, rows = tolerance(text, 1024**2, "vector")
+        self.assertEqual(rows[0]["buffer"], "topology")
+        self.assertEqual(rows[0]["capacity_bytes"],
+                         1073741824 - 128 * 1024**2)
+        self.assertIn("1000", rows[0]["note"])
+
+    def test_yaml_flow_and_toml_json_topologies(self):
+        flow = self.HEAD + (
+            "    buffer: [{type: memory, max_events: 1000, "
+            "when_full: overflow}, {type: disk, "
+            "max_size: 1073741824, when_full: drop_newest}]\n")
+        rules, _ = self.rules(flow)
+        self.assertFalse([r for r, _ in rules if r in ("G002", "V002")],
+                         rules)
+        self.assertIn(("V003", "medium"), rules)
+        toml = ('[sources.in]\ntype = "stdin"\n[sinks.out]\n'
+                'type = "http"\ninputs = ["in"]\n'
+                'uri = "https://example.com"\n'
+                'encoding.codec = "json"\n'
+                'acknowledgements.enabled = true\n'
+                '[[sinks.out.buffer]]\ntype = "memory"\n'
+                'max_events = 1000\nwhen_full = "overflow"\n'
+                '[[sinks.out.buffer]]\ntype = "disk"\n'
+                'max_size = 1073741824\nwhen_full = "block"\n')
+        rules, _ = self.rules(toml)
+        self.assertFalse([r for r, _ in rules if r in ("G002", "V002")],
+                         rules)
+        self.assertIn(("V023", "low"), rules)
+        js = ('{"sources":{"in":{"type":"stdin"}},"sinks":{"out":'
+              '{"type":"http","inputs":["in"],'
+              '"uri":"https://example.com",'
+              '"encoding":{"codec":"json"},'
+              '"acknowledgements":{"enabled":true},'
+              '"buffer":[{"type":"memory","when_full":"overflow"},'
+              '{"type":"disk","max_size":1073741824,'
+              '"when_full":"block"}]}}}')
+        rules, _ = self.rules(js)
+        self.assertFalse([r for r, _ in rules if r in ("G002", "V002")],
+                         rules)
+        self.assertIn(("V023", "low"), rules)
+
+    def test_unreachable_disk_stage_is_still_memory_only(self):
+        for first_when_full in ("block", "drop_newest"):
+            text = self.HEAD + (
+                "    buffer:\n"
+                f"      - {{type: memory, when_full: {first_when_full}}}\n"
+                "      - {type: disk, max_size: 1073741824, "
+                "when_full: block}\n")
+            rules, findings = self.rules(text)
+            self.assertIn(("V002", "high"), rules, first_when_full)
+            self.assertIn(("V023", "medium"), rules, first_when_full)
+            v002 = [f for f in findings if f.rule == "V002"][0]
+            self.assertIn("到達しない", v002.detail)
+            _, rows = tolerance(text, 1024**2, "vector")
+            self.assertEqual(rows[0]["buffer"], "memory")
+            self.assertIsNone(rows[0]["capacity_bytes"])
+
+    def test_last_overflow_empty_and_unknown_enum(self):
+        single = self.HEAD + \
+            "    buffer: [{type: memory, when_full: overflow}]\n"
+        rules, _ = self.rules(single)
+        self.assertIn(("V002", "high"), rules)
+        self.assertIn(("V023", "medium"), rules)
+        empty = self.HEAD + "    buffer: []\n"
+        rules, _ = self.rules(empty)
+        self.assertIn(("V023", "medium"), rules)
+        self.assertIn(("V002", "high"), rules)
+        _, rows = tolerance(empty, 1024**2, "vector")
+        self.assertEqual(rows[0]["buffer"], "empty")
+        unknown = self.HEAD + \
+            "    buffer: {type: banana, when_full: block}\n"
+        rules, _ = self.rules(unknown)
+        self.assertIn(("V023", "medium"), rules)
+        unknown_wf = self.HEAD + (
+            "    buffer: {type: disk, max_size: 1073741824, "
+            "when_full: banana}\n")
+        rules, _ = self.rules(unknown_wf)
+        self.assertIn(("V023", "medium"), rules)
+
+    def test_disk_stage_size_rules_apply_per_stage(self):
+        small = self.HEAD + (
+            "    buffer:\n"
+            "      - {type: memory, when_full: overflow}\n"
+            "      - {type: disk, max_size: 1048576, "
+            "when_full: block}\n")
+        rules, _ = self.rules(small)
+        self.assertIn(("V004", "high"), rules)
+        no_max = self.HEAD + (
+            "    buffer:\n"
+            "      - {type: memory, when_full: overflow}\n"
+            "      - {type: disk, when_full: block}\n")
+        rules, _ = self.rules(no_max)
+        self.assertIn(("V010", "medium"), rules)
+
+    def test_duplicate_key_inside_one_stage_still_g002(self):
+        text = self.HEAD + (
+            "    buffer:\n"
+            "      - type: memory\n        type: disk\n"
+            "        when_full: overflow\n"
+            "      - {type: disk, max_size: 1073741824, "
+            "when_full: block}\n")
+        rules, _ = self.rules(text)
+        self.assertIn(("G002", "high"), rules)
+
+    def test_directory_under_hidden_ancestor_is_found(self):
+        # Auditing ~/.config/vector or ../configs used to find no
+        # files at all: the hidden-entry filter matched ancestors.
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / ".config" / "vector"
+            cfg.mkdir(parents=True)
+            (cfg / "vector.yaml").write_text(
+                "sinks:\n  out:\n    type: http\n    inputs: [in]\n")
+            (cfg / ".logpipe-audit.yaml").write_text("suppressions: []\n")
+            _, findings = audit_files([str(cfg)])
+            self.assertNotIn("G002", {f.rule for f in findings})
+            self.assertIn("V002", {f.rule for f in findings})
+
+    def test_tolerance_missing_input_raises_not_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(OSError):
+                tolerance_files([str(Path(td) / "nope.yaml")], 1024**2)
+            empty = Path(td) / "empty"
+            empty.mkdir()
+            with self.assertRaises(OSError):
+                tolerance_files([str(empty)], 1024**2)

@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（63件＋G001/G002）
+## ルール（64件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -152,7 +152,13 @@ V020 kafka librdkafka_options の喪失設定（acks=0 は配送確認なしで 
 acks=1 は info、message.timeout.ms 30秒未満は low。validate は通る、0.64.0 実測） /
 V021 loki out_of_order_action（drop は順序外破棄で low、旧表記 deny は
 0.64 で読み込み拒否のため medium。既定は 0.39 で accept に変更） /
-V022 source 側の旧 acknowledgements 設定（bool／オブジェクト形式とも 0.64 で削除・読み込み拒否、実測。splunk_hec のオブジェクト形式は対象外）
+V022 source 側の旧 acknowledgements 設定（bool／オブジェクト形式とも 0.64 で削除・読み込み拒否、実測。splunk_hec のオブジェクト形式は対象外） /
+V023 buffer topology（段リスト）の到達不能段・末段 overflow・空リスト・
+公式外の type/when_full（前段が overflow でない disk 段は到達不能で
+実効メモリのみとして V002 high、正常な memory→disk overflow は公式の
+「本番用途にはまだ適さない・順序保証なし」警告として low。末段 overflow・
+空リスト・到達不能 disk 段・公式外値は medium。validate の受理／拒否は
+0.64.0 実測）
 
 Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
 F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /

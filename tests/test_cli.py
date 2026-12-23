@@ -90,6 +90,14 @@ class TestCliContract(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("logpipe-audit tolerance", out)
 
+    def test_tolerance_missing_file_is_usage_error_not_empty_pass(self):
+        code, out, err = run_cli(
+            ["tolerance", str(EXAMPLES / "does-not-exist.yaml"),
+             "--rate-mib-per-min", "32"])
+        self.assertEqual(code, 2)
+        self.assertIn("toleranceエラー", err)
+        self.assertNotIn("Traceback", err)
+
     def test_python_dash_m_logpipe_audit(self):
         proc = subprocess.run(
             [sys.executable, "-m", "logpipe_audit", "--version"],
