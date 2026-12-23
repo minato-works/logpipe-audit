@@ -4791,3 +4791,70 @@ class TestSession0030Rules(unittest.TestCase):
             "[FILTER]\n    Name kubernetes\n    Match kube.*\n"
             "    Buffer_Size 0\n")
         self.assertEqual([x for x in f if x.rule == "F064"], [])
+
+
+class TestSession0130Rules(unittest.TestCase):
+    """F065 measured 2026-12-24 (Fluent Bit 5.2.2); F066 docs/source."""
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def test_known_rules_covers_new_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F065", "F066"):
+            self.assertIn(rule, KNOWN_RULES)
+
+    def _tail(self, limit):
+        return self._fb(
+            "[SERVICE]\n    multiline_buffer_limit " + limit + "\n"
+            "[INPUT]\n    Name tail\n    Path /x.log\n    Tag app\n"
+            "    multiline.parser java\n    DB /tmp/d.db\n"
+            "    Mem_Buf_Limit 10M\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f065_tiny_limit_medium(self):
+        # Measured: limit=200 split one 21-line message into 19
+        # records, flag only in metadata.
+        f = self._tail("200")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F065"], ["medium"])
+
+    def test_f065_128k_low(self):
+        f = self._tail("128K")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F065"], ["low"])
+
+    def test_f065_disabled_and_large_no_finding(self):
+        for limit in ("0", "2M"):
+            f = self._tail(limit)
+            self.assertEqual([x for x in f if x.rule == "F065"], [])
+
+    def test_f065_no_multiline_no_finding(self):
+        f = self._fb(
+            "[SERVICE]\n    multiline_buffer_limit 200\n"
+            "[INPUT]\n    Name dummy\n    Dummy {\"x\":1}\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual([x for x in f if x.rule == "F065"], [])
+
+    def _kafka(self, extra):
+        return self._fb(
+            "[INPUT]\n    Name kafka\n    Brokers b:9092\n"
+            "    Topics app\n    Mem_Buf_Limit 10M\n" + extra
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f066_defaults_medium(self):
+        f = self._kafka("")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F066"], ["medium"])
+
+    def test_f066_group_only_low(self):
+        f = self._kafka("    group_id app-etl\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F066"], ["low"])
+
+    def test_f066_explicit_earliest_no_finding(self):
+        f = self._kafka(
+            "    group_id app-etl\n"
+            "    rdkafka.auto.offset.reset earliest\n")
+        self.assertEqual([x for x in f if x.rule == "F066"], [])

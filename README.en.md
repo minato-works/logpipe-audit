@@ -161,7 +161,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (106 + G001/G002)
+## Rules (108 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -486,7 +486,16 @@ everything, measured 5.2.2, high; `Remove_wildcard` is a literal
 prefix, so `k_*` removes nothing) /
 F064 `kubernetes` filter `Buffer_Size` default 32k (large pod specs
 lose their metadata; with a downstream grep reference the records
-drop instead; measured with a ~40KB pod response, low-medium).
+drop instead; measured with a ~40KB pod response, low-medium) /
+F065 small service `multiline_buffer_limit` (default 2MB; <=32KiB
+medium, <=256KiB low; a limit of 200 split one 21-line message into
+19 records with the truncation flag only in metadata, measured
+5.2.2; 0 disables and is not flagged) /
+F066 kafka input `group_id` / offset start left at defaults (unset
+`group_id` falls back to `fluent-bit`, sharing one consumer group
+with unrelated deployments, medium; unset
+`rdkafka.auto.offset.reset` inherits librdkafka's largest/latest,
+so a new group skips the backlog, low; docs/source-based).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

@@ -120,7 +120,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（106件＋G001/G002）
+## ルール（108件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -385,7 +385,15 @@ F063 modify で削除したフィールドを後段 grep が参照（Remove／Re
 Remove_wildcard は glob でなく前方一致で k_* は何も消さない） /
 F064 kubernetes フィルタ Buffer_Size 既定32k（大きな Pod spec で
 メタデータ欠落、後段 grep 参照時は破棄に転化。約40KB応答で実測、
-low〜medium）
+low〜medium） /
+F065 service の multiline_buffer_limit が小さい（既定2MB。32KiB以下
+medium・256KiB以下 low。上限200で21行1件が19レコードに分割され、
+切り捨てフラグはメタデータのみを5.2.2実測。0は無効化で対象外） /
+F066 kafka 入力の group_id／offset 開始位置が既定値のまま
+（group_id 未設定は既定 fluent-bit で無関係なデプロイと同一
+コンシューマグループに入り medium、rdkafka.auto.offset.reset
+未設定は librdkafka 既定 largest/latest で新規グループが既存分を
+読み飛ばし low。公式ドキュメント／ソースに基づく）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

@@ -150,7 +150,7 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 43)]
-    + [f"F{i:03d}" for i in range(1, 65)]
+    + [f"F{i:03d}" for i in range(1, 67)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -2595,6 +2595,24 @@ OWN_MEASUREMENT_2330 = ("自社実測（2026-12-23、Vector 0.64.0 / "
 # grep on $kubernetes['labels']['app'] then drops every record
 # whose metadata is missing.
 OWN_MEASUREMENT_0030 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+# Measured 2026-12-24 (01:30 session) on Fluent Bit 5.2.2: tail +
+# custom regex multiline parser, one 21-line message (~1.2KB).
+# service multiline_buffer_limit=200 split it into 19 records
+# (first record carries multiline_truncated=true in metadata only,
+# one warn line; the continuation lines arrive as orphan records
+# with no header), while 0 (disabled) and unset (default 2MB per
+# official service-section docs) delivered 1 record. Putting
+# multiline_buffer_limit in [INPUT] is an unknown-property startup
+# error, so only the service value is audited. Kafka input: the
+# 5.2.2 binary help lists group_id/client_id/enable_auto_commit
+# (default false); fluent-bit source falls back to group_id
+# "fluent-bit" when unset, and librdkafka auto.offset.reset
+# defaults to largest/latest (official librdkafka/Confluent docs),
+# so a new or expired-offset group silently skips the backlog.
+# No broker was available, so F066 is docs/source-based, not a
+# delivery measurement.
+OWN_MEASUREMENT_0130 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
                         "実バイナリ再現）")
 
 # Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
@@ -5619,6 +5637,100 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "実サイズで判断する。",
             FLUENT_FILTERS + "kubernetes／" + OWN_MEASUREMENT_0030,
             FLUENT_APPLIES, klabel))
+
+    # F065: service multiline_buffer_limit set far below the 2MB
+    # default while multiline assembly is in use. Measured 5.2.2:
+    # limit=200 split one 21-line message into 19 records, the
+    # truncation flag lives in metadata (dropped by many outputs)
+    # and continuations arrive headerless. Unset (2MB) and 0
+    # (disabled) are not flagged.
+    multiline_used = any(
+        (c.kind == "input" and (c.get("multiline.parser")
+                                or _truthy(c.get("multiline") or "")
+                                or _truthy(c.get("docker_mode") or "")))
+        or (c.kind == "filter"
+            and (c.get("name") or "").lower() == "multiline")
+        for c in comps)
+    raw_mbl = service.get("multiline_buffer_limit") if service else None
+    if multiline_used and raw_mbl is not None:
+        mbl = _parse_size_value(raw_mbl)
+        if _is_placeholder(raw_mbl):
+            sev_mbl, why_mbl = "info", "multiline_buffer_limit はプレースホルダで実効値不明"
+        elif mbl is None or mbl == 0 or mbl > 256 * 1024:
+            sev_mbl = None
+        elif mbl <= 32 * 1024:
+            sev_mbl, why_mbl = "medium", f"multiline_buffer_limit={mbl}バイト"
+        else:
+            sev_mbl, why_mbl = "low", f"multiline_buffer_limit={mbl}バイト（256KiB以下）"
+        if sev_mbl:
+            f.append(Finding(
+                "F065", sev_mbl,
+                "multiline_buffer_limit が小さく組み立て途中で分割される",
+                f"{why_mbl}（既定は2MB）。連結後の論理メッセージが"
+                "上限を超えると途中で flush され、継続行は見出しの"
+                "ない断片レコードとして届く。切り捨てフラグ"
+                "multiline_truncated はメタデータ側にだけ付くため、"
+                "メタデータを落とす出力では切れたこと自体が見えない"
+                "（5.2.2 実測: 上限200で21行1件が19レコードに分割、"
+                "警告1行のみ。0は無効化、未設定は既定2MB）。",
+                "最大のスタックトレース／論理メッセージより十分"
+                "大きくするか、メモリが許すなら 0（無効化）にする。"
+                "上限を残すなら multiline_truncated メタデータの"
+                "監視を付ける。",
+                "https://docs.fluentbit.io/manual/administration/"
+                "configuring-fluent-bit/yaml/service-section / "
+                + OWN_MEASUREMENT_0130,
+                FLUENT_APPLIES, "SERVICE"))
+
+    # F066: kafka input consumer identity / start position defaults.
+    # group_id unset falls back to "fluent-bit" in fluent-bit
+    # source, so unrelated deployments (or every DaemonSet node
+    # with a different intent) share one consumer group and split
+    # partitions between them. rdkafka.auto.offset.reset unset
+    # inherits librdkafka's largest/latest, so a new group or an
+    # expired offset silently skips everything already in the
+    # topic. Docs/source-based; no broker measurement.
+    for c in comps:
+        if c.kind != "input" or (c.get("name") or "").lower() != "kafka":
+            continue
+        group = (c.get("group_id") or "").strip()
+        if _is_placeholder(group):
+            continue
+        offset = (c.get("rdkafka.auto.offset.reset") or "").strip().lower()
+        group_default = group in ("", "fluent-bit")
+        offset_latest = offset in ("", "latest", "largest", "end")
+        if not group_default and not offset_latest:
+            continue
+        sev_k = "medium" if group_default else "low"
+        reasons = []
+        if group_default:
+            reasons.append(
+                "group_id " + ("未設定（既定 fluent-bit）" if not group
+                               else "=fluent-bit（既定値）")
+                + "のため、同じ既定値を使う無関係なデプロイ／"
+                  "ノードと同一コンシューマグループに入り、"
+                  "パーティションを取り合って想定外の宛先へ"
+                  "流れたり届かなかったりする")
+        if offset_latest:
+            reasons.append(
+                "rdkafka.auto.offset.reset "
+                + ("未設定（librdkafka 既定 largest/latest）"
+                   if not offset else f"={offset}")
+                + "のため、新規グループや offset 失効時に"
+                  "トピック内の既存メッセージを無言で読み飛ばす")
+        f.append(Finding(
+            "F066", sev_k,
+            "kafka 入力の group_id／offset 開始位置が既定値のまま",
+            "。".join(reasons) + "。",
+            "用途ごとに一意な group_id を明示し、履歴も読む"
+            "必要があるなら rdkafka.auto.offset.reset earliest、"
+            "末尾開始が仕様なら latest と明示して意図を残す。",
+            "https://docs.fluentbit.io/manual/pipeline/inputs/kafka / "
+            "https://docs.confluent.io/platform/current/clients/"
+            "confluent-kafka-dotnet/_site/api/"
+            "Confluent.Kafka.ConsumerConfig.html（auto.offset.reset "
+            "既定 largest）",
+            FLUENT_APPLIES, c.label))
 
     # F051: throttle filter at an extreme effective rate. Defaults
     # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely
