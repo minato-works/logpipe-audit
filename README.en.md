@@ -126,7 +126,7 @@ repos:
   to info with a note to treat them as high if the platform collects
   stdout as the production path.
 - Findings against intentional configurations can be suppressed with a
-  committed `.pipewatch.yaml` (auto-detected in the current directory,
+  committed `.logpipe-audit.yaml` (auto-detected in the current directory,
   `--config` to point elsewhere, `--no-config` to ignore it). Each entry
   names a rule, optionally one component, a **mandatory reason**, and an
   optional `expires` date after which the finding returns. Unknown
@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (86 + G001/G002)
+## Rules (90 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -264,6 +264,16 @@ exit 0, no warning, measured 0.64.0). V034 extreme
 object-store sinks >3600s low, >21600s medium; defaults
 1s/300s; kill/crash inside the unflushed window loses the
 batch; delivery delay measured 0.64.0).
+V035 dedupe `fields.match = []` (empty key matches empty key;
+1 of 5 distinct events delivered, no warning, measured 0.64.0,
+high) / `fields.ignore` containing identifying fields
+(message/id etc.) making a coarse key (medium; timestamp-only
+low, raised one notch with a huge `cache.num_events`).
+V036 sample `ratio_field`/`rate_field` missing or invalid
+(percent-style 10, 1/N form, non-numeric, ...) silently falls
+back to the static ratio/rate (static keep <=1% medium, <=10%
+low, else info; lowered one notch with `exclude`; measured
+0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -405,7 +415,15 @@ F052 routes without a default route (Direct Routing, 4.2+;
 unmatched records are dropped even with a match="*" output, and a
 condition-less route delivers nothing; measured 5.2.2, --dry-run
 passes, no warning; medium, suppress if selective routing is
-intentional).
+intentional). F053 routes.logs on a multi-signal input
+(opentelemetry etc.) silently drops metrics/traces
+(no signal route medium; routing them to the same output
+as logs does not rescue them, high; a separate OUTPUT
+instance per signal is required, measured 5.2.2) /
+F054 route destination typo / dangling output reference
+(accepted silently, records dropped; default-route typo
+high, plugin-name reference to an aliased output is also
+invalid; --dry-run passes, measured 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

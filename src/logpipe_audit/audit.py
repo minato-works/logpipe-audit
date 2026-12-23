@@ -846,6 +846,14 @@ def _vector_components_fallback(text: str):
                     record(current, "inputs",
                            (prev + "," if prev else "")
                            + _strip_quotes(item))
+                elif parent in ("fields.match", "fields.ignore"):
+                    # dedupe key lists in YAML block form; without this
+                    # a block-list ignore/match was invisible (V035/V019
+                    # missed detection, measured shape 2026-12-23).
+                    prev = current.props.get(parent, "")
+                    record(current, parent,
+                           (prev + "," if prev else "")
+                           + _strip_quotes(item))
                 elif parent == "routes" or parent.endswith(".routes"):
                     m = re.match(r"name\s*:\s*(.+)$", item)
                     if m:
@@ -1237,7 +1245,8 @@ def _parse_fluent_yaml(text: str):
     proc_entry = None           # current _processors entry being built
     routes_indent = None        # indent of an input's `routes:` key
     route_signal = None         # logs | any | metrics | traces
-    route_entry = None          # [signal, name, cond, default, rules]
+    route_entry = None          # [signal, name, cond, default, rules, [to]]
+    route_dest_block = False    # inside a block `outputs:` list
     route_entries = {}          # id(comp) -> [route_entry, ...]
 
     def add_merged(comp, props):
@@ -1333,6 +1342,11 @@ def _parse_fluent_yaml(text: str):
 
         m = re.match(r"([\w.]+)\s*:\s*(.*)$", body)
         if not m:
+            # Block destination list item under routes `outputs:`.
+            if route_dest_block and route_entry is not None and is_item:
+                dest = _strip_quotes(_strip_yaml_comment(body))
+                if dest:
+                    route_entry[5].append(dest)
             continue
         key = m.group(1).lower()
         value = _strip_yaml_comment(m.group(2)).strip()
@@ -1393,19 +1407,47 @@ def _parse_fluent_yaml(text: str):
                 route_signal = key
                 route_entry = None
             elif is_item and key == "name" and value:
-                route_entry = [route_signal or "", value, 0, 0, 0]
+                route_entry = [route_signal or "", value, 0, 0, 0, []]
+                route_dest_block = False
                 route_entries.setdefault(id(current), []).append(route_entry)
             elif route_entry is not None:
                 if key == "condition":
                     route_entry[2] = 1
                     if re.search(r"default\s*:\s*(true|on|yes)", value, re.I):
                         route_entry[3] = 1
-                    if "rules" in value:
+                    if "rules" in value and "rules: []" not in value \
+                            and "rules:[]" not in value:
                         route_entry[4] = 1
                 elif key == "default" and _truthy(value):
                     route_entry[3] = 1
                 elif key == "rules":
-                    route_entry[4] = 1
+                    # `rules: []` is a pure default route (measured
+                    # 5.2.2: delivers everything), not a rules route.
+                    if value.strip() != "[]":
+                        route_entry[4] = 1
+                elif key in ("to", "outputs"):
+                    # Destinations for F053/F054: inline
+                    # `to: {outputs: [err, all]}`, `outputs: [err]`,
+                    # or a block list under `outputs:`.
+                    mm = re.search(r"outputs\s*:\s*\[([^\]]*)\]",
+                                   raw_value)
+                    if mm:
+                        route_entry[5].extend(
+                            _strip_quotes(x.strip())
+                            for x in mm.group(1).split(",") if x.strip())
+                        route_dest_block = False
+                    elif key == "outputs" and value.startswith("["):
+                        route_entry[5].extend(
+                            _strip_quotes(x.strip())
+                            for x in value.strip("[]").split(",")
+                            if x.strip())
+                        route_dest_block = False
+                    elif key == "outputs" and not value:
+                        route_dest_block = True
+                    else:
+                        route_dest_block = False
+                else:
+                    route_dest_block = False
         else:
             # Nested block (processors:, condition:, ...): never a
             # component, never overwrites the owner's props. Record
@@ -1427,7 +1469,8 @@ def _parse_fluent_yaml(text: str):
         if entries:
             c.props["_routes"] = ";".join(
                 f"{sig}:{name}:cond={cond}:default={dflt}:rules={rules}"
-                for sig, name, cond, dflt, rules in entries)
+                f":to={','.join(dests)}"
+                for sig, name, cond, dflt, rules, dests in entries)
         for k, v in merged.get(id(c), {}).items():
             c.props.setdefault(k, v)  # explicit keys win over merges
     if env_map:
@@ -2442,6 +2485,16 @@ def _v018_findings(c: Component, comps, debug_sink: bool,
 
 VECTOR_SAMPLE = "https://vector.dev/docs/reference/configuration/transforms/sample/"
 VECTOR_THROTTLE = "https://vector.dev/highlights/2021-11-12-event-throttle-transform/"
+VECTOR_DEDUPE = "https://vector.dev/docs/reference/configuration/transforms/dedupe/"
+# Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
+# fields.match = [] passes validate and delivers 1 of 5 distinct
+# events with no warning (empty key == empty key); fields.ignore
+# containing message/id collapses distinct events the same way;
+# sample ratio_field/rate_field missing or invalid (0, negative,
+# >1 such as a percent-style 10, non-numeric, null) silently falls
+# back to the static ratio/rate with no warning.
+OWN_MEASUREMENT_DEDUPE_SAMPLE = (
+    "自社実測（2026-12-23、Vector 0.64.0 実バイナリ再現）")
 # Reproduced 2026-12-22 (20:30 session): Vector 0.64.0 dedupe with
 # fields.match = ["tenant"] and no tenant on any event passed only
 # the first of three distinct events (missing == missing counts as
@@ -2452,6 +2505,26 @@ VECTOR_THROTTLE = "https://vector.dev/highlights/2021-11-12-event-throttle-trans
 OWN_MEASUREMENT_DISCARD = "自社実測（2026-12-22、Vector 0.64.0 / Fluent Bit 5.2.2 実バイナリ再現）"
 _LOW_CARDINALITY = frozenset({"level", "severity", "status", "host",
                               "service", "env", "environment"})
+_IDENTIFYING_FIELDS = frozenset({
+    "message", "msg", "id", "event_id", "request_id", "trace_id",
+    "span_id", "uuid", "guid", "seq", "sequence"})
+_TIMESTAMP_FIELDS = frozenset({
+    "timestamp", "@timestamp", "ts", "time", "datetime", "date"})
+
+
+def _parse_field_list(raw):
+    """'["id", "message"]' / flattened "id,message" / "[]" -> list.
+
+    Returns None for placeholder values (effective list unknown).
+    """
+    if raw is None or _is_placeholder(raw):
+        return None
+    v = raw.strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1].strip()
+    if not v:
+        return []
+    return [x.strip().strip("\"'") for x in v.split(",") if x.strip()]
 
 
 def _v019_findings(c: Component) -> list[Finding]:
@@ -2466,12 +2539,48 @@ def _v019_findings(c: Component) -> list[Finding]:
     f: list[Finding] = []
     has_exclude = any(k == "exclude" or k.startswith("exclude.")
                       for k in c.props)
-    if ttype == "sample" and not has_exclude:
+    if ttype == "sample":
         ratio = _to_float(c.get("ratio"))
         rate = _to_float(c.get("rate"))
         keep = ratio if ratio is not None else (
             1.0 / rate if rate else None)
-        if keep is not None and 0 < keep <= 0.01:
+        field = c.get("ratio_field") or c.get("rate_field")
+        if field:
+            # V036: ratio_field/rate_field missing or invalid silently
+            # falls back to the static ratio/rate (measured 0.64.0:
+            # sr missing/0/-1/10/"abc"/null with static ratio=0.01
+            # delivered 1/100, no warning; rate_field rejects floats
+            # the same way). The static value is only a fallback, so
+            # V019 must not report it as the effective keep rate.
+            if keep is not None and 0 < keep <= 0.01:
+                sev = "medium"
+            elif keep is not None and 0 < keep <= 0.10:
+                sev = "low"
+            else:
+                sev = "info"
+            if has_exclude:
+                sev = {"medium": "low", "low": "info"}.get(sev, sev)
+            fname = "ratio_field" if c.get("ratio_field") else "rate_field"
+            f.append(Finding(
+                "V036", sev,
+                "sample の " + fname + " 無効時に静的値へ無言フォールバック",
+                fname + " の値が欠落・無効（ratio_field は (0,1] の数値"
+                "のみ有効で、0・負・百分率形式の10・1/N形式の100・非数値・"
+                "null は全て無効。rate_field は正の整数のみで浮動小数も"
+                "無効）だと、警告なしで静的 ratio/rate にフォールバック"
+                "する（0.64.0 実測: 静的 ratio=0.01 でフィールド欠落・"
+                "sr=10 とも 100件中1件のみ配送）。上流のフィールド名変更や"
+                "形式変更で保持率が静的値に落ちても気づけない。"
+                + (f"静的保持率は約{keep:.2%}のため、フォールバック時は"
+                   "ほぼ全量が消える。" if sev == "medium" else ""),
+                "上流で " + fname + " が全イベントに正しい形式で付く保証"
+                "（remap の既定値代入等）を確認し、静的値はフォールバック"
+                "として安全側に置く。破棄メトリクス"
+                "（component_discarded_events_total）を監視する。",
+                VECTOR_SAMPLE + "（ratio_field / rate_field）／"
+                + OWN_MEASUREMENT_DEDUPE_SAMPLE,
+                VECTOR_APPLIES, c.label))
+        elif not has_exclude and keep is not None and 0 < keep <= 0.01:
             f.append(Finding(
                 "V019", "medium" if keep <= 0.001 else "low",
                 "sample の保持率が極端に小さい",
@@ -2503,9 +2612,60 @@ def _v019_findings(c: Component) -> list[Finding]:
                 VECTOR_THROTTLE + "（threshold / window_secs）",
                 VECTOR_APPLIES, c.label))
     elif ttype == "dedupe":
-        match_raw = c.get("fields.match") or ""
-        match = [x.strip().strip("\"'") for x in
-                 match_raw.strip("[]").split(",") if x.strip()]
+        match = _parse_field_list(c.get("fields.match"))
+        ignore = _parse_field_list(c.get("fields.ignore"))
+        cache_n = _to_float(c.get("cache.num_events"))
+        cache_note = ""
+        if cache_n and cache_n >= 1_000_000:
+            cache_note = (f"cache.num_events={cache_n:g}（既定5000）と"
+                          "巨大なため、抑制が長期間続くうえメモリも"
+                          "圧迫する（1億件設定で最大RSS約212MBを実測）。")
+        if "fields.match" in c.props and match == []:
+            # V035: explicit empty match list. Measured 0.64.0:
+            # validate passes, 1 of 5 distinct events delivered,
+            # no warning (empty key equals empty key).
+            f.append(Finding(
+                "V035", "high",
+                "dedupe の fields.match が空リストで全イベントが重複扱い",
+                "fields.match = [] では重複判定キーが空になり、全イベント"
+                "が「空キー同士＝一致」で重複扱いされる。0.64.0 実測では"
+                "validate を通過し、異なる5件中1件のみ配送・警告なし"
+                "だった。キャッシュ（既定5000件）に残る間、後続はほぼ"
+                "全て消える。",
+                "識別子として十分なフィールドを fields.match に指定する。"
+                "「最初の1件だけ通す」意図なら理由を記録して抑制する。",
+                VECTOR_DEDUPE + "（fields.match）／"
+                + OWN_MEASUREMENT_DEDUPE_SAMPLE,
+                VECTOR_APPLIES, c.label))
+        elif ignore:
+            # V035: ignore-mode coarse key. Measured 0.64.0:
+            # ignore=[timestamp,message,id] delivered 1/5 distinct
+            # events; ignore=[timestamp] alone permanently suppresses
+            # repeated identical messages (heartbeat) while cached.
+            lowered = [x.lower().lstrip(".") for x in ignore]
+            identifying = [x for x in lowered
+                           if x in _IDENTIFYING_FIELDS]
+            ts_only = all(x in _TIMESTAMP_FIELDS for x in lowered)
+            if identifying or ts_only:
+                sev = "medium" if identifying else "low"
+                if cache_note and sev == "low":
+                    sev = "medium"
+                f.append(Finding(
+                    "V035", sev,
+                    "dedupe の fields.ignore でキーが粗くなり別イベントが潰れる",
+                    f"fields.ignore = {ignore} は指定以外全フィールドで"
+                    "比較する方式のため、識別フィールドを無視すると残りの"
+                    "低カーディナリティ項目だけで一致判定になる。0.64.0 "
+                    "実測では ignore=[timestamp,message,id] で異なる5件中"
+                    "1件のみ配送・警告なし、ignore=[timestamp] のみでも"
+                    "同一 message の繰り返し（heartbeat 等）がキャッシュに"
+                    "残る限り二度と通らなかった。" + cache_note,
+                    "上流 remap で一意キーを付与して fields.match 方式に"
+                    "寄せるか、ignore から識別フィールドを外す。意図的な"
+                    "集約なら理由を記録して抑制し、破棄メトリクスを監視する。",
+                    VECTOR_DEDUPE + "（fields.ignore / cache.num_events）／"
+                    + OWN_MEASUREMENT_DEDUPE_SAMPLE,
+                    VECTOR_APPLIES, c.label))
         if match:
             low_card = len(match) == 1 and match[0].lower() \
                 in _LOW_CARDINALITY
@@ -4633,10 +4793,10 @@ def _audit_fluent_components(comps) -> list[Finding]:
             continue
         entries = []
         for part in c.props["_routes"].split(";"):
-            m = re.match(r"(\w*):(.*):cond=(\d):default=(\d):rules=(\d)$",
-                         part)
+            m = re.match(r"(\w*):(.*):cond=(\d):default=(\d):rules=(\d)"
+                         r"(?::to=(.*))?$", part)
             if m and m.group(1) in ("logs", "any", ""):
-                entries.append(m.groups())
+                entries.append(m.groups()[:5])
         if not entries:
             continue
         if any(d == "1" and r == "0" for _, _, _, d, r in entries):
@@ -4648,7 +4808,10 @@ def _audit_fluent_components(comps) -> list[Finding]:
                      "実測では何も配送されなかった。")
         elif any(d == "1" for _, _, _, d, _ in entries):
             extra = ("default: true に rules が併記されたルートは純粋な"
-                     "catch-all ではない。")
+                     "catch-all ではなく「他ルート未一致かつ rules 一致」"
+                     "の積集合として振る舞い、rules に一致しない未一致分が"
+                     "消える（5.2.2 実測: INFO 5件破棄・警告なし）。"
+                     "rules を外すか純 default を別に足すこと。")
         f.append(Finding(
             "F052", "medium",
             "routes に default ルートがなく未一致レコードが消える",
@@ -4666,6 +4829,132 @@ def _audit_fluent_components(comps) -> list[Finding]:
             + OWN_MEASUREMENT_ROUTES,
             "Fluent Bit >=4.2（routes 導入、YAML 設定。5.2.2 実測）",
             c.label))
+
+    # F053/F054: route signal coverage and destination validity.
+    # Measured on 5.2.2 (2026-12-23): with routes.logs present on a
+    # multi-signal input, metrics/traces vanish silently (OTLP POST
+    # still returns 201) unless each signal routes to a *separate*
+    # output instance than the logs route -- writing all three signal
+    # routes to the same output does not rescue them, and a match="*"
+    # output does not either. A route destination naming no output
+    # alias (and no alias-less output plugin) is accepted silently:
+    # records routed there are dropped, --dry-run passes.
+    outputs = [c for c in comps if c.kind == "output"]
+    valid_dests = set()
+    for o in outputs:
+        alias = o.get("alias")
+        if alias:
+            valid_dests.add(alias)
+        elif o.get("name"):
+            # Plugin-name reference is valid only for alias-less
+            # outputs (measured: with aliases present, `to: file`
+            # dropped the records).
+            valid_dests.add(o.get("name"))
+    for c in comps:
+        if c.kind != "input" or not c.props.get("_routes"):
+            continue
+        routes = []
+        for part in c.props["_routes"].split(";"):
+            m = re.match(r"(\w*):(.*):cond=(\d):default=(\d):rules=(\d)"
+                         r"(?::to=(.*))?$", part)
+            if m:
+                dests = [d for d in (m.group(6) or "").split(",") if d]
+                routes.append((m.group(1), m.group(2), m.group(4) == "1",
+                               dests))
+        if not routes:
+            continue
+        # F054: destination typo / dangling reference.
+        if outputs:
+            tag = c.get("tag")
+            tag_rescued = bool(tag) and not _is_placeholder(tag) and any(
+                o.get("match") and not _is_placeholder(o.get("match"))
+                and _glob_intersects(tag, o.get("match"))
+                for o in outputs)
+            for sig, name, is_default, dests in routes:
+                for dest in dests:
+                    if dest in valid_dests or _is_placeholder(dest):
+                        continue
+                    only = sum(1 for r in routes if r[0] == sig) == 1
+                    has_other_valid = any(
+                        d in valid_dests
+                        for r in routes if r[1] != name for d in r[3])
+                    if is_default and has_other_valid:
+                        sev = "high"
+                    elif only and not tag_rescued:
+                        sev = "high"
+                    elif only and tag_rescued:
+                        sev = "low"
+                    else:
+                        sev = "medium"
+                    f.append(Finding(
+                        "F054", sev,
+                        "routes の宛先が存在しない出力参照",
+                        f"ルート {name} の宛先 {dest} は監査対象内のどの"
+                        "出力 alias にも、alias なし出力のプラグイン名にも"
+                        "一致しない。存在しない宛先は警告なく受理され、"
+                        "そこへルーティングされたレコードは破棄される"
+                        "（5.2.2 実測: default 宛先 typo で INFO 5件破棄・"
+                        "--dry-run 通過・警告なし。alias あり出力への"
+                        "プラグイン名参照も無効）。",
+                        "宛先を実在する alias（または alias なし出力の"
+                        "プラグイン名）に直す。出力が別ファイルにあるなら"
+                        "そのファイルも一緒に監査する。",
+                        FLUENT_ROUTES + "（Direct Routing）／"
+                        + OWN_MEASUREMENT_ROUTES,
+                        "Fluent Bit >=4.2（routes 導入、YAML 設定。5.2.2 実測）",
+                        c.label))
+        # F053: metrics/traces silently dropped beside routes.logs.
+        iname = (c.get("name") or "").lower()
+        signals = {"opentelemetry": ("metrics", "traces"),
+                   "node_exporter_metrics": ("metrics",)}.get(iname)
+        logs_routes = [r for r in routes if r[0] == "logs"]
+        if not signals or not logs_routes:
+            continue
+        logs_dests = {d for r in logs_routes for d in r[3]}
+        missing, same_dest = [], []
+        for sig in signals:
+            sig_routes = [r for r in routes if r[0] == sig]
+            if not sig_routes:
+                missing.append(sig)
+            else:
+                dests = {d for r in sig_routes for d in r[3]}
+                if dests and not (dests - logs_dests) \
+                        and not any(_is_placeholder(d) for d in dests):
+                    same_dest.append(sig)
+        if same_dest:
+            f.append(Finding(
+                "F053", "high",
+                "routes の metrics/traces が logs と同一出力宛で消える",
+                f"{'/'.join(same_dest)} ルートの宛先が logs ルートと"
+                "同一出力のため、その信号は配送されず無言で消える"
+                "（5.2.2 実測: 全信号ルートを同一出力宛に書いても"
+                "metrics/traces は0件、OTLP 送信側には 201 が返る。"
+                "信号ごとに別 OUTPUT インスタンスへ分けた場合のみ"
+                "配送された）。",
+                "信号ごとに別 OUTPUT インスタンスを用意してルートを"
+                "分ける（match がタグを覆うことも確認。metrics/traces"
+                " ルートは match を迂回しない）。または入力インスタンス"
+                "を信号ごとに分ける。",
+                FLUENT_ROUTES + "（Direct Routing）／"
+                + OWN_MEASUREMENT_ROUTES,
+                "Fluent Bit >=4.2（routes 導入、YAML 設定。5.2.2 実測）",
+                c.label))
+        if missing:
+            f.append(Finding(
+                "F053", "medium",
+                "routes.logs のみで metrics/traces が消える",
+                f"この {iname} 入力には routes.logs があるが "
+                f"{'/'.join(missing)} ルートがない。routes.logs が"
+                "存在すると他信号は match=\"*\" の出力があっても救済"
+                "されず無言で消える（5.2.2 実測: OTLP metrics/traces "
+                "0件・警告なし、node_exporter_metrics でも0行）。",
+                "その信号も使うなら信号ごとに別 OUTPUT インスタンスへの"
+                "ルートを追加する。logs 専用運用が意図的なら理由を"
+                "記録して抑制する。",
+                FLUENT_ROUTES + "（Direct Routing）／"
+                + OWN_MEASUREMENT_ROUTES,
+                "Fluent Bit >=4.2（routes 導入、YAML 設定。5.2.2 実測）",
+                c.label))
 
     # F017: rewrite_tag / multiline (Buffer on) re-emit records through
     # an internal emitter input whose storage defaults to memory

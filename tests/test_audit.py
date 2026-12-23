@@ -4107,3 +4107,173 @@ class TestThrottleRoutes20261223(unittest.TestCase):
             f = fb(routes)
             self.assertEqual(
                 [x.severity for x in f if x.rule == "F052"], want, routes)
+
+
+class TestDedupeSample20261223(unittest.TestCase):
+    """V035/V036 measured on Vector 0.64.0, session 2026-12-23 20:30."""
+
+    def _vector(self, transform_body):
+        text = ("[sources.in]\ntype = \"stdin\"\n"
+                "[transforms.t]\ntype = \"" + transform_body[0] + "\"\n"
+                "inputs = [\"in\"]\n" + transform_body[1]
+                + "[sinks.out]\ntype = \"console\"\n"
+                "inputs = [\"t\"]\n")
+        return audit(text)[1]
+
+    def test_dedupe_empty_match_high(self):
+        f = self._vector(("dedupe", "fields.match = []\n"))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V035"], ["high"])
+
+    def test_dedupe_match_id_no_v035(self):
+        f = self._vector(("dedupe", 'fields.match = ["id"]\n'))
+        self.assertEqual([x for x in f if x.rule == "V035"], [])
+
+    def test_dedupe_ignore_identifying_medium(self):
+        f = self._vector(
+            ("dedupe", 'fields.ignore = ["timestamp", "message", "id"]\n'))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V035"], ["medium"])
+
+    def test_dedupe_ignore_timestamp_only_low(self):
+        f = self._vector(("dedupe", 'fields.ignore = ["timestamp"]\n'))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V035"], ["low"])
+
+    def test_dedupe_ignore_timestamp_huge_cache_medium(self):
+        f = self._vector(
+            ("dedupe",
+             'fields.ignore = ["timestamp"]\ncache.num_events = 10000000\n'))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V035"], ["medium"])
+
+    def test_sample_ratio_field_fallback_medium_no_v019(self):
+        f = self._vector(
+            ("sample", 'ratio = 0.01\nratio_field = "sr"\n'))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V036"], ["medium"])
+        self.assertEqual([x for x in f if x.rule == "V019"], [])
+
+    def test_sample_ratio_field_safe_static_info(self):
+        f = self._vector(
+            ("sample", 'ratio = 1.0\nratio_field = "sr"\n'))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V036"], ["info"])
+
+    def test_sample_rate_field_fallback_low(self):
+        f = self._vector(
+            ("sample", 'rate = 20\nrate_field = "rf"\n'))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V036"], ["low"])
+
+    def test_sample_static_extreme_still_v019(self):
+        f = self._vector(("sample", "ratio = 0.001\n"))
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V019"], ["medium"])
+        self.assertEqual([x for x in f if x.rule == "V036"], [])
+
+    def test_dedupe_yaml_block_list_ignore(self):
+        text = ("sources:\n  in:\n    type: stdin\n"
+                "transforms:\n  d:\n    type: dedupe\n"
+                "    inputs: [in]\n    fields:\n      ignore:\n"
+                "        - timestamp\n        - message\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [d]\n")
+        f = audit(text)[1]
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V035"], ["medium"])
+
+
+class TestRoutesSignalDest20261223(unittest.TestCase):
+    """F053/F054 measured on Fluent Bit 5.2.2, session 2026-12-23 20:30."""
+
+    def _fb(self, inp, outputs):
+        text = ("service:\n  flush: 1\n"
+                "pipeline:\n  inputs:\n" + inp
+                + "  outputs:\n" + outputs)
+        return audit(text)[1]
+
+    _OUT = ("    - name: stdout\n      alias: err\n"
+            '      match: "x.*"\n'
+            "    - name: stdout\n      alias: all\n"
+            '      match: "*"\n')
+
+    def test_otlp_logs_route_only_medium(self):
+        inp = ("    - name: opentelemetry\n      tag: otlp.logs\n"
+               "      routes:\n        logs:\n"
+               "          - name: default_logs\n"
+               "            condition: {default: true}\n"
+               "            to: {outputs: [all]}\n")
+        f = self._fb(inp, self._OUT)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F053"], ["medium"])
+
+    def test_otlp_all_signals_same_output_high(self):
+        routes = ""
+        for sig in ("logs", "metrics", "traces"):
+            routes += (f"        {sig}:\n"
+                       f"          - name: default_{sig}\n"
+                       "            condition: {default: true}\n"
+                       "            to: {outputs: [all]}\n")
+        inp = ("    - name: opentelemetry\n      tag: otlp.logs\n"
+               "      routes:\n" + routes)
+        f = self._fb(inp, self._OUT)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F053"], ["high"])
+
+    def test_otlp_separate_outputs_no_f053(self):
+        out = self._OUT + ("    - name: stdout\n      alias: met\n"
+                           '      match: "*"\n'
+                           "    - name: stdout\n      alias: trc\n"
+                           '      match: "*"\n')
+        routes = ""
+        for sig, dest in (("logs", "all"), ("metrics", "met"),
+                          ("traces", "trc")):
+            routes += (f"        {sig}:\n"
+                       f"          - name: default_{sig}\n"
+                       "            condition: {default: true}\n"
+                       f"            to: {{outputs: [{dest}]}}\n")
+        inp = ("    - name: opentelemetry\n      tag: otlp.logs\n"
+               "      routes:\n" + routes)
+        f = self._fb(inp, out)
+        self.assertEqual([x for x in f if x.rule == "F053"], [])
+
+    def test_route_dest_typo_default_high(self):
+        inp = ("    - name: dummy\n      tag: app.logs\n"
+               "      routes:\n        logs:\n"
+               "          - name: error_logs\n"
+               "            condition:\n              op: and\n"
+               '              rules: [{field: "$level", op: eq, '
+               'value: "ERROR"}]\n'
+               "            to: {outputs: [err]}\n"
+               "          - name: default_logs\n"
+               "            condition: {default: true}\n"
+               "            to: {outputs: [al]}\n")
+        f = self._fb(inp, self._OUT)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F054"], ["high"])
+
+    def test_route_dest_block_list_valid(self):
+        inp = ("    - name: dummy\n      tag: app.logs\n"
+               "      routes:\n        logs:\n"
+               "          - name: default_logs\n"
+               "            condition: {default: true}\n"
+               "            to:\n              outputs:\n"
+               "                - all\n")
+        f = self._fb(inp, self._OUT)
+        self.assertEqual([x for x in f if x.rule == "F054"], [])
+
+    def test_route_dest_plugin_name_with_alias_invalid(self):
+        inp = ("    - name: dummy\n      tag: app.logs\n"
+               "      routes:\n        logs:\n"
+               "          - name: error_logs\n"
+               "            condition:\n              op: and\n"
+               '              rules: [{field: "$level", op: eq, '
+               'value: "ERROR"}]\n'
+               "            to: {outputs: [err]}\n"
+               "          - name: default_logs\n"
+               "            condition: {default: true}\n"
+               "            to: {outputs: [stdout]}\n")
+        f = self._fb(inp, self._OUT)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F054"], ["high"])

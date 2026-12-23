@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（86件＋G001/G002）
+## ルール（90件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -193,6 +193,14 @@ V034 batch.timeout_secs 極端値（リアルタイム系は60秒超 low・
 600秒超 medium、オブジェクトストレージ系は3600秒超 low・
 21600秒超 medium。既定は1秒／300秒。未 flush ウィンドウ内の
 kill/クラッシュで消える。配送遅延を0.64.0実測）
+V035 dedupe の fields.match=[]（空キー一致で異なる5件中1件のみ
+配送・警告なしを0.64.0実測、high）／fields.ignore に識別
+フィールド（message/id等）を含む粗キー（medium、timestamp
+のみは low、cache.num_events 巨大で一段上げ）
+V036 sample の ratio_field/rate_field が欠落・無効（百分率形式
+10・1/N形式・非数値等）だと静的 ratio/rate へ無言フォールバック
+（静的保持率1%以下 medium・10%以下 low・他 info、exclude で
+一段下げ。0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -318,6 +326,13 @@ F052 routes に default ルートなし（4.2+ の Direct Routing。
 条件未一致レコードは match="*" の OUTPUT があっても救済されず
 破棄、condition 無しルートも何も配送しない。--dry-run 通過・
 警告なしを5.2.2実測、medium。意図的選別なら抑制）
+F053 多信号入力（opentelemetry 等）に routes.logs があると
+metrics/traces が無言破棄（信号ルートが無い medium、logs と
+同一出力宛に書いても救済されず high。別 OUTPUT インスタンス
+必須を5.2.2実測） /
+F054 routes の宛先 typo・存在しない出力参照（警告なく受理され
+破棄。default 宛先 typo 等 high、alias あり出力へのプラグイン
+名参照も無効。--dry-run 通過を5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
