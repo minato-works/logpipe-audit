@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (84 + G001/G002)
+## Rules (86 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -395,6 +395,17 @@ F050 small es `buffer_size` (the buffer that reads the
 full-batch retry, discard at `Retry_Limit`, while 512k
 succeeded in one request; <4096 high, <=64KiB medium,
 <512KiB low).
+F051 throttle filter at an extreme rate (defaults
+Rate=1/Interval=1/Window=5, so merely adding the filter caps the
+matched stream at ~1 record/sec and drops the excess; a non-numeric
+Rate silently falls back to 1; measured 5.2.2: 5 of 20 delivered,
+no warning; <=1/min or unset/invalid Rate with Match * is medium,
+Print_Status downgrades one step) /
+F052 routes without a default route (Direct Routing, 4.2+;
+unmatched records are dropped even with a match="*" output, and a
+condition-less route delivers nothing; measured 5.2.2, --dry-run
+passes, no warning; medium, suppress if selective routing is
+intentional).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

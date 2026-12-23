@@ -3833,6 +3833,7 @@ class TestRemoveAfterAndEsDrop20261223(unittest.TestCase):
         self.assertEqual(
             [x.severity for x in f if x.rule == "F011"], ["high"])
 
+
 class TestFramingOtelTagEsIndex20261223(unittest.TestCase):
     """V030/F048/F049 (2026-12-23 16:30, measured)."""
 
@@ -4022,3 +4023,87 @@ class TestTextCodecBatchTimeout(unittest.TestCase):
             self.assertEqual(
                 [x.severity for x in f if x.rule == "V034"], want,
                 sink_type + " " + timeout)
+
+
+class TestThrottleRoutes20261223(unittest.TestCase):
+    """F051/F052 (2026-12-23 19:30, measured on Fluent Bit 5.2.2):
+    throttle defaults Rate=1/Interval=1 (20 records -> 5 delivered,
+    Rate=abc falls back to 1, no warning); direct routes without a
+    condition.default route drop unmatched records even with a
+    match="*" output, and a condition-less route delivers nothing."""
+
+    def _fb(self, filter_lines="", match="*"):
+        text = ("service:\n  flush: 1\n"
+                "pipeline:\n"
+                "  inputs:\n"
+                "    - name: dummy\n"
+                "      tag: app.logs\n"
+                "  filters:\n"
+                "    - name: throttle\n"
+                f'      match: "{match}"\n'
+                + filter_lines
+                + "  outputs:\n"
+                "    - name: stdout\n"
+                '      match: "*"\n')
+        return audit(text)[1]
+
+    def test_throttle_filter_extreme(self):
+        cases = [
+            ("", "*", ["medium"]),                     # default Rate=1
+            ("      rate: abc\n", "*", ["medium"]),   # invalid -> 1
+            ("      rate: 1\n      interval: 60s\n", "*", ["medium"]),
+            ("      rate: 1\n      interval: 60s\n", "noisy.*", ["low"]),
+            ("      rate: 1\n      interval: 1s\n", "*", ["low"]),
+            ("      rate: 1\n      interval: 1s\n"
+             "      print_status: true\n", "*", ["info"]),
+            ("      rate: 1000\n      interval: 1s\n", "*", []),
+            ("      rate: 60\n      interval: 1m\n", "*", ["low"]),
+        ]
+        for lines, match, want in cases:
+            f = self._fb(lines, match)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "F051"], want,
+                lines + " / " + match)
+        classic = ("[INPUT]\n    Name tail\n    Path /var/log/a.log\n"
+                   "    Tag app\n[FILTER]\n    Name throttle\n"
+                   "    Match *\n[OUTPUT]\n    Name stdout\n"
+                   "    Match *\n")
+        self.assertEqual(
+            [x.severity for x in audit(classic)[1] if x.rule == "F051"],
+            ["medium"])
+
+    def test_routes_without_default(self):
+        def fb(routes):
+            text = ("service:\n  flush: 1\n"
+                    "pipeline:\n"
+                    "  inputs:\n"
+                    "    - name: dummy\n"
+                    "      tag: app.logs\n"
+                    "      routes:\n"
+                    "        logs:\n"
+                    + routes
+                    + "  outputs:\n"
+                    "    - name: stdout\n"
+                    "      alias: err\n"
+                    '      match: "x.*"\n'
+                    "    - name: stdout\n"
+                    "      alias: all\n"
+                    '      match: "*"\n')
+            return audit(text)[1]
+        cond = ("          - name: error_logs\n"
+                "            condition:\n"
+                "              op: and\n"
+                '              rules: [{field: "$level", op: eq, '
+                'value: "ERROR"}]\n'
+                "            to: {outputs: [err]}\n")
+        default = ("          - name: default_logs\n"
+                   "            condition: {default: true}\n"
+                   "            to: {outputs: [all]}\n")
+        uncond = ("          - name: all_logs\n"
+                  "            to: {outputs: [all]}\n")
+        for routes, want in [(cond, ["medium"]),
+                             (cond + default, []),
+                             (uncond, ["medium"])]:
+            f = fb(routes)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "F052"], want, routes)

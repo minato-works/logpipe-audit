@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（84件＋G001/G002）
+## ルール（86件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -309,6 +309,15 @@ F050 es buffer_size が小さい（_bulk 応答を読むバッファ。8k＋
 約27kB の errors:false 応答でも http_do=-1 で全体リトライ→
 Retry_Limit 到達で破棄、512k では1回で成功を5.2.2実測。
 4096未満 high、64KiB以下 medium、512KiB未満 low）
+F051 throttle フィルタの許容レート極小（既定 Rate=1/Interval=1/
+Window=5 で、付けるだけで対象全体が約1件/秒に制限され超過分が
+破棄される。Rate 非数値も既定1に無言フォールバック。20件中5件
+配送・警告なしを5.2.2実測。1件/分以下または Rate 未設定・非数値は
+Match * で medium、Print_Status 有効で一段下げ） /
+F052 routes に default ルートなし（4.2+ の Direct Routing。
+条件未一致レコードは match="*" の OUTPUT があっても救済されず
+破棄、condition 無しルートも何も配送しない。--dry-run 通過・
+警告なしを5.2.2実測、medium。意図的選別なら抑制）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

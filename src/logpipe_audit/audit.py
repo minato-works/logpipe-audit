@@ -429,6 +429,23 @@ OWN_MEASUREMENT_TEXT_CODEC = ("自社実測（2026-12-23、Vector 0.64.0 "
 # (aws_s3/azure_blob/gcp_cloud_storage/webhdfs) =300.
 OWN_MEASUREMENT_BATCH = ("自社実測（2026-12-23、Vector 0.64.0 "
                          "実バイナリ再現）")
+# Measured 2026-12-23 (19:30 session), Fluent Bit 5.2.2 dummy input:
+# throttle filter defaults are Rate=1, Interval=1, Window=5 (Print_Status
+# shows "limit is 1.00 per 1 with window size of 5"); 20 records in ~1s
+# delivered only 5, Rate=1000/Interval=1s delivered 20. Rate=abc also
+# falls back to the default 1 with no warning; --dry-run passes.
+# Direct routes (4.2+, YAML only): a routes.logs condition eq ERROR
+# delivered ERROR to the routed output, dropped INFO silently even with
+# a separate match="*" output (routes bypass tag routing), a
+# condition.default=true route caught INFO, and a route with no
+# condition at all delivered nothing. --dry-run passes throughout.
+OWN_MEASUREMENT_THROTTLE = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                            "実バイナリ再現）")
+OWN_MEASUREMENT_ROUTES = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_THROTTLE = ("https://docs.fluentbit.io/manual/pipeline/filters/"
+                   "throttle")
+FLUENT_ROUTES = "https://fluentbit.io/announcements/v4.2.0/"
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -1218,6 +1235,10 @@ def _parse_fluent_yaml(text: str):
     item_indent = None          # indent of `- ` items in this section
     merged: dict = {}           # id(comp) -> props from `<<:` merges
     proc_entry = None           # current _processors entry being built
+    routes_indent = None        # indent of an input's `routes:` key
+    route_signal = None         # logs | any | metrics | traces
+    route_entry = None          # [signal, name, cond, default, rules]
+    route_entries = {}          # id(comp) -> [route_entry, ...]
 
     def add_merged(comp, props):
         merged.setdefault(id(comp), {}).update(props)
@@ -1347,6 +1368,8 @@ def _parse_fluent_yaml(text: str):
             current = Component(kind, "", {})
             comps.append(current)
             proc_entry = None
+            routes_indent = None
+            route_entry = None
             if value and not (value.startswith("{")
                               and not value.startswith("{{")):
                 current.props[key] = value
@@ -1356,9 +1379,33 @@ def _parse_fluent_yaml(text: str):
         direct = item_indent is not None and indent <= item_indent + 2
         if direct:
             proc_entry = None
+            routes_indent = indent if key == "routes" and not value else None
+            route_signal = None
+            route_entry = None
             if value and not (value.startswith("{")
                               and not value.startswith("{{")):
                 current.props[key] = value
+        elif routes_indent is not None and indent > routes_indent:
+            # Direct routes (F052): record signal/name/condition shape;
+            # route items are not processors or components.
+            if not is_item and key in ("logs", "any", "metrics", "traces") \
+                    and indent <= routes_indent + 2:
+                route_signal = key
+                route_entry = None
+            elif is_item and key == "name" and value:
+                route_entry = [route_signal or "", value, 0, 0, 0]
+                route_entries.setdefault(id(current), []).append(route_entry)
+            elif route_entry is not None:
+                if key == "condition":
+                    route_entry[2] = 1
+                    if re.search(r"default\s*:\s*(true|on|yes)", value, re.I):
+                        route_entry[3] = 1
+                    if "rules" in value:
+                        route_entry[4] = 1
+                elif key == "default" and _truthy(value):
+                    route_entry[3] = 1
+                elif key == "rules":
+                    route_entry[4] = 1
         else:
             # Nested block (processors:, condition:, ...): never a
             # component, never overwrites the owner's props. Record
@@ -1376,6 +1423,11 @@ def _parse_fluent_yaml(text: str):
                     current.props["_processors"] += \
                         f"|value_unquoted_numeric={raw_value}"
     for c in comps:
+        entries = route_entries.get(id(c))
+        if entries:
+            c.props["_routes"] = ";".join(
+                f"{sig}:{name}:cond={cond}:default={dflt}:rules={rules}"
+                for sig, name, cond, dflt, rules in entries)
         for k, v in merged.get(id(c), {}).items():
             c.props.setdefault(k, v)  # explicit keys win over merges
     if env_map:
@@ -4506,6 +4558,114 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_KAFKA + "（rdkafka.{property}）／"
                     + LIBRDKAFKA_CONFIG + "（message.timeout.ms）",
                     FLUENT_APPLIES, c.label))
+
+    # F051: throttle filter at an extreme effective rate. Defaults
+    # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely
+    # adding the filter caps the matched stream at ~1 record/sec and
+    # drops the excess with no dropped-side output; a non-numeric Rate
+    # silently falls back to 1. Intentional rate limiting is legitimate,
+    # so only extreme rates (or the unset-Rate trap) are flagged.
+    for c in comps:
+        if c.kind != "filter" or (c.get("name") or "").lower() != "throttle":
+            continue
+        rate_raw = c.get("rate")
+        interval_raw = c.get("interval")
+        if _is_placeholder(rate_raw) or _is_placeholder(interval_raw):
+            f.append(Finding(
+                "F051", "info", "throttle の Rate/Interval はプレースホルダ",
+                "実効レート不明。Rate 未設定・非数値では既定1（Interval "
+                "既定1）に落ち、対象ストリームが約1件/秒に制限されて"
+                "超過分が破棄される（5.2.2 実測）。展開後の値を確認する"
+                "こと。",
+                "展開後の Rate/Interval が想定流量に見合うか確認する。",
+                FLUENT_THROTTLE + "（Rate / Interval）／"
+                + OWN_MEASUREMENT_THROTTLE, FLUENT_APPLIES, c.label))
+            continue
+        rate = _to_float(rate_raw)
+        rate_unset = rate_raw is None
+        rate_invalid = rate_raw is not None and rate is None
+        if rate is None:
+            rate = 1.0  # measured default / invalid fallback
+        interval = 1.0
+        if interval_raw:
+            m = re.fullmatch(r"([0-9.]+)\s*(s|sec|m|min|h)?",
+                             interval_raw.strip().lower())
+            if m:
+                interval = float(m.group(1)) * {
+                    None: 1, "s": 1, "sec": 1, "m": 60, "min": 60,
+                    "h": 3600}[m.group(2)]
+        eff = rate / interval if interval > 0 else None
+        if eff is None or eff > 1:
+            continue
+        match_all = (c.get("match") or "").strip().strip("\"'") in ("*", "")
+        if eff <= 1 / 60:
+            sev = "medium" if match_all else "low"
+        elif rate_unset or rate_invalid:
+            sev = "medium" if match_all else "low"
+        else:
+            sev = "low" if match_all else "info"
+        if _truthy(c.get("print_status") or ""):
+            sev = {"medium": "low", "low": "info"}.get(sev, sev)
+        why = ("Rate 未設定のため既定1が効いている" if rate_unset else
+               "Rate が非数値のため既定1に落ちている" if rate_invalid else
+               f"Rate={rate:g} / Interval={interval_raw or '1（既定）'}")
+        f.append(Finding(
+            "F051", sev, "throttle フィルタの許容レートが極端に小さい",
+            f"{why}ため、対象タグ全体で約{eff:g}件/秒しか通らず超過分は"
+            "破棄される（落ちた側の出力はない）。5.2.2 実測では既定の"
+            "まま（Rate=1/Interval=1/Window=5）20件中5件しか配送され"
+            "ず、警告も出なかった。障害時に流量が増えるほど、要る"
+            "ログの大半がここで消える形になる。Print_Status 既定"
+            "false では破棄がログにも出ない。",
+            "想定流量に見合う Rate/Interval を明示する。意図的な制限"
+            "なら Match を騒がしいタグに絞り、Print_Status と破棄"
+            "メトリクスで可視化する。",
+            FLUENT_THROTTLE + "（Rate / Interval / Window）／"
+            + OWN_MEASUREMENT_THROTTLE, FLUENT_APPLIES, c.label))
+
+    # F052: direct routes without a pure default route. Measured on
+    # 5.2.2: unmatched records are dropped even when a separate
+    # match="*" output exists (routes bypass tag routing), a route
+    # with no condition delivers nothing, and --dry-run passes.
+    # Intentional selective routing is legitimate, hence medium.
+    for c in comps:
+        if c.kind != "input" or not c.props.get("_routes"):
+            continue
+        entries = []
+        for part in c.props["_routes"].split(";"):
+            m = re.match(r"(\w*):(.*):cond=(\d):default=(\d):rules=(\d)$",
+                         part)
+            if m and m.group(1) in ("logs", "any", ""):
+                entries.append(m.groups())
+        if not entries:
+            continue
+        if any(d == "1" and r == "0" for _, _, _, d, r in entries):
+            continue
+        names = ", ".join(n for _, n, _, _, _ in entries)
+        extra = ""
+        if any(cond == "0" for _, _, cond, _, _ in entries):
+            extra = ("condition の無いルートも catch-all にはならず、"
+                     "実測では何も配送されなかった。")
+        elif any(d == "1" for _, _, _, d, _ in entries):
+            extra = ("default: true に rules が併記されたルートは純粋な"
+                     "catch-all ではない。")
+        f.append(Finding(
+            "F052", "medium",
+            "routes に default ルートがなく未一致レコードが消える",
+            f"この入力の routes（{names}）には condition.default: true"
+            " の catch-all が無い。条件に一致しないレコードはどの"
+            "出力にも送られず破棄され、別途 match=\"*\" の OUTPUT が"
+            "あっても救済されない（routes はタグ経路を迂回する）。"
+            + extra
+            + "5.2.2 実測では INFO レコードが警告なしで消え、"
+            "--dry-run も通過した。routing drop メトリクスにのみ現れる。",
+            "残すレコードがあるなら condition.default: true のルートを"
+            "追加する。意図的な選別なら破棄メトリクスを監視し、理由を"
+            "記録して抑制する。",
+            FLUENT_ROUTES + "（Direct Routing）／"
+            + OWN_MEASUREMENT_ROUTES,
+            "Fluent Bit >=4.2（routes 導入、YAML 設定。5.2.2 実測）",
+            c.label))
 
     # F017: rewrite_tag / multiline (Buffer on) re-emit records through
     # an internal emitter input whose storage defaults to memory
