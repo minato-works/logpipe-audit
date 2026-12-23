@@ -3887,3 +3887,77 @@ class TestFramingOtelTagEsIndex20261223(unittest.TestCase):
                           if x.rule == "F049"])
         self.assertFalse([x for x in fb("x" * 255)
                           if x.rule == "F049"])
+
+
+class TestMergedEncodingEsBuffer(unittest.TestCase):
+    """V031/V032/F050 (2026-12-23 17:30; V032/F050 measured,
+    V031 schema/docs based)."""
+
+    def test_max_merged_line_bytes(self):
+        def vec(extra):
+            text = ("[sources.in]\n"
+                    'type = "kubernetes_logs"\n' + extra +
+                    "[sinks.out]\ntype = \"blackhole\"\n"
+                    'inputs = ["in"]\n')
+            return audit(text)[1]
+        cases = [
+            ("max_merged_line_bytes = 0\n", ["high"]),
+            ("max_merged_line_bytes = 100\n", ["medium"]),
+            ("max_merged_line_bytes = 8192\n", ["low"]),
+            ("max_merged_line_bytes = 65536\n", []),
+            ("", []),
+            ("max_merged_line_bytes = 100\n"
+             'max_merged_line_action = "truncate"\n', ["low"]),
+            # caps an explicitly raised max_line_bytes
+            ("max_line_bytes = 1048576\n"
+             "max_merged_line_bytes = 65536\n", ["medium"]),
+            # auto_partial_merge off: merged limit never applies
+            ("auto_partial_merge = false\n"
+             "max_merged_line_bytes = 100\n", []),
+        ]
+        for extra, want in cases:
+            f = vec(extra)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V031"], want,
+                extra)
+
+    def test_encoding_drops_message(self):
+        def vec(enc):
+            text = ("[sources.in]\n"
+                    'type = "demo_logs"\n'
+                    "[sinks.out]\n"
+                    'type = "file"\ninputs = ["in"]\n'
+                    'path = "/tmp/out.log"\n'
+                    "[sinks.out.encoding]\n"
+                    'codec = "json"\n' + enc)
+            return audit(text)[1]
+        cases = [
+            ('except_fields = ["message"]\n', ["medium"]),
+            ('except_fields = ["password"]\n', []),
+            ('only_fields = ["timestamp"]\n', ["medium"]),
+            ('only_fields = ["message", "timestamp"]\n', []),
+            ("only_fields = []\n", ["high"]),
+            ("", []),
+        ]
+        for enc, want in cases:
+            f = vec(enc)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V032"], want,
+                enc)
+
+    def test_es_buffer_size_small(self):
+        def fb(buf):
+            text = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name es\n    Match *\n"
+                    "    Host 127.0.0.1\n    Retry_Limit False\n"
+                    + ("    Buffer_Size " + buf + "\n" if buf
+                       else ""))
+            return audit(text)[1]
+        cases = [("1k", ["high"]), ("8k", ["medium"]),
+                 ("64k", ["medium"]), ("256k", ["low"]),
+                 ("512k", []), ("False", []), ("", [])]
+        for buf, want in cases:
+            f = fb(buf)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "F050"], want,
+                buf)

@@ -389,6 +389,30 @@ OWN_MEASUREMENT_OTEL_TAG = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
 FLUENT_OTEL_ISSUE = "https://github.com/fluent/fluent-bit/issues/13174"
 OWN_MEASUREMENT_ES_INDEX = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                             "実バイナリ再現）")
+# Measured 2026-12-23 (17:30 session). Vector 0.64.0 demo_logs ->
+# file sink: encoding.except_fields=["message"] delivered events
+# without the message body, only_fields=["timestamp"] delivered
+# timestamp only, only_fields=[] delivered {} -- all exit 0, no
+# warning. Fluent Bit 5.2.2 es output against a mock _bulk:
+# Buffer_Size 8k with a ~27kB errors:false response gave
+# http_do=-1, full-batch retry, chunk discarded after Retry_Limit
+# (the docs' truncated-response errors:false rescue did not
+# happen at the HTTP layer); 512k succeeded in one request.
+# Buffer_Size 1k is below the 4096 minimum and errors per request.
+# Fluent Bit 5.2.2 tail, Buffer_Max_Size 4k, 10kB line appended:
+# Skip_Long_Lines Off delivered the preceding short line
+# repeatedly, never the following lines ("requires a larger
+# buffer size ... Skipping file" each refresh); On delivered the
+# short lines and dropped only the long line. This verifies F013.
+# kubernetes_logs max_merged_line_bytes could not be measured
+# locally (the source requires a Kubernetes API); V031 rests on
+# the official schema/release notes, stated as such.
+OWN_MEASUREMENT_ENCODING = ("自社実測（2026-12-23、Vector 0.64.0 "
+                            "実バイナリ再現）")
+OWN_MEASUREMENT_ES_BUFFER = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                             "実バイナリ再現）")
+OWN_MEASUREMENT_TAIL_LONG = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                             "実バイナリ再現）")
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -2681,7 +2705,7 @@ def _audit_vector_components(comps, global_ack: bool,
                         + ("プレースホルダで実効値不明"
                            if _is_placeholder(raw_ml)
                            else f"{ml:g}バイト")
-                        + "（既定102400バイト）。上限を超える行は"
+                        + "（既定は file 102400／kubernetes_logs 32768バイト）。上限を超える行は"
                         "切り捨てではなく行全体が破棄される。長い行は"
                         "例外・監査レコード・1行JSONであることが多く、"
                         "障害時に要る行ほど消える。0.64.0 実測では"
@@ -2693,7 +2717,7 @@ def _audit_vector_components(comps, global_ack: bool,
                         "（1KiB／8KiB）は公式推奨ではなく、構造化"
                         "ログ1行が超えやすい長さからの目安。",
                         "想定する最大行長より大きくするか、外して"
-                        "既定102400に戻す。意図的な上限なら理由を"
+                        "既定に戻す。意図的な上限なら理由を"
                         "記録して抑制する。",
                         VECTOR_FILE + "（max_line_bytes）／"
                         + OWN_MEASUREMENT_MAX_LINE,
@@ -2756,6 +2780,76 @@ def _audit_vector_components(comps, global_ack: bool,
                     "（oversized_action 追加、既定 drop）／"
                     + OWN_MEASUREMENT_FRAMING,
                     VECTOR_APPLIES, c.label))
+            # V031: kubernetes_logs max_merged_line_bytes. Unset =
+            # no merged limit (schema default null); explicit small
+            # values discard (action drop, default) or truncate
+            # merged partial lines. Also fires when it caps an
+            # explicitly raised max_line_bytes. Not measured locally
+            # (source needs a Kubernetes API); schema/docs based.
+            if stype == "kubernetes_logs" and \
+                    (c.get("auto_partial_merge") or "").strip().lower() \
+                    not in ("false", "off", "no"):
+                raw_mm = c.get("max_merged_line_bytes")
+                mm = _to_float(raw_mm)
+                ml_cap = _to_float(c.get("max_line_bytes"))
+                inconsistent = (mm is not None and ml_cap is not None
+                                and mm < ml_cap)
+                if raw_mm is not None and (
+                        _is_placeholder(raw_mm)
+                        or (mm is not None
+                            and (mm <= 8192 or inconsistent))):
+                    truncate = (c.get("max_merged_line_action")
+                                or "").strip().lower() == "truncate"
+                    if _is_placeholder(raw_mm):
+                        sev = "info"
+                    elif mm == 0:
+                        sev = "medium" if truncate else "high"
+                    elif mm <= 1024:
+                        sev = "low" if truncate else "medium"
+                    elif mm <= 8192:
+                        sev = "info" if truncate else "low"
+                    else:
+                        sev = "low" if truncate else "medium"
+                    f.append(Finding(
+                        "V031", sev,
+                        "max_merged_line_bytes が結合行を"
+                        + ("切り捨てる" if truncate else "破棄する")
+                        + ("（max_line_bytes 引き上げが効かない）"
+                           if inconsistent else ""),
+                        "max_merged_line_bytes は"
+                        + ("プレースホルダで実効値不明"
+                           if _is_placeholder(raw_mm)
+                           else f"{mm:g}バイト")
+                        + "（既定は未設定＝結合後上限なし、公式"
+                        "スキーマ）。auto_partial_merge で結合した"
+                        "行が上限を超えると、max_merged_line_action"
+                        + ("=truncate のため上限まで切り捨てられ"
+                           "末尾が黙って欠ける。"
+                           if truncate else
+                           " は既定 drop のため結合行全体が破棄"
+                           "される。")
+                        + ("max_line_bytes="
+                           f"{ml_cap:g} より小さいため、長行対策で"
+                           "max_line_bytes を上げても結合行はこの"
+                           "上限で頭打ちになる。"
+                           if inconsistent else "")
+                        + "コンテナランタイムの分割単位（CRI/Docker "
+                        "の部分行）を超える長行は例外・スタック"
+                        "トレースであることが多い。本ルールは公式"
+                        "スキーマ／リリースノートに基づき、実測は"
+                        "未実施（kubernetes_logs は Kubernetes API "
+                        "が必須でローカル再現できなかった）。閾値"
+                        "（1KiB／8KiB）は V028 と同じ目安。",
+                        "想定する最大結合行長より大きくするか、"
+                        "外して上限なしに戻す。下流のメッセージ上限"
+                        "に合わせる意図的なキャップなら truncate "
+                        "を検討し、理由を記録して抑制する。",
+                        "https://vector.dev/releases/0.48.0/"
+                        "（max_merged_line_bytes 追加）／"
+                        "https://vector.dev/releases/0.58.0/"
+                        "（max_merged_line_action 追加、既定 drop）",
+                        "Vector 0.48-0.64（action は0.58以降）",
+                        c.label))
             if stype == "file":
                 raw_ra = c.get("remove_after_secs")
                 ra = _to_float(raw_ra)
@@ -2832,6 +2926,66 @@ def _audit_vector_components(comps, global_ack: bool,
                              VECTOR_COMPONENTS + "（Blackhole sink）",
                              VECTOR_APPLIES, c.label))
             continue
+        # V032: encoding.only_fields / except_fields / csv.fields
+        # silently drop the message body (measured 0.64.0: events
+        # delivered without message, {} for empty only_fields,
+        # exit 0). PII stripping is legitimate, so medium except
+        # the empty-list case.
+        def _field_list(raw):
+            if raw is None:
+                return None
+            return [x.strip().strip("[]\"'").lstrip(".")
+                    for x in str(raw).split(",")
+                    if x.strip().strip("[]\"'")]
+        only_f = _field_list(c.get("encoding.only_fields"))
+        except_f = _field_list(c.get("encoding.except_fields"))
+        csv_f = _field_list(c.get("encoding.csv.fields"))
+        enc_raw = (c.get("encoding.only_fields")
+                   or c.get("encoding.except_fields")
+                   or c.get("encoding.csv.fields"))
+        v032 = None
+        if _is_placeholder(enc_raw):
+            v032 = ("info", "encoding のフィールド指定が"
+                    "プレースホルダ",
+                    "only_fields / except_fields / csv.fields の"
+                    "実効値が不明。message が含まれるか展開後の"
+                    "値で確認すること。")
+        elif only_f is not None and not only_f:
+            v032 = ("high", "encoding.only_fields が空"
+                    "（全フィールドが消える）",
+                    "only_fields=[] ではイベントは {} として"
+                    "配送される（0.64.0 実測、終了コード0、"
+                    "警告なし）。件数だけ合って中身が空になる。")
+        elif except_f and "message" in except_f:
+            v032 = ("medium", "encoding.except_fields が message "
+                    "を除外している",
+                    "except_fields に message が含まれ、本文"
+                    "フィールドが黙って落とされる（0.64.0 実測:"
+                    "host/timestamp 等だけ配送、終了コード0）。")
+        elif only_f and "message" not in only_f:
+            v032 = ("medium", "encoding.only_fields に message "
+                    "が無い",
+                    "only_fields=" + ",".join(only_f) + " で本文"
+                    "フィールド message が配送されない"
+                    "（0.64.0 実測、終了コード0、警告なし）。")
+        elif csv_f and "message" not in csv_f:
+            v032 = ("medium", "encoding.csv.fields に message "
+                    "が無い",
+                    "csv.fields=" + ",".join(csv_f) + " で本文"
+                    "フィールド message が列に含まれない。"
+                    "欠落フィールドは空文字列になる（公式）。")
+        if v032:
+            f.append(Finding(
+                "V032", v032[0], v032[1],
+                v032[2] + "PII 除去やメトリクス専用 sink では"
+                "意図的な場合があるため、本文が要る経路か"
+                "確認すること。log_schema の message_key を"
+                "変えている場合はそのキー名で読み替える。",
+                "message を含めるか、意図的な除外なら理由を"
+                "記録して抑制する。",
+                VECTOR_REQUEST + "（encoding only_fields / "
+                "except_fields）／" + OWN_MEASUREMENT_ENCODING,
+                VECTOR_APPLIES, c.label))
         # console is usually a debug side-output next to a real sink;
         # flagging it high breaks CI on otherwise-safe configs. Downgrade
         # to info, but say when to treat it as high anyway.
@@ -3775,12 +3929,15 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         f"Skip_Long_Lines が有効でなく Buffer_Max_Size は{eff}。"
                         "上限を超える1行があると、その行だけでなくファイル全体が"
                         "監視対象から外れ、以降の全行が無言で消える（公式 Tail "
-                        "input）。長い行は例外・監査レコードであることが多い。",
+                        "input、5.2.2 実測でも後続行は配送されず、直前の行が"
+                        "繰り返し配送された。Skip_Long_Lines On では短い行は"
+                        "配送され長行だけが落ちた）。"
+                        "長い行は例外・監査レコードであることが多い。",
                         "Skip_Long_Lines On にして長行だけを破棄する形にし、"
                         "Buffer_Max_Size も想定最大行長に合わせて上げる"
                         "（On でも長行自体は破棄される点は F009 参照）。",
                         FLUENT_MANUAL + "（Tail input: Skip_Long_Lines / "
-                        "Buffer_Max_Size）",
+                        "Buffer_Max_Size）／" + OWN_MEASUREMENT_TAIL_LONG,
                         FLUENT_APPLIES, c.label))
         if _truthy(c.get("skip_long_lines") or ""):
             f.append(Finding("F009", "low", "Skip_Long_Lines が有効",
@@ -4009,6 +4166,43 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         + OWN_MEASUREMENT_ES_INDEX,
                         "Fluent Bit 5.2.2（実測。検証は5.2.2の"
                         "新挙動）", c.label))
+        if out_name in ("es", "elasticsearch"):
+            buf_raw = c.get("buffer_size")
+            buf = _parse_size_value(buf_raw)
+            if buf_raw is not None and (
+                    _is_placeholder(buf_raw)
+                    or (buf is not None and buf < 512 * 1024)):
+                if _is_placeholder(buf_raw):
+                    sev = "info"
+                elif buf < 4096:
+                    sev = "high"
+                elif buf <= 64 * 1024:
+                    sev = "medium"
+                else:
+                    sev = "low"
+                f.append(Finding(
+                    "F050", sev,
+                    "es buffer_size が小さい"
+                    "（_bulk 応答が読めず全体リトライ→破棄）",
+                    "buffer_size は " + str(buf_raw) + "（既定 "
+                    "512k、False で無制限）。これは送信ではなく "
+                    "_bulk 応答を読むバッファで、応答はレコード"
+                    "数に応じて伸びる。5.2.2 実測では Buffer_Size "
+                    "8k＋約27kB の errors:false 応答でも http_do=-1 "
+                    "となり chunk 全体がリトライされ、Retry_Limit "
+                    "到達で破棄された（公式の「切り捨て応答でも "
+                    "errors:false が見えれば成功」は HTTP 層で"
+                    "成立しなかった）。1k は最小4096未満で毎回"
+                    "エラーになる。部分失敗時は切り分けもできず"
+                    "全体再送になるため、id_key / generate_id が"
+                    "無いと重複も起きる。閾値（64KiB／512KiB）は"
+                    "公式推奨ではなく、既定からの目安。",
+                    "buffer_size を既定512k以上に戻すか False"
+                    "（無制限）にする。メモリ制約で下げるなら"
+                    "バッチ件数上限と応答サイズを見積もる。",
+                    FLUENT_ES + "（buffer_size）／"
+                    + OWN_MEASUREMENT_ES_BUFFER,
+                    FLUENT_APPLIES, c.label))
         retry = c.get("retry_limit")
         unlimited = retry is not None and retry.strip().lower() in ("false", "no_limits")
         rl = _to_float(retry)

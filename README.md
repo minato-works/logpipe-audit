@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（79件＋G001/G002）
+## ルール（82件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -175,6 +175,16 @@ V030 framing の max_length が小さい（超過フレームは既定 drop で
 medium、8KiB以下 low、truncate は一段下げ。max_length=10 で
 11バイト以上の行破棄・ERROR 抑制・送信側無通知を0.64.0実測、
 validate は通る。decoding.framing は無視される点も実測）
+V031 kubernetes_logs の max_merged_line_bytes（結合行が上限超で
+既定 drop は全体破棄、truncate は末尾欠落。0 は high、1KiB以下
+medium、8KiB以下 low、truncate は一段下げ。明示した
+max_line_bytes より小さいとその引き上げが頭打ちになるため
+medium。公式スキーマ／リリースノートに基づく。実測は未実施:
+kubernetes_logs は Kubernetes API が必須）
+V032 sink encoding が message を落とす（except_fields に
+message、only_fields / csv.fields に message 無しは medium、
+only_fields=[] は {} 配送で high。本文なし配送・終了コード0を
+0.64.0 実測。PII 除去等の意図的なら抑制で明示）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -287,6 +297,10 @@ F048 opentelemetry 入力の tag_key は無視される（タグは v1_logs 等�
 #13174、5.2.2 実測で属性値 app.foo でもタグは v1_logs、high）
 F049 es index 名が255バイト超（could not format Index で _bulk 自体が
 送られず chunk 全体がリトライなし破棄。300文字で5.2.2実測、high）
+F050 es buffer_size が小さい（_bulk 応答を読むバッファ。8k＋
+約27kB の errors:false 応答でも http_do=-1 で全体リトライ→
+Retry_Limit 到達で破棄、512k では1回で成功を5.2.2実測。
+4096未満 high、64KiB以下 medium、512KiB未満 low）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

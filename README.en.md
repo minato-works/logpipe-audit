@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (79 + G001/G002)
+## Rules (82 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -242,6 +242,18 @@ discarded under `truncate`; 0 high, <=1KiB medium, <=8KiB low,
 truncate one notch lower; measured on 0.64.0 with max_length=10:
 lines over 10 bytes dropped, ERROR rate-suppressed, sender not
 notified; validate passes; `decoding.framing` is ignored)
+V031 `max_merged_line_bytes` on kubernetes_logs (a merged
+line over the cap is discarded whole under the default
+`drop`, or loses its tail under `truncate`; 0 high,
+<=1KiB medium, <=8KiB low, truncate one notch lower;
+below an explicitly raised `max_line_bytes` it caps that
+raise, medium; based on the official schema/release
+notes, not measured: kubernetes_logs requires a
+Kubernetes API). V032 sink `encoding` drops `message`
+(`except_fields` containing `message`, or `only_fields` /
+`csv.fields` without it, medium; `only_fields=[]`
+delivers `{}`, high; measured 0.64.0, exit 0; suppress
+with a reason when intentional, e.g. PII stripping).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -367,6 +379,12 @@ v1_logs; high).
 F049 es index name over 255 bytes (`could not format Index`: the
 _bulk request is never sent and the whole chunk is discarded
 without retry; measured 5.2.2 with a 300-char index; high).
+F050 small es `buffer_size` (the buffer that reads the
+`_bulk` response; measured 5.2.2: 8k with a ~27kB
+`errors:false` response still gave `http_do=-1`,
+full-batch retry, discard at `Retry_Limit`, while 512k
+succeeded in one request; <4096 high, <=64KiB medium,
+<512KiB low).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
