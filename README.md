@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（76件＋G001/G002）
+## ルール（79件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -170,6 +170,11 @@ V027 file / kubernetes_logs の ignore_older_secs が短い（mtime が
 それより古い未読ファイルは警告なく読まれない。0 は high、5分未満
 medium、1時間未満 low。2時間前の未読5行が =60 で0件・未設定で5件を
 0.64.0 実測、validate は通る）
+V030 framing の max_length が小さい（超過フレームは既定 drop で
+丸ごと破棄、truncate では切り捨て＋残り破棄。0 は high、1KiB以下
+medium、8KiB以下 low、truncate は一段下げ。max_length=10 で
+11バイト以上の行破棄・ERROR 抑制・送信側無通知を0.64.0実測、
+validate は通る。decoding.framing は無視される点も実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -277,6 +282,18 @@ F047 es の drop_unrecoverable_records 有効（bulk 部分失敗の item
 4xx レコードだけ恒久破棄され chunk は成功扱い。モック _bulk で
 1回送信後に破棄・リトライなしを 5.2.2 実測、medium。opensearch
 は未実測のため対象外）
+F048 opentelemetry 入力の tag_key は無視される（タグは v1_logs 等に
+なり、レコード値前提の Match は全件不一致で消える。上流 Issue
+#13174、5.2.2 実測で属性値 app.foo でもタグは v1_logs、high）
+F049 es index 名が255バイト超（could not format Index で _bulk 自体が
+送られず chunk 全体がリトライなし破棄。300文字で5.2.2実測、high）
+（F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
+opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
+400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
+（HTTP 200 + errors:true）も失敗レコードだけ再試行する。Retry-After は両版とも
+既定では無視され、5.2 以降でも出力ごとの `throttle On` 明示があって初めて尊重される
+（http / es / opensearch / opentelemetry の4出力で実測）。指摘文は出力と
+throttle の有無で変わる）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

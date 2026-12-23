@@ -3832,3 +3832,58 @@ class TestRemoveAfterAndEsDrop20261223(unittest.TestCase):
         f = audit(text)[1]
         self.assertEqual(
             [x.severity for x in f if x.rule == "F011"], ["high"])
+
+class TestFramingOtelTagEsIndex20261223(unittest.TestCase):
+    """V030/F048/F049 (2026-12-23 16:30, measured)."""
+
+    def _vector(self, extra):
+        text = ("[sources.in]\n"
+                'type = "stdin"\n' + extra +
+                "[sinks.out]\ntype = \"blackhole\"\n"
+                'inputs = ["in"]\n')
+        return audit(text)[1]
+
+    def test_framing_max_length_ladder(self):
+        def cfg(ml, oa=None):
+            x = ("[sources.in.framing]\n"
+                 'method = "newline_delimited"\n'
+                 "[sources.in.framing.newline_delimited]\n"
+                 f"max_length = {ml}\n")
+            if oa:
+                x += f'oversized_action = "{oa}"\n'
+            return x
+        cases = [(cfg(0), ["high"]), (cfg(10), ["medium"]),
+                 (cfg(1024), ["medium"]), (cfg(8192), ["low"]),
+                 (cfg(65536), []), ("", []),
+                 (cfg(10, "truncate"), ["low"]),
+                 (cfg(8192, "truncate"), ["info"])]
+        for extra, want in cases:
+            f = self._vector(extra)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V030"], want, extra)
+
+    def test_otel_tag_key_ignored(self):
+        def fb(extra):
+            text = ("[INPUT]\n    Name opentelemetry\n"
+                    "    Listen 127.0.0.1\n" + extra +
+                    "[OUTPUT]\n    Name null\n    Match *\n")
+            return audit(text)[1]
+        f = fb("    tag_key app_tag\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F048"], ["high"])
+        self.assertFalse([x for x in fb("") if x.rule == "F048"])
+
+    def test_es_index_over_255(self):
+        def fb(idx):
+            text = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name es\n    Match *\n"
+                    "    Host 127.0.0.1\n    Retry_Limit False\n"
+                    "    Index " + idx + "\n")
+            return audit(text)[1]
+        f = fb("x" * 300)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F049"], ["high"])
+        self.assertFalse([x for x in fb("app-logs")
+                          if x.rule == "F049"])
+        self.assertFalse([x for x in fb("x" * 255)
+                          if x.rule == "F049"])

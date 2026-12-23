@@ -367,6 +367,28 @@ FLUENT_ES = ("https://docs.fluentbit.io/manual/pipeline/outputs/"
              "elasticsearch")
 OWN_MEASUREMENT_ES_DROP = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                            "実バイナリ再現）")
+# Measured 2026-12-23 (16:30 session). Vector 0.64.0, stdin source
+# with framing.newline_delimited.max_length=10: lines over 10 bytes
+# were discarded whole under the default oversized_action=drop
+# (one ERROR decoder_frame_too_long, then rate-limit suppressed;
+# the sender sees no error), and truncated to 10 bytes with the
+# remainder discarded under oversized_action=truncate. Unset means
+# no limit (generate-schema). Note framing sits at source level;
+# decoding.framing is ignored with a deprecation warning (measured).
+# Fluent Bit 5.2.2: opentelemetry input with tag_key set -- --dry-run
+# passes, but an OTLP log whose app_tag attribute was "app.foo"
+# arrived with tag v1_logs, i.e. tag_key is silently ignored
+# (upstream issue #13174, filed 2026-12-18 against 5.1.3, after the
+# 5.2.2 release). es output with a 300-char static Index: "could not
+# format Index" error, the mock _bulk endpoint received nothing,
+# chunk discarded without retry (5.2.2 index-name validation).
+OWN_MEASUREMENT_FRAMING = ("自社実測（2026-12-23、Vector 0.64.0 "
+                           "実バイナリ再現）")
+OWN_MEASUREMENT_OTEL_TAG = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                            "実バイナリ再現）")
+FLUENT_OTEL_ISSUE = "https://github.com/fluent/fluent-bit/issues/13174"
+OWN_MEASUREMENT_ES_INDEX = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                            "実バイナリ再現）")
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -2676,6 +2698,64 @@ def _audit_vector_components(comps, global_ack: bool,
                         VECTOR_FILE + "（max_line_bytes）／"
                         + OWN_MEASUREMENT_MAX_LINE,
                         VECTOR_APPLIES, c.label))
+            # V030: framing max_length (any source with framing).
+            # Keys are framing.<method>.max_length; oversized_action
+            # sits beside it. Unset = no limit, so only explicit
+            # small values fire (same ladder as V028).
+            for fk, fv in sorted(c.props.items()):
+                if not (fk.startswith("framing.")
+                        and fk.endswith(".max_length")):
+                    continue
+                ml = _to_float(fv)
+                if not (_is_placeholder(fv)
+                        or (ml is not None and 0 <= ml <= 8192)):
+                    continue
+                oa_key = fk[:-len("max_length")] + "oversized_action"
+                truncate = (c.get(oa_key) or "").strip().lower() \
+                    == "truncate"
+                if _is_placeholder(fv):
+                    sev = "info"
+                elif ml == 0:
+                    sev = "high" if not truncate else "medium"
+                elif ml <= 1024:
+                    sev = "medium" if not truncate else "low"
+                else:
+                    sev = "low" if not truncate else "info"
+                f.append(Finding(
+                    "V030", sev,
+                    "framing max_length が小さい（超過フレームは"
+                    + ("切り捨て" if truncate else "丸ごと破棄")
+                    + "）",
+                    fk + " は"
+                    + ("プレースホルダで実効値不明"
+                       if _is_placeholder(fv)
+                       else f"{ml:g}バイト")
+                    + "（既定は未設定＝上限なし、公式スキーマ）。"
+                    + ("oversized_action=truncate のため上限を"
+                       "超えるフレームは上限まで切り捨てられ、"
+                       "残りは次の区切りまで捨てられる。JSON 等は"
+                       "壊れた形で下流に渡り、parse 失敗で二次的に"
+                       "落ちうる。"
+                       if truncate else
+                       "oversized_action は既定 drop のため、上限を"
+                       "超えるフレームは切り捨てではなく丸ごと"
+                       "破棄される。")
+                    + "長い行は例外・監査レコード・1行JSONである"
+                    "ことが多く、障害時に要る行ほど消える。0.64.0 "
+                    "実測（stdin、max_length=10）では11バイト以上の"
+                    "行が破棄され（truncate では10バイトに切り捨て）、"
+                    "ERROR ログはレート制限で抑制され送信側には"
+                    "エラーが返らなかった。validate は通る。閾値"
+                    "（1KiB／8KiB）は公式推奨ではなく V028 と同じ"
+                    "目安。なお framing は source 直下が正しく、"
+                    "decoding.framing は無視される（実測）。",
+                    "想定する最大フレーム長より大きくするか、外して"
+                    "上限なしに戻す。意図的な上限なら理由を記録して"
+                    "抑制する。",
+                    "https://vector.dev/releases/0.58.0/"
+                    "（oversized_action 追加、既定 drop）／"
+                    + OWN_MEASUREMENT_FRAMING,
+                    VECTOR_APPLIES, c.label))
             if stype == "file":
                 raw_ra = c.get("remove_after_secs")
                 ra = _to_float(raw_ra)
@@ -3325,6 +3405,37 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "systemd_filter_type）／" + OWN_MEASUREMENT_FB_SYSTEMD,
                 FLUENT_APPLIES, c.label))
 
+    # F048: opentelemetry input tag_key is silently ignored
+    # (measured 5.2.2; upstream #13174). The tag comes from the URI
+    # (v1_logs) or a static tag, so Match patterns written against
+    # the record value never match and routing drops everything
+    # without a catch-all.
+    for c in inputs:
+        if (c.get("name") or "").lower() != "opentelemetry":
+            continue
+        tag_key = c.get("tag_key")
+        if tag_key is None:
+            continue
+        f.append(Finding(
+            "F048", "info" if _is_placeholder(tag_key) else "high",
+            "opentelemetry 入力の tag_key は無視される"
+            "（タグは v1_logs 等になる）",
+            "tag_key=" + str(tag_key) + " が設定されているが、"
+            "Fluent Bit 5.2.2 実測では警告なく無視され、OTLP "
+            "レコードの属性値が app.foo でもタグは v1_logs に"
+            "なった（--dry-run は通る）。上流 Issue #13174"
+            "（2026-12-18 起票、対象 5.1.3）で未実装と報告され、"
+            "5.2.2 は起票前のリリースのため修正は入っていない。"
+            "レコード値からタグが付く前提で Match を書くと一致"
+            "せず、catch-all がなければ全件がルーティングで"
+            "消える。あっても誤配送先へ行く。",
+            "tag_key に頼らず、静的 Tag か tag_from_uri 前提の"
+            "Match に書き換えるか、rewrite_tag フィルタで"
+            "レコード値からタグを付け直す。修正版が出たら"
+            "この指摘は外す。",
+            FLUENT_OTEL_ISSUE + "／" + OWN_MEASUREMENT_OTEL_TAG,
+            "Fluent Bit <=5.2.2（実測＋上流 Issue）", c.label))
+
     # F027/F028: processor condition absent-field semantics (measured
     # 5.2.2, see OWN_MEASUREMENT_FB_CONDITION). Negation operators
     # treat a missing field as a match, so a typo'd field name -- or
@@ -3869,6 +3980,35 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "Fluent Bit 5.1.3-5.2（キー追加は公式"
                     "リリースノート、挙動は 5.2.2 実測）",
                     c.label))
+        if out_name in ("es", "elasticsearch"):
+            idx = c.get("index")
+            if idx is not None and not _is_placeholder(idx):
+                idx_clean = idx.strip().strip("\"'")
+                # strftime / $TAG expansion can only grow the name;
+                # a static part already over 255 bytes is certain.
+                static_len = len(re.sub(r"%[a-zA-Z%]", "",
+                                        idx_clean).encode())
+                if static_len > 255:
+                    f.append(Finding(
+                        "F049", "high",
+                        "es index 名が255バイト超（chunk 全体が"
+                        "破棄される）",
+                        "index の静的部分だけで " + str(static_len)
+                        + " バイトあり、Elasticsearch の index 名"
+                        "上限255バイトを超える。5.2.2 実測では"
+                        "300文字の index で could not format Index "
+                        "エラーとなり、_bulk へのリクエスト自体が"
+                        "送られず chunk がリトライなしで破棄された"
+                        "（正常なレコードも巻き添え）。--dry-run "
+                        "では検出されない。logstash_format 等の"
+                        "展開でさらに伸びる場合も同じ。",
+                        "index 名を255バイト以内に短縮する。動的に"
+                        "伸びる要素（prefix_key 等）がある場合は"
+                        "展開後の最大長でも確認する。",
+                        FLUENT_ES + "（index name formatting）／"
+                        + OWN_MEASUREMENT_ES_INDEX,
+                        "Fluent Bit 5.2.2（実測。検証は5.2.2の"
+                        "新挙動）", c.label))
         retry = c.get("retry_limit")
         unlimited = retry is not None and retry.strip().lower() in ("false", "no_limits")
         rl = _to_float(retry)

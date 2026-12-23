@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (76 + G001/G002)
+## Rules (79 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -236,6 +236,12 @@ V029 `remove_after_secs` on file (deletion is timed from EOF, not
 from sink delivery; 0 high, <=5m medium, <=1h low; measured on
 0.64.0: the source file was deleted while the destination was down
 and retrying, also with acknowledgements enabled; validate passes)
+V030 small framing `max_length` (an oversized frame is discarded
+whole under the default `drop`, or truncated with the remainder
+discarded under `truncate`; 0 high, <=1KiB medium, <=8KiB low,
+truncate one notch lower; measured on 0.64.0 with max_length=10:
+lines over 10 bytes dropped, ERROR rate-suppressed, sender not
+notified; validate passes; `decoding.framing` is ignored)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -353,6 +359,14 @@ F047 `drop_unrecoverable_records` enabled on es (per-item 4xx
 records in a bulk response are permanently dropped while the chunk
 counts as success; measured 5.2.2 against a mock _bulk: sent once,
 dropped, no retry; medium; opensearch not measured, not flagged).
+F048 `tag_key` on the opentelemetry input is silently ignored (the
+tag stays `v1_logs` etc., so Match patterns written against the
+record value match nothing and routing drops everything; upstream
+issue #13174; measured 5.2.2: attribute app.foo still tagged
+v1_logs; high).
+F049 es index name over 255 bytes (`could not format Index`: the
+_bulk request is never sent and the whole chunk is discarded
+without retry; measured 5.2.2 with a 300-char index; high).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
