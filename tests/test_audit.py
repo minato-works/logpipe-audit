@@ -3590,3 +3590,61 @@ class TestPartialAndForward20261223(unittest.TestCase):
         self.assertEqual(
             [x.severity for x in f if x.rule == "F042"], ["medium"])
         self.assertFalse([x for x in f if x.rule == "F043"])
+
+
+class TestObjectKeyOverwrite20261223(unittest.TestCase):
+    """V026/F044 (2026-12-23 12:30 session, measured)."""
+
+    def _vector(self, sink_type, extra=""):
+        text = ("[sources.in]\ntype = \"stdin\"\n[sinks.out]\n"
+                f"type = \"{sink_type}\"\ninputs = [\"in\"]\n"
+                "acknowledgements.enabled = true\n"
+                "buffer.type = \"disk\"\n"
+                "buffer.max_size = 1073741824\n" + extra)
+        return audit(text)[1]
+
+    def test_vector_uuid_off_granularity_ladder(self):
+        for sink in ("aws_s3", "gcp_cloud_storage"):
+            f = self._vector(sink, "filename_append_uuid = false\n"
+                             'filename_time_format = ""\n')
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V026"], ["high"])
+            f = self._vector(sink, "filename_append_uuid = false\n"
+                             'filename_time_format = "%Y-%m-%d-%H-%M"\n')
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V026"], ["medium"])
+            f = self._vector(sink, "filename_append_uuid = false\n")
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V026"], ["low"])
+            f = self._vector(sink, "filename_append_uuid = true\n"
+                             'filename_time_format = ""\n')
+            self.assertFalse([x for x in f if x.rule == "V026"])
+            f = self._vector(sink)
+            self.assertFalse([x for x in f if x.rule == "V026"])
+
+    def _s3(self, extra=""):
+        text = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name s3\n    Match *\n"
+                "    bucket b\n    Retry_Limit False\n" + extra)
+        return audit(text)[1]
+
+    def test_fluent_static_file_path_ladder(self):
+        f = self._s3("    static_file_path On\n"
+                     "    s3_key_format /logs/%Y/%m/%d\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F044"], ["high"])
+        f = self._s3("    static_file_path On\n"
+                     "    s3_key_format /logs/%Y/%m/%d/%H/%M\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F044"], ["medium"])
+        f = self._s3("    static_file_path On\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F044"], ["low"])
+        f = self._s3("    static_file_path On\n"
+                     "    s3_key_format /logs/$UUID\n")
+        self.assertFalse([x for x in f if x.rule == "F044"])
+        f = self._s3("    static_file_path On\n"
+                     "    s3_key_format /logs/$INDEX\n")
+        self.assertFalse([x for x in f if x.rule == "F044"])
+        f = self._s3("    s3_key_format /logs/%Y\n")
+        self.assertFalse([x for x in f if x.rule == "F044"])

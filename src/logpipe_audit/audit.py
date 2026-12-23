@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 26)]
-    + [f"F{i:03d}" for i in range(1, 44)]
+    [f"V{i:03d}" for i in range(1, 27)]
+    + [f"F{i:03d}" for i in range(1, 45)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -193,6 +193,27 @@ OWN_MEASUREMENT_FB_FORWARD = ("自社実測（2026-12-23、Fluent Bit "
 # stage without max_size are load errors (exit 78). The official docs
 # warn overflow buffers are not yet suitable for production and may
 # lose data, with no ordering guarantee across stages.
+# Measured 2026-12-23 (12:30 session). Vector 0.64.0
+# generate-schema: aws_s3 / gcp_cloud_storage filename_append_uuid
+# defaults true (UUID v4 appended so object keys do not collide),
+# filename_time_format defaults "%s" (epoch seconds) and an empty
+# string appends no timestamp; key_prefix defaults "date=%F".
+# validate passes filename_append_uuid=false with an empty or
+# day-granularity filename_time_format (exit 0), so successive
+# batches render the same object key and overwrite each other
+# (S3/GCS PutObject semantics; versioning only keeps old versions,
+# the latest object is still the last batch). Fluent Bit 5.2.2
+# --dry-run passes s3 static_file_path On with a day-granularity
+# s3_key_format and no $UUID/$INDEX; the official s3 page says
+# static_file_path disables the automatic UUID suffix that exists
+# precisely so a later upload never overwrites an earlier one
+# (minute-granularity keys + small uploads are its example).
+VECTOR_S3 = "https://vector.dev/docs/reference/sinks/s3/"
+FLUENT_S3 = ("https://docs.fluentbit.io/manual/data-pipeline/"
+             "outputs/s3.md")
+OWN_MEASUREMENT_OBJKEY = ("自社実測（2026-12-23、Vector 0.64.0 "
+                          "validate／generate-schema、Fluent Bit "
+                          "5.2.2 --dry-run）")
 OWN_MEASUREMENT_BUFFER_TOPOLOGY = (
     "自社実測（2026-12-23、Vector 0.64.0 validate が buffer topology "
     "の受理／拒否を確認）")
@@ -370,6 +391,18 @@ def _parse_duration_secs(value):
         return None
     mult = {"s": 1, "m": 60, "h": 3600, "d": 86400, None: 1}
     return float(m.group(1)) * mult[(m.group(2) or "").lower() or None]
+
+
+
+def _key_time_granularity(text):
+    """Finest strftime granularity in an object-key template:
+    'second' | 'minute' | 'coarse' (hour/day/none)."""
+    t = str(text or "")
+    if re.search(r"%[sSfTTrX]|%[0-9]*f", t):
+        return "second"
+    if re.search(r"%[MR]", t):
+        return "minute"
+    return "coarse"
 
 
 def _truthy(value) -> bool:
@@ -2673,6 +2706,55 @@ def _audit_vector_components(comps, global_ack: bool,
                 VECTOR_DEPRECATIONS + "（ignored configuration "
                 "fields）／" + OWN_MEASUREMENT_PARTIAL,
                 "Vector 0.64（実測）", c.label))
+        if sink_type in ("aws_s3", "gcp_cloud_storage"):
+            uuid_v = c.get("filename_append_uuid")
+            if uuid_v is not None and not _truthy(uuid_v):
+                fmt = c.get("filename_time_format")
+                fmt_eff = "%s" if fmt is None else \
+                    fmt.strip().strip("\"'")
+                prefix = c.get("key_prefix") or "date=%F"
+                combined = prefix + fmt_eff
+                gran = _key_time_granularity(combined)
+                templated = "{{" in combined
+                if _is_placeholder(uuid_v) or _is_placeholder(fmt):
+                    sev = "info"
+                elif templated:
+                    sev = "medium"
+                elif gran == "coarse":
+                    sev = "high"
+                elif gran == "minute":
+                    sev = "medium"
+                else:
+                    sev = "low"
+                f.append(Finding(
+                    "V026", sev,
+                    "filename_append_uuid 無効でオブジェクトキーが"
+                    "衝突し上書きされる",
+                    "filename_append_uuid の既定は true で、キー末尾の"
+                    " UUID が名前衝突を防ぐ（0.64.0 generate-schema"
+                    "で確認）。false ではキーは key_prefix＋"
+                    "filename_time_format（既定 %s＝秒粒度、空文字"
+                    "では時刻なし）だけで決まるため、同じ粒度バケット"
+                    "内の後続バッチが同一キーへ PutObject し、前"
+                    "バッチを無言で上書きする（バージョニング有効"
+                    "でも最新オブジェクトは最後のバッチだけ）。"
+                    "filename_time_format 空文字／日粒度でも "
+                    "validate は通る（0.64.0 実測）。"
+                    + ("key_prefix にテンプレートがあり、グループ"
+                       "内では衝突しうるため medium とした。"
+                       if templated else
+                       "秒粒度のため同一秒の複数フラッシュ／複数"
+                       "インスタンス同一 prefix の場合に限られ low "
+                       "とした。" if gran == "second" else
+                       "時刻粒度が分以下で衝突が現実的である。"),
+                    "filename_append_uuid を true（既定）に戻す。"
+                    "決定的なキー名が必須なら、バッチごとに一意に"
+                    "なる要素（秒未満の時刻・一意なテンプレート値）"
+                    "を入れ、上書きが意図どおりか抑制設定で明示する。",
+                    VECTOR_S3 + "（filename_append_uuid / "
+                    "filename_time_format）／"
+                    + OWN_MEASUREMENT_OBJKEY,
+                    VECTOR_APPLIES, c.label))
         if sink_type == "kafka":
             # Candidate 13: librdkafka_options pass-through can silently
             # void the durability the ack/buffer rules just verified.
@@ -3475,6 +3557,49 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_FORWARD + "／"
                     + OWN_MEASUREMENT_FB_FORWARD,
                     FLUENT_APPLIES, c.label))
+        if out_name == "s3":
+            static_v = c.get("static_file_path")
+            if static_v is not None and _truthy(static_v):
+                key_fmt = c.get("s3_key_format") or \
+                    "/fluent-bit-logs/$TAG/%Y/%m/%d/%H/%M/%S"
+                if "$UUID" not in key_fmt and \
+                        "$INDEX" not in key_fmt:
+                    gran = _key_time_granularity(key_fmt)
+                    if _is_placeholder(static_v) or \
+                            _is_placeholder(key_fmt):
+                        sev = "info"
+                    elif gran == "coarse":
+                        sev = "high"
+                    elif gran == "minute":
+                        sev = "medium"
+                    else:
+                        sev = "low"
+                    f.append(Finding(
+                        "F044", sev,
+                        "s3 static_file_path 有効で同一キーが"
+                        "上書きされる",
+                        "static_file_path（既定 false）は、"
+                        "s3_key_format に $UUID が無いときに自動"
+                        "付加される UUID を無効化する。公式はこの"
+                        "自動付加を「後続アップロードが前回を決して"
+                        "上書きしない」ための仕組みとし、分粒度キー"
+                        "＋小さいアップロードでは同じ分に2回"
+                        "アップロードされうることを理由に挙げる。"
+                        "$UUID / $INDEX が無ければ、同じ時刻粒度"
+                        "バケット内の後続アップロードが同一キーへ"
+                        "書き込み、前オブジェクトを無言で上書き"
+                        "する。static_file_path On＋日粒度キーでも "
+                        "--dry-run は通る（5.2.2 実測）。"
+                        + ("秒粒度のため同一秒・同一タグの複数"
+                           "アップロードに限られ low とした。"
+                           if gran == "second" else ""),
+                        "static_file_path を外す（既定 false）か、"
+                        "s3_key_format に $UUID（または $INDEX）を"
+                        "入れる。決定的キーが必須なら上書きが意図"
+                        "どおりか抑制設定で明示する。",
+                        FLUENT_S3 + "（static_file_path / "
+                        "s3_key_format）／" + OWN_MEASUREMENT_OBJKEY,
+                        FLUENT_APPLIES, c.label))
         retry = c.get("retry_limit")
         unlimited = retry is not None and retry.strip().lower() in ("false", "no_limits")
         rl = _to_float(retry)

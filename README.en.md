@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (68 + G001/G002)
+## Rules (70 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -222,6 +222,7 @@ via 0.64.0 generate-schema; unset high, explicit false medium) /
 V025 `request_retry_partial` on gcp_pubsub / sematext_logs is recognised
 but ignored (validate warns only, exit 0, measured on 0.64.0; no partial
 retry guarantee, medium).
+V026 `filename_append_uuid = false` on aws_s3 / gcp_cloud_storage (without the default UUID the object key is only key_prefix + timestamp granularity, so a later batch in the same bucket overwrites the previous one; no/day granularity high, minute medium, second low; validate passes, measured on 0.64.0)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -325,7 +326,8 @@ discard every record, per official docs plus wire-format measurement on
 5.2.2; medium because the peer is unknown) /
 F043 forward output `require_ack_response` not enabled (default false,
 no delivery confirmation; with true a missing ack fails the flush and
-retries, measured 5.2.2, low).
+retries, measured 5.2.2, low) /
+F044 s3 `static_file_path` enabled with no `$UUID`/`$INDEX` (disables the automatic UUID suffix, so a later upload in the same time-granularity bucket overwrites the same key; day granularity high, minute medium, second low; official docs plus 5.2.2 --dry-run measurement).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
