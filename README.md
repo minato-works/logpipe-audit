@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（74件＋G001/G002）
+## ルール（76件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -174,6 +174,10 @@ V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
 0件を0.64.0 実測、validate は通る）
+V029 file の remove_after_secs（削除は EOF からの経過で決まり sink
+配送確認ではない。0 は high、5分以下 medium、1時間以下 low。宛先
+停止・リトライ中でも削除され acknowledgements 有効でも同じことを
+0.64.0 実測、validate は通る）
 
 Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
 F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /
@@ -269,6 +273,10 @@ F046 parser フィルタで消えるフィールド（Reserve_Data 無効時の
 kubernetes、Preserve_Key 無効時の Key_Name）を後段 grep Regex /
 2段目 parser が参照（欠落で全件落ちる。来歴が証明できる場合のみ、
 5.2.2 実測、medium）
+F047 es の drop_unrecoverable_records 有効（bulk 部分失敗の item
+4xx レコードだけ恒久破棄され chunk は成功扱い。モック _bulk で
+1回送信後に破棄・リトライなしを 5.2.2 実測、medium。opensearch
+は未実測のため対象外）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

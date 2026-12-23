@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (74 + G001/G002)
+## Rules (76 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -232,6 +232,10 @@ the limit is discarded whole, not truncated; 0 is silent total loss,
 high, <=1KiB medium, <=8KiB low; default 102400, measured on 0.64.0:
 =100 discarded a 209-char line, =0 delivered nothing with no
 warning; validate passes)
+V029 `remove_after_secs` on file (deletion is timed from EOF, not
+from sink delivery; 0 high, <=5m medium, <=1h low; measured on
+0.64.0: the source file was deleted while the destination was down
+and retrying, also with acknowledgements enabled; validate passes)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -345,6 +349,10 @@ F046 a field the parser filter deletes (`kubernetes` without
 `Reserve_Data`, the `Key_Name` without `Preserve_Key`) is referenced
 by a later grep `Regex` or a second parser (missing field drops the
 record; only provable provenance is flagged; measured 5.2.2; medium).
+F047 `drop_unrecoverable_records` enabled on es (per-item 4xx
+records in a bulk response are permanently dropped while the chunk
+counts as success; measured 5.2.2 against a mock _bulk: sent once,
+dropped, no retry; medium; opensearch not measured, not flagged).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

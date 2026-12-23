@@ -345,6 +345,28 @@ FLUENT_PARSER = ("https://docs.fluentbit.io/manual/pipeline/"
                  "filters/parser")
 OWN_MEASUREMENT_RESERVE = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                            "実バイナリ再現）")
+# Measured 2026-12-23 (15:30 session). Vector 0.64.0, file source ->
+# http sink (endpoint down, retry_attempts=2): remove_after_secs=0
+# deleted the source file within 1s of EOF, =2 after ~3s, in both
+# cases while delivery was still failing/retrying, and the same with
+# acknowledgements.enabled=true -- deletion is timed from EOF, not
+# from sink acknowledgement. Unset (default) never deletes.
+# Fluent Bit 5.2.2, dummy -> es output against a mock _bulk endpoint
+# returning HTTP 200 with one item status=400: with
+# drop_unrecoverable_records on the bad record was sent once and
+# dropped (one error log line, chunk treated as success, no retry);
+# off/unset retried the chunk until Retry_Limit. Also measured:
+# match + match_regex on one OUTPUT behave as OR in 5.2.2 (disjoint
+# patterns both delivered), contrary to the old manual's precedence
+# claim, and rotate_wait_secs 0/60/default showed no difference for
+# rename rotation (old-fd appends >~0.2s after rename are lost in
+# all cases), so neither became a rule.
+OWN_MEASUREMENT_REMOVE_AFTER = ("自社実測（2026-12-23、Vector 0.64.0 "
+                                "実バイナリ再現）")
+FLUENT_ES = ("https://docs.fluentbit.io/manual/pipeline/outputs/"
+             "elasticsearch")
+OWN_MEASUREMENT_ES_DROP = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
+                           "実バイナリ再現）")
 VECTOR_APPLIES = "Vector <=0.64（2026-12-22 公式ドキュメント確認）"
 FLUENT_APPLIES = "Fluent Bit <=5.2（2026-12-22 公式ドキュメント確認）"
 
@@ -1612,23 +1634,25 @@ def _audit_fluent_routing(comps) -> list[Finding]:
         for out in outputs:
             regex = out.get("match_regex")
             match = out.get("match")
+            # Measured 5.2.2: Match and Match_Regex on one OUTPUT are
+            # OR-ed (disjoint patterns both delivered), despite the
+            # old manual's precedence claim. Evaluate both.
             if regex:
-                # Match_Regex takes precedence over Match (official
-                # manual). Only a concrete tag can be tested against it.
                 if _is_placeholder(regex) or "*" in tag:
                     unknown = True
-                    continue
-                try:
-                    if re.search(regex, tag):
-                        definite = True
-                except re.error:
+                else:
+                    try:
+                        if re.search(regex, tag):
+                            definite = True
+                    except re.error:
+                        unknown = True
+            if match:
+                if _is_placeholder(match):
                     unknown = True
-                continue
-            if not match or _is_placeholder(match):
+                elif _glob_intersects(tag, match):
+                    definite = True
+            elif not regex:
                 unknown = True
-                continue
-            if _glob_intersects(tag, match):
-                definite = True
         if definite:
             continue
         internal_input = (c.get("name") or "").lower() in (
@@ -2651,6 +2675,47 @@ def _audit_vector_components(comps, global_ack: bool,
                         "記録して抑制する。",
                         VECTOR_FILE + "（max_line_bytes）／"
                         + OWN_MEASUREMENT_MAX_LINE,
+                        VECTOR_APPLIES, c.label))
+            if stype == "file":
+                raw_ra = c.get("remove_after_secs")
+                ra = _to_float(raw_ra)
+                if raw_ra is not None and (_is_placeholder(raw_ra)
+                                           or (ra is not None
+                                               and 0 <= ra <= 3600)):
+                    if _is_placeholder(raw_ra):
+                        sev = "info"
+                    elif ra == 0:
+                        sev = "high"
+                    elif ra <= 300:
+                        sev = "medium"
+                    else:
+                        sev = "low"
+                    f.append(Finding(
+                        "V029", sev,
+                        "remove_after_secs で配送確認前に元ファイル"
+                        "が消える",
+                        "remove_after_secs は"
+                        + ("プレースホルダで実効値不明"
+                           if _is_placeholder(raw_ra)
+                           else f"{ra:g}秒")
+                        + "（既定は未設定＝削除しない、公式）。"
+                        "削除は EOF 到達からの経過時間で決まり、"
+                        "sink への配送完了ではない。0.64.0 実測"
+                        "では宛先停止・リトライ中でも =0 で1秒"
+                        "以内、=2 で約3秒後に元ファイルが削除"
+                        "され、acknowledgements 有効でも同じ"
+                        "だった。削除後は再読込の元が無く、"
+                        "メモリバッファ滞留分や有限リトライで"
+                        "落ちた分は復旧できない。validate は"
+                        "通る。閾値（5分／1時間）は公式推奨では"
+                        "なく、宛先障害が超え得る時間からの目安。",
+                        "spool 処理として意図的なら、下流に disk "
+                        "buffer＋acknowledgements を置くか、想定"
+                        "する最大宛先障害時間より長くする。不要"
+                        "なら外す。意図的なら理由を記録して抑制"
+                        "する。",
+                        VECTOR_FILE + "（remove_after_secs）／"
+                        + OWN_MEASUREMENT_REMOVE_AFTER,
                         VECTOR_APPLIES, c.label))
             continue
         if c.kind == "transform":
@@ -3771,6 +3836,39 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         FLUENT_S3 + "（static_file_path / "
                         "s3_key_format）／" + OWN_MEASUREMENT_OBJKEY,
                         FLUENT_APPLIES, c.label))
+        if out_name == "es":
+            drop_unrec = c.get("drop_unrecoverable_records")
+            if drop_unrec is not None and (_truthy(drop_unrec)
+                                           or _is_placeholder(
+                                               drop_unrec)):
+                f.append(Finding(
+                    "F047", "info" if _is_placeholder(drop_unrec)
+                    else "medium",
+                    "es drop_unrecoverable_records 有効"
+                    "（部分失敗レコードを恒久破棄）",
+                    "drop_unrecoverable_records（既定 off、"
+                    "5.1.3+）が有効だと、_bulk が HTTP 200 の"
+                    "まま item 単位で 4xx（408/409/429 を除く）"
+                    "を返したレコードだけが再送対象から外れて"
+                    "恒久破棄され、chunk は成功として完了する。"
+                    "mapping 競合等で特定フィールドを持つ"
+                    "レコードだけが静かに欠ける。5.2.2 実測"
+                    "（モック _bulk、item 400）では有効時に"
+                    "対象レコードは1回だけ送られて破棄され"
+                    "（error ログ1行、リトライなし）、無効・"
+                    "未設定では Retry_Limit まで再送された。"
+                    "poison-pill 対策として意図的な場合も"
+                    "あるため medium とした。opensearch "
+                    "出力での受理・挙動は未実測のため対象外。",
+                    "破棄してよいレコードだけが対象か、error "
+                    "ログ／dropped records メトリクスを監視"
+                    "しているか確認する。意図的なら理由を記録"
+                    "して抑制する。",
+                    FLUENT_ES + "（drop_unrecoverable_records）／"
+                    + OWN_MEASUREMENT_ES_DROP,
+                    "Fluent Bit 5.1.3-5.2（キー追加は公式"
+                    "リリースノート、挙動は 5.2.2 実測）",
+                    c.label))
         retry = c.get("retry_limit")
         unlimited = retry is not None and retry.strip().lower() in ("false", "no_limits")
         rl = _to_float(retry)

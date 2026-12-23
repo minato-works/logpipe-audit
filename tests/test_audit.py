@@ -3776,3 +3776,59 @@ class TestMaxLineAndReserveData20261223(unittest.TestCase):
         f = self._fb(self._PARSER + self._GREP_LOG.replace(
             "Regex log", "Exclude log"))
         self.assertFalse([x for x in f if x.rule == "F046"])
+
+
+class TestRemoveAfterAndEsDrop20261223(unittest.TestCase):
+    """V029/F047 + F011 OR semantics (2026-12-23 15:30, measured)."""
+
+    def _vector(self, extra):
+        text = ("[sources.in]\n"
+                'type = "file"\n'
+                'include = ["/var/log/spool/*.log"]\n' + extra +
+                "[sinks.out]\ntype = \"blackhole\"\n"
+                'inputs = ["in"]\n')
+        return audit(text)[1]
+
+    def test_remove_after_secs_ladder(self):
+        cases = [("remove_after_secs = 0\n", ["high"]),
+                 ("remove_after_secs = 60\n", ["medium"]),
+                 ("remove_after_secs = 300\n", ["medium"]),
+                 ("remove_after_secs = 3600\n", ["low"]),
+                 ("remove_after_secs = 86400\n", []),
+                 ("", [])]
+        for extra, want in cases:
+            f = self._vector(extra)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V029"], want, extra)
+
+    def _fb_es(self, extra, name="es"):
+        text = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name " + name + "\n    Match *\n"
+                "    Host 127.0.0.1\n    Retry_Limit False\n" + extra)
+        return audit(text)[1]
+
+    def test_drop_unrecoverable_records(self):
+        f = self._fb_es("    drop_unrecoverable_records On\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F047"], ["medium"])
+        f = self._fb_es("    drop_unrecoverable_records Off\n")
+        self.assertFalse([x for x in f if x.rule == "F047"])
+        f = self._fb_es("")
+        self.assertFalse([x for x in f if x.rule == "F047"])
+        # opensearch behaviour not measured: not flagged
+        f = self._fb_es("    drop_unrecoverable_records On\n",
+                        name="opensearch")
+        self.assertFalse([x for x in f if x.rule == "F047"])
+
+    def test_match_and_match_regex_are_or(self):
+        # Measured 5.2.2: disjoint Match + Match_Regex both deliver.
+        text = ("[INPUT]\n    Name dummy\n    Tag other.x\n"
+                "[OUTPUT]\n    Name null\n    Match other.*\n"
+                "    Match_Regex ^app\\.\n")
+        f = audit(text)[1]
+        self.assertFalse([x for x in f if x.rule == "F011"])
+        # Neither pattern matches: still high.
+        text = text.replace("Tag other.x", "Tag third.x")
+        f = audit(text)[1]
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F011"], ["high"])
