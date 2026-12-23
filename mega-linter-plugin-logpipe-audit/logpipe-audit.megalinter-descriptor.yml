@@ -1,0 +1,108 @@
+# MegaLinter external plugin descriptor for logpipe-audit.
+#
+# NOT YET USABLE: logpipe-audit is not published on PyPI yet, so the
+# install / native_install blocks at the bottom are commented out on
+# purpose. MegaLinter runs install.dockerfile RUN lines without
+# checking `disabled`, so an active pip install of an unpublished
+# package would fail for anyone who references this descriptor.
+# Activation checklist (same change as the first PyPI release):
+#   1. Publish logpipe-audit to PyPI and make the repository public.
+#   2. Uncomment install + native_install below (version pins must
+#      match the package version; tests/test_cli.py enforces this).
+#   3. Verify locally with a file:// PLUGINS reference: good/bad
+#      samples, SARIF counts, LOGPIPE_AUDIT_CLI_LINT_MODE=file.
+#   4. Only then document the PLUGINS URL in the README.
+descriptor_id: LOGPIPE_AUDIT
+descriptor_type: tooling_format
+descriptor_flavors:
+  - all_flavors
+file_extensions:
+  - ".toml"
+  - ".yaml"
+  - ".yml"
+  - ".json"
+  - ".conf"
+# Content markers, not file names: Vector/Fluent Bit configs live in
+# arbitrarily named split files, Helm values (customConfig) and
+# ConfigMap block strings. Recall over precision: a false positive
+# costs one G001 info finding, a missed split fragment makes the
+# remaining set audit as an incomplete configuration. Unrelated
+# YAML/TOML/JSON/conf must not be passed at all: mixed with real
+# configs, an unclassifiable file is G002 (high) by design.
+file_contains_regex:
+  # Vector YAML (incl. Helm customConfig / ConfigMap indentation)
+  - '(^|\n)[ \t]*(sources|transforms|sinks|enrichment_tables|customConfig|data_dir|log_schema)[ \t]*:'
+  # Vector JSON ("sources": excluded: source maps use that key)
+  - '"(transforms|sinks|enrichment_tables|data_dir|log_schema)"[ \t]*:'
+  # Vector TOML
+  - '(^|\n)[ \t]*\[(sources|transforms|sinks|enrichment_tables)(\.|])'
+  - '(^|\n)[ \t]*data_dir[ \t]*='
+  # Vector automatic-namespacing fragments (type-only component files)
+  - '(^|\n)[ \t]*type[ \t]*[:=][ \t]*"?(kubernetes_logs|demo_logs|host_metrics|internal_metrics|remap|elasticsearch|opensearch|aws_s3|datadog_logs|splunk_hec|prometheus_exporter|loki)"?[ \t\r]*($|\n)'
+  # Fluent Bit YAML
+  - '(^|\n)[ \t]*(pipeline|parsers|multiline_parsers|parsers_file)[ \t]*:'
+  # Fluent Bit classic (incl. ConfigMap-embedded, indented)
+  - '(?i)(^|\n)[ \t]*\[(SERVICE|INPUT|FILTER|OUTPUT|PARSER|MULTILINE_PARSER)\][ \t\r]*($|\n)'
+  - '(?i)@INCLUDE[ \t]+'
+  # ConfigMap key naming the embedded config file
+  - '(^|\n)[ \t]*(vector|fluent-bit)\.(ya?ml|toml|json|conf)[ \t]*:'
+  # Fluent Operator CRDs (audited as G002 incomplete, never silently)
+  - 'fluentbit\.fluent\.io'
+linters:
+  - linter_name: logpipe-audit
+    name: LOGPIPE_AUDIT
+    linter_text: |
+      **logpipe-audit** audits Vector and Fluent Bit log pipeline
+      configurations for silent log loss: settings that can drop,
+      buffer away, or fail to deliver log events without surfacing
+      an error. Findings carry severity, reason, fix and source;
+      configuration files are never uploaded.
+    linter_url: https://github.com/minato-works/logpipe-audit
+    linter_repo: https://github.com/minato-works/logpipe-audit
+    linter_spdx_license: Apache-2.0
+    linter_speed: 5
+    cli_help_arg_name: --help
+    cli_version_arg_name: --version
+    # list_of_files is the default so split configurations are audited
+    # as one merged configuration. Repositories with several
+    # independent pipelines should set LOGPIPE_AUDIT_CLI_LINT_MODE=file
+    # (merged auditing can mask an unmatched route in one pipeline
+    # with a consumer in another). project is not supported: the CLI
+    # does not discover configs by itself.
+    cli_lint_mode: list_of_files
+    supported_cli_lint_modes:
+      - file
+      - list_of_files
+    cli_lint_extra_args:
+      - audit
+    cli_lint_extra_args_after:
+      - "--"
+    can_output_sarif: true
+    cli_sarif_args:
+      - --format
+      - sarif
+      - --output
+      - "{{SARIF_OUTPUT_FILE}}"
+    cli_lint_errors_count: sarif
+    cli_lint_warnings_count: sarif
+    examples:
+      - "logpipe-audit audit vector.toml fluent-bit.yaml"
+      - "logpipe-audit audit --format sarif --output report.sarif -- vector.toml fluent-bit.conf"
+    # --- Activation blocks: uncomment at first PyPI release ---
+    # install:
+    #   dockerfile:
+    #     - RUN pip install --no-cache-dir "logpipe-audit==0.1.0"
+    # native_install:
+    #   method: pip
+    #   version: "0.1.0"
+    #   packages:
+    #     - "logpipe-audit==0.1.0"
+    #   requires:
+    #     - runtime: python
+    #       version: ">=3.11"
+    #   platforms:
+    #     - linux/amd64
+    #     - linux/arm64
+    #     - darwin/amd64
+    #     - darwin/arm64
+    #     - windows/amd64

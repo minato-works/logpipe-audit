@@ -145,5 +145,77 @@ class TestCliContract(unittest.TestCase):
         self.assertIn("logpipe-audit audit:", out)
 
 
+class TestMegaLinterDescriptor(unittest.TestCase):
+    """MegaLinter external-plugin descriptor contract.
+
+    The descriptor ships before PyPI publication with its install
+    blocks commented out (MegaLinter executes install RUN lines
+    without checking `disabled`, so an active install of an
+    unpublished package would break for anyone referencing it).
+    These tests pin the CLI shape, the content markers and the
+    commented version pins so activation is a mechanical uncomment.
+    """
+
+    DESCRIPTOR = (ROOT / "mega-linter-plugin-logpipe-audit"
+                  / "logpipe-audit.megalinter-descriptor.yml")
+
+    def _text(self):
+        return self.DESCRIPTOR.read_text(encoding="utf-8")
+
+    def _markers(self):
+        import re
+        section = self._text().split("file_contains_regex:", 1)[1]
+        section = section.split("\nlinters:", 1)[0]
+        return [m.replace("''", "'") for m in re.findall(
+            r"^\s+-\s+'(.*)'\s*$", section, re.M)]
+
+    def test_cli_shape_and_sarif_args(self):
+        text = self._text()
+        for needle in ("descriptor_id: LOGPIPE_AUDIT",
+                       "cli_lint_mode: list_of_files",
+                       "- file\n      - list_of_files",
+                       "cli_lint_extra_args:\n      - audit",
+                       'cli_lint_extra_args_after:\n      - "--"',
+                       "can_output_sarif: true",
+                       "- --format\n      - sarif\n      - --output\n"
+                       '      - "{{SARIF_OUTPUT_FILE}}"',
+                       "cli_lint_errors_count: sarif",
+                       "cli_lint_warnings_count: sarif"):
+            self.assertIn(needle, text)
+
+    def test_install_blocks_commented_until_pypi_release(self):
+        import re
+        text = self._text()
+        # No active install of the unpublished package.
+        self.assertIsNone(re.search(r"^\s+- RUN pip install", text, re.M))
+        self.assertIsNone(re.search(r"^\s+native_install:", text, re.M))
+        # Commented pins stay in sync with the package version so
+        # activation cannot silently ship a stale version.
+        pins = re.findall(r"logpipe-audit==([0-9][^\"\s]*)", text)
+        self.assertEqual(pins, [__version__, __version__])
+        self.assertIn('#   version: "%s"' % __version__, text)
+
+    def test_content_markers_match_examples_not_unrelated(self):
+        import re
+        markers = [re.compile(p) for p in self._markers()]
+        self.assertTrue(markers)
+        for path in sorted(EXAMPLES.iterdir()):
+            if path.suffix in (".toml", ".yaml", ".yml", ".json", ".conf"):
+                body = path.read_text(encoding="utf-8")
+                self.assertTrue(
+                    any(m.search(body) for m in markers),
+                    "example not matched by any marker: %s" % path.name)
+        unrelated = [
+            "name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu\n",
+            '{"name": "x", "sources": ["a.js"], "version": "1.0.0"}',
+            "server {\n    listen 80;\n    server_name example.com;\n}\n",
+            "services:\n  web:\n    image: nginx\n",
+        ]
+        for body in unrelated:
+            self.assertFalse(
+                any(m.search(body) for m in markers),
+                "unrelated file matched a marker: %r" % body[:40])
+
+
 if __name__ == "__main__":
     unittest.main()

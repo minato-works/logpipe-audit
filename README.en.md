@@ -101,7 +101,7 @@ repos:
   findings, no invented precision).
 - Multiple files or a directory are audited as one merged
   configuration (mixed Vector + Fluent Bit inputs are split by kind
-  and both are audited, reported as ; an unclassifiable
+  and both are audited, reported as `kind=mixed`; an unclassifiable
   file in a mixed set is G002, never silently dropped): Vector's multiple `--config` / `--config-dir`
   (`sinks/<id>.yaml`) layouts, Fluent Bit classic `@INCLUDE`
   (wildcards, recursion, cycle detection) and YAML `includes:`.

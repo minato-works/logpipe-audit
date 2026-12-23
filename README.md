@@ -64,7 +64,7 @@ repos:
   コンポーネント単位のため 1 に固定し、捏造しない）。
 - 複数ファイル・ディレクトリを渡すと1つのマージ済み設定として監査する
   （Vector と Fluent Bit が混在する場合は種別ごとに分けて両方監査し
-   を返す。混在時に種別不明のファイルは落とさず G002）。
+   `kind=mixed` を返す。混在時に種別不明のファイルは落とさず G002）。
   （Vector の複数 `--config` / `--config-dir` の `sinks/<id>.yaml` 形式、
   Fluent Bit classic の `@INCLUDE`（ワイルドカード・再帰・循環検出）と
   YAML の `includes:` に対応。相対パス解決は公式仕様どおり）。
