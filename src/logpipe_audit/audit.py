@@ -144,13 +144,15 @@ FLUENT_LIMITS_522 = ("https://fluentbit.io/announcements/v5.2.2/ / "
 OWN_MEASUREMENT_FB_LIMITS = ("自社実測（2026-12-23、Fluent Bit 5.2.2 "
                              "実バイナリ --dry-run／実行）")
 FLUENT_REWRITE_TAG = "https://docs.fluentbit.io/manual/pipeline/filters/rewrite-tag"
+OWN_MEASUREMENT_0330 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ、dummy入力で配送件数を確認）")
 FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multiline-stacktrace.md"
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 44)]
-    + [f"F{i:03d}" for i in range(1, 68)]
+    + [f"F{i:03d}" for i in range(1, 70)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1786,7 +1788,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
     f: list[Finding] = []
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
-    if not inputs or not outputs:
+    if not outputs:
         return f  # fragment: the other side may be in an unaudited file
     rewrite_filters = [c for c in comps if c.kind == "filter"
                        and (c.get("name") or "").lower() == "rewrite_tag"]
@@ -1874,6 +1876,115 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "（@INCLUDE は自動で追う）。",
                 FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_ROUTING,
                 FLUENT_APPLIES, c.label))
+    # F068: rewrite_tag re-emits under a new tag; F011 is suppressed
+    # whenever a rewrite_tag may retag an input, so a new tag with no
+    # OUTPUT receiver was invisible. Measured 5.2.2 (2026-12-24):
+    # Rule $msg .* other.tag false with only Match app.* delivered
+    # 0/3 with no warning; Match other.* delivered 3/3; KEEP=true
+    # with only the original receiver delivered the original 3/3
+    # while the re-emitted copy vanished. The classic parser keeps
+    # only the last Rule line, so only that rule is judged. A new
+    # tag containing $ (record accessor / $TAG) or a placeholder,
+    # an output with Match_Regex / placeholder / missing Match, or
+    # another rewrite_tag whose Match may catch the new tag makes
+    # the outcome unprovable -> info or skip, never high.
+    for flt in rewrite_filters:
+        rule = (flt.get("rule") or "").strip()
+        tokens = rule.split()
+        if len(tokens) < 3:
+            continue
+        keep_raw = tokens[-1].strip("\"'").lower()
+        if keep_raw not in ("true", "false"):
+            continue
+        new_tag = tokens[-2].strip("\"'")
+        if _is_placeholder(new_tag) or "$" in new_tag:
+            f.append(Finding(
+                "F068", "info",
+                "rewrite_tag の新タグが動的で行き先を確認できない",
+                f"Rule の新タグ {new_tag} はレコード値や $TAG で"
+                "決まるため、一致する OUTPUT があるか静的に"
+                "判定できない。新タグに一致しないデータは"
+                "ルーティング時に削除される（公式）。KEEP="
+                f"{keep_raw} のため、"
+                + ("元レコードも破棄され、受け口がなければ"
+                   "対象分は全て消える。" if keep_raw == "false"
+                   else "原本は残るが再発行された複製は消える。"),
+                "展開後の新タグ例で Match を確認する。受け口が"
+                "なければ Match を合わせた OUTPUT を追加する。",
+                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
+                + "（Router）／" + OWN_MEASUREMENT_0330,
+                FLUENT_APPLIES, flt.label))
+            continue
+        chained = any(
+            other is not flt and (
+                other.get("match_regex")
+                or _is_placeholder(other.get("match") or "")
+                or (other.get("match")
+                    and _glob_intersects(new_tag, other.get("match"))))
+            for other in rewrite_filters)
+        if chained:
+            continue  # may be retagged again before routing
+        definite, unknown = False, False
+        for out in outputs:
+            regex = out.get("match_regex")
+            match = out.get("match")
+            if regex:
+                if _is_placeholder(regex) or "*" in new_tag:
+                    unknown = True
+                else:
+                    try:
+                        if re.search(regex, new_tag):
+                            definite = True
+                    except re.error:
+                        unknown = True
+            if match:
+                if _is_placeholder(match):
+                    unknown = True
+                elif _glob_intersects(new_tag, match):
+                    definite = True
+            elif not regex:
+                unknown = True
+        if definite:
+            continue
+        patterns = ", ".join(
+            (o.get("match_regex") or o.get("match") or "(Match なし)")
+            for o in outputs)
+        if unknown:
+            f.append(Finding(
+                "F068", "info",
+                "rewrite_tag の新タグの行き先を確認できない",
+                f"新タグ {new_tag} に一致する OUTPUT の Match が"
+                f"監査対象内で確認できなかった（{patterns}）。"
+                "プレースホルダ・Match_Regex・Match 欠落があり"
+                "実効値次第では一致しうるため info とした。"
+                "一致しないタグのデータは削除される（公式）。",
+                "展開後の Match が新タグを拾うか確認する。",
+                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
+                + "（Router）／" + OWN_MEASUREMENT_0330,
+                FLUENT_APPLIES, flt.label))
+        else:
+            f.append(Finding(
+                "F068", "high" if keep_raw == "false" else "medium",
+                "rewrite_tag の新タグに一致する OUTPUT がない",
+                f"Rule はレコードを新タグ {new_tag} で再発行するが、"
+                f"どの OUTPUT の Match（{patterns}）にも一致し得"
+                "ない。一致しないタグのデータはルーティング時に"
+                "削除される（公式）。5.2.2 実測では新タグ other.tag"
+                "／Match app.* のみで3件中0件配送、警告も出な"
+                "かった。KEEP="
+                f"{keep_raw} のため、"
+                + ("元レコードも破棄され、Rule に一致した分は"
+                   "全て消える。元タグ側の受け口では救済されない。"
+                   if keep_raw == "false" else
+                   "原本は通常経路に残るが、再発行された複製"
+                   "（通知用コピー等）は無言で消える。"),
+                f"新タグ {new_tag} に Match を合わせた OUTPUT を"
+                "追加するか、Rule の新タグを既存 Match に合わせる。"
+                "別ファイルの OUTPUT で拾っているなら、その"
+                "ファイルも一緒に監査する（@INCLUDE は自動で追う）。",
+                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
+                + "（Router）／" + OWN_MEASUREMENT_0330,
+                FLUENT_APPLIES, flt.label))
     return f
 
 
@@ -5548,6 +5659,31 @@ def _audit_fluent_components(comps) -> list[Finding]:
             continue
         if fname == "record_modifier":
             raw = c.get("allowlist_key", "whitelist_key")
+            # F069: comma-joined whitelist is one literal key name,
+            # not a list (measured 5.2.2: Whitelist_key level,message
+            # dropped 3/3 even for records carrying level; separate
+            # Whitelist_key lines delivered 3/3; a record with none
+            # of the whitelisted keys is emptied and dropped). The
+            # YAML list form arrives bracketed and is excluded.
+            if (raw and "," in raw and not raw.strip().startswith("[")
+                    and not _is_placeholder(raw)):
+                f.append(Finding(
+                    "F069", "high",
+                    "record_modifier の whitelist がカンマ区切り"
+                    "（単一キー名として扱われる）",
+                    f"whitelist_key の値 {raw.strip()} はカンマ区切り"
+                    "リストではなく、カンマを含む単一のキー名として"
+                    "扱われる（5.2.2 実測: Whitelist_key level,message"
+                    " では level を持つレコードも3件中0件配送、"
+                    "警告なし。キーごとに Whitelist_key 行を分ける"
+                    "と3件配送）。その名前のキーを持たないレコードは"
+                    "全フィールド除去され破棄されるため、対象は"
+                    "ほぼ全て消える。",
+                    "キーごとに whitelist_key 行を分けて書く"
+                    "（YAML ではリスト形式）。",
+                    FLUENT_FILTERS + "record-modifier／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
             if raw:
                 keys = {k.strip().lower() for k in
                         re.split(r"[,\s]+", raw) if k.strip()}

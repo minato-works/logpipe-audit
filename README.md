@@ -120,7 +120,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（110件＋G001/G002）
+## ルール（112件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -397,7 +397,12 @@ F066 kafka 入力の group_id／offset 開始位置が既定値のまま
 未設定は librdkafka 既定 largest/latest で新規グループが既存分を
 読み飛ばし low。公式ドキュメント／ソースに基づく） /
 F067 multiline フィルタ Buffer 明示 off（chunk 境界で分割され継続行が
-孤立、tail でも5.2.2実測、medium。未設定の既定は on で対象外）
+孤立、tail でも5.2.2実測、medium。未設定の既定は on で対象外） /
+F068 rewrite_tag の新タグに一致する OUTPUT がない（KEEP=false は
+high・KEEP=true は複製だけ消えて medium、動的タグは info。5.2.2実測で
+新タグ受け口なしは3件中0件配送・警告なし） /
+F069 record_modifier の whitelist カンマ区切り（単一キー名として
+扱われ全件破棄、5.2.2実測、high。キーごとに分けるか YAML リスト形式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

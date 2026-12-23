@@ -4914,3 +4914,83 @@ class TestSession0230Rules(unittest.TestCase):
     def test_v043_include_xml_true_no_finding(self):
         f = self._win("include_xml = true\n")
         self.assertEqual([x for x in f if x.rule == "V043"], [])
+
+
+class TestSession0330Rules(unittest.TestCase):
+    """F068/F069 measured 2026-12-24 (Fluent Bit 5.2.2, dummy input).
+
+    F068: rewrite_tag Rule $msg .* other.tag false with only
+    Match app.* delivered 0/3, no warning; Match other.* 3/3;
+    KEEP=true with only the original receiver delivered 3/3 while
+    the copy vanished. F069: Whitelist_key level,message delivered
+    0/3 even for records carrying level; separate lines 3/3.
+    """
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def _rw(self, rule, out_match):
+        return self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.log\n"
+            "[FILTER]\n    Name rewrite_tag\n    Match app.*\n"
+            f"    Rule {rule}\n"
+            "[OUTPUT]\n    Name stdout\n"
+            f"    Match {out_match}\n")
+
+    def test_f068_keep_false_no_receiver_high(self):
+        f = self._rw("$msg .* other.tag false", "app.*")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F068"], ["high"])
+
+    def test_f068_keep_true_no_receiver_medium(self):
+        f = self._rw("$msg .* other.tag true", "app.*")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F068"], ["medium"])
+
+    def test_f068_receiver_present_no_finding(self):
+        for match in ("other.*", "*", "app.*\n[OUTPUT]\n"
+                      "    Name stdout\n    Match other.tag"):
+            f = self._rw("$msg .* other.tag false", match)
+            self.assertEqual([x for x in f if x.rule == "F068"], [])
+
+    def test_f068_dynamic_tag_info(self):
+        f = self._rw("$level ^error$ errors.$TAG false", "app.*")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F068"], ["info"])
+
+    def test_f068_chained_rewrite_suppressed(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.log\n"
+            "[FILTER]\n    Name rewrite_tag\n    Match app.*\n"
+            "    Rule $msg .* other.tag false\n"
+            "[FILTER]\n    Name rewrite_tag\n    Match other.*\n"
+            "    Rule $msg .* app.final false\n"
+            "[OUTPUT]\n    Name stdout\n    Match app.*\n")
+        self.assertEqual([x for x in f if x.rule == "F068"], [])
+
+    def test_f069_comma_whitelist_high(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.log\n"
+            "[FILTER]\n    Name record_modifier\n    Match *\n"
+            "    Whitelist_key level,message\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F069"], ["high"])
+
+    def test_f069_separate_lines_and_yaml_list_no_finding(self):
+        f = self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.log\n"
+            "[FILTER]\n    Name record_modifier\n    Match *\n"
+            "    Whitelist_key level\n"
+            "    Whitelist_key message\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual([x for x in f if x.rule == "F069"], [])
+        _, findings = audit(
+            "pipeline:\n  inputs:\n    - name: dummy\n"
+            "      tag: app.log\n  filters:\n"
+            "    - name: record_modifier\n      match: '*'\n"
+            "      whitelist_key: [level, message]\n"
+            "  outputs:\n    - name: stdout\n      match: '*'\n")
+        self.assertEqual(
+            [x for x in findings if x.rule == "F069"], [])

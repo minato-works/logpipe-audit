@@ -161,7 +161,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (110 + G001/G002)
+## Rules (112 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -503,7 +503,14 @@ with unrelated deployments, medium; unset
 so a new group skips the backlog, low; docs/source-based) /
 F067 multiline filter with `Buffer` explicitly off (splits at chunk
 boundaries and continuations arrive orphaned, measured on 5.2.2 even
-with tail, medium; the unset default is on and not flagged).
+with tail, medium; the unset default is on and not flagged) /
+F068 rewrite_tag new tag with no matching OUTPUT (high when
+KEEP=false, medium when only the re-emitted copy vanishes with
+KEEP=true, info for dynamic tags; measured 0/3 delivered with no
+warning on 5.2.2) /
+F069 comma-joined record_modifier whitelist (treated as one literal
+key name, everything dropped, measured on 5.2.2, high; use one
+whitelist_key line per key or a YAML list).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
