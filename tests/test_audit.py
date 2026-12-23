@@ -4584,3 +4584,123 @@ class TestSession2230Rules(unittest.TestCase):
             f = self._fts(f"            error_mode: {mode}\n")
             self.assertEqual([x for x in f if x.rule == "F058"], [])
 
+
+class TestSession2330Rules(unittest.TestCase):
+    """V041/V042/F059-F062 measured 2026-12-23 23:30 (Vector 0.64.0 /
+    Fluent Bit 5.2.2)."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def test_known_rules_covers_new_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V041", "V042", "F059", "F060", "F061", "F062"):
+            self.assertIn(rule, KNOWN_RULES)
+
+    def _ita(self, extra=""):
+        return self._vec(
+            "sources:\n  in: {type: stdin}\n"
+            "transforms:\n  ita:\n"
+            "    type: incremental_to_absolute\n"
+            "    inputs: [in]\n" + extra
+            + "sinks:\n  out: {type: console, inputs: [ita]}\n")
+
+    def test_v041_unset_ttl_low(self):
+        f = self._ita()
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V041"], ["low"])
+
+    def test_v041_small_max_events_medium(self):
+        f = self._ita("    cache: {max_events: 2}\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V041"], ["medium"])
+
+    def test_v041_explicit_ttl_300_no_finding(self):
+        f = self._ita("    cache: {time_to_live: 300}\n")
+        self.assertEqual([x for x in f if x.rule == "V041"], [])
+
+    def test_v041_short_ttl_medium(self):
+        f = self._ita("    cache: {time_to_live: 30}\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V041"], ["medium"])
+
+    def _win(self, extra=""):
+        return self._vec(
+            "sources:\n  in: {type: stdin}\n"
+            "transforms:\n  w:\n    type: window\n"
+            "    inputs: [in]\n"
+            "    flush_when: '.level == \"ERROR\"'\n" + extra
+            + "sinks:\n  out: {type: console, inputs: [w]}\n")
+
+    def test_v042_default_low(self):
+        f = self._win()
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V042"], ["low"])
+
+    def test_v042_small_before_medium(self):
+        f = self._win("    num_events_before: 3\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V042"], ["medium"])
+
+    def _classic(self, filters):
+        return self._fb(
+            "[INPUT]\n    Name dummy\n    Dummy {\"x\":1}\n"
+            + filters
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f059_expect_exit_medium(self):
+        f = self._classic(
+            "[FILTER]\n    Name expect\n    Match *\n"
+            "    key_exists level\n    action exit\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F059"], ["medium"])
+
+    def test_f059_expect_no_exit_no_finding(self):
+        f = self._classic(
+            "[FILTER]\n    Name expect\n    Match *\n"
+            "    key_exists level\n")
+        self.assertEqual([x for x in f if x.rule == "F059"], [])
+
+    def test_f060_allowlist_starves_grep_medium(self):
+        f = self._classic(
+            "[FILTER]\n    Name record_modifier\n    Match *\n"
+            "    allowlist_key message\n"
+            "[FILTER]\n    Name grep\n    Match *\n"
+            "    Regex level ^ERROR$\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F060"], ["medium"])
+
+    def test_f060_allowlisted_field_no_finding(self):
+        f = self._classic(
+            "[FILTER]\n    Name record_modifier\n    Match *\n"
+            "    allowlist_key message\n"
+            "    allowlist_key level\n"
+            "[FILTER]\n    Name grep\n    Match *\n"
+            "    Regex level ^ERROR$\n")
+        self.assertEqual([x for x in f if x.rule == "F060"], [])
+
+    def test_f061_lua_filter_low(self):
+        f = self._classic(
+            "[FILTER]\n    Name lua\n    Match *\n"
+            "    script /etc/fluent-bit/f.lua\n    call cb\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F061"], ["low"])
+
+    def test_f062_nest_lift_no_prefix_low(self):
+        f = self._classic(
+            "[FILTER]\n    Name nest\n    Match *\n"
+            "    Operation lift\n    Nested_under kubernetes\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F062"], ["low"])
+
+    def test_f062_nest_lift_with_prefix_no_finding(self):
+        f = self._classic(
+            "[FILTER]\n    Name nest\n    Match *\n"
+            "    Operation lift\n    Nested_under kubernetes\n"
+            "    Add_prefix k8s_\n")
+        self.assertEqual([x for x in f if x.rule == "F062"], [])

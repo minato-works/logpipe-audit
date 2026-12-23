@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 41)]
-    + [f"F{i:03d}" for i in range(1, 59)]
+    [f"V{i:03d}" for i in range(1, 43)]
+    + [f"F{i:03d}" for i in range(1, 63)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -2552,6 +2552,33 @@ FLUENT_FTS = "https://fluentbit.io/fts/"
 # error_mode was omitted or drop, and 3/3 with keep.
 OWN_MEASUREMENT_2230 = ("自社実測（2026-12-23、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_INCREMENTAL = ("https://vector.dev/docs/reference/configuration/"
+                      "transforms/incremental_to_absolute/")
+VECTOR_WINDOW = ("https://vector.dev/docs/reference/configuration/"
+                 "transforms/window/")
+FLUENT_FILTERS = "https://docs.fluentbit.io/manual/pipeline/filters/"
+# Measured 2026-12-23 (23:30 session). Vector 0.64.0 generate-schema:
+# incremental_to_absolute cache.time_to_live defaults to 300s ("evicted
+# after 5 minutes of not being updated; the next incremental value will
+# be reset"), max_events/max_bytes default null. With cache.max_events=2
+# series a,b,c,a delivered a=1,1,1,1 (evicted a restarted) vs a=2 last
+# without the cap; validate passes. TTL eviction itself was not
+# reproduced in a 4s window with time_to_live=1 (sweep timing), so the
+# TTL part rests on the schema description. window: flush_when is
+# required, num_events_before defaults to 100, no timeout flush field;
+# 5 INFO events with flush on ERROR delivered 0/5 at EOF (exit 0), and
+# with a following ERROR only seq 2,3,4,99 were delivered (num_events_
+# before=3 evicted seq 0,1). Fluent Bit 5.2.2: expect action exit
+# passes --dry-run and shuts the service down (exit 255) on the first
+# non-matching record; record_modifier allowlist_key=message before
+# grep Regex level delivered 0/3 vs 3/3 when level was allowlisted;
+# a Lua filter runtime error drops the record ("error code 2, dropping
+# record", 0 delivered) -- this corrects the earlier F058 wording that
+# claimed the legacy Lua filter passes records through on failure;
+# nest lift without Add_prefix overwrote top-level namespace_name=top
+# with the nested value.
+OWN_MEASUREMENT_2330 = ("自社実測（2026-12-23、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 
 # Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
 # fields.match = [] passes validate and delivers 1 of 5 distinct
@@ -2936,6 +2963,108 @@ def _v019_findings(c: Component) -> list[Finding]:
                     + OWN_MEASUREMENT_2230,
                     "Vector 0.59-0.64（late_events は0.62以降、"
                     "0.64.0実測）", c.label))
+    elif ttype == "incremental_to_absolute":
+        # V041: cache eviction resets cumulative counters. Schema
+        # defaults (0.64.0): time_to_live=300s even when cache is
+        # omitted; max_events/max_bytes evict under pressure
+        # (measured rollback, see OWN_MEASUREMENT_2330).
+        ttl_raw = c.get("cache.time_to_live")
+        max_events_raw = c.get("cache.max_events")
+        max_bytes_raw = c.get("cache.max_bytes")
+        ttl = _to_float(ttl_raw)
+        max_events = _to_float(max_events_raw)
+        max_bytes = _to_float(max_bytes_raw)
+        if any(_is_placeholder(x) for x in
+               (ttl_raw, max_events_raw, max_bytes_raw)):
+            severity = "info"
+            detail = ("cache 設定はプレースホルダで実効値不明。"
+                      "time_to_live の既定は300秒で、5分更新の無い"
+                      "系列は evict され次回値がリセットされる"
+                      "（0.64.0 スキーマ）。展開後の値を確認する"
+                      "こと。")
+        elif (max_events is not None and max_events <= 100) or \
+                (max_bytes is not None and max_bytes <= 65536) or \
+                (ttl is not None and ttl < 60):
+            severity = "medium"
+            detail = None
+        elif max_events is not None or max_bytes is not None or \
+                (ttl is not None and ttl < 300):
+            severity = "low"
+            detail = None
+        elif ttl_raw is None:
+            severity = "low"
+            detail = None
+        else:
+            severity = None
+            detail = None
+        if severity:
+            if detail is None:
+                ttl_text = ("未設定（既定300秒）" if ttl_raw is None
+                            else f"{ttl_raw}秒")
+                caps = []
+                if max_events_raw is not None:
+                    caps.append(f"max_events={max_events_raw}")
+                if max_bytes_raw is not None:
+                    caps.append(f"max_bytes={max_bytes_raw}")
+                cap_text = ("、" + "、".join(caps)) if caps else ""
+                detail = (
+                    f"cache.time_to_live={ttl_text}{cap_text}。"
+                    "incremental_to_absolute の累積状態はキャッシュ"
+                    "にあり、evict された系列が再来すると累積が"
+                    "ゼロ起点に戻る（0.64.0 実測: max_events=2 で"
+                    "系列 a,b,c,a の最後の a は2でなく1、validate "
+                    "は通過。time_to_live 既定300秒はスキーマ明記）。"
+                    "間隔の空くバッチ系・低頻度系列や系列数爆発時に、"
+                    "下流ではカウンタ巻き戻り／rate 破壊として見える。")
+            f.append(Finding(
+                "V041", severity,
+                "incremental_to_absolute の cache eviction で累積が"
+                "巻き戻る",
+                detail,
+                "系列の最大更新間隔より長い cache.time_to_live を"
+                "明示し（null で無効化できるかは対象バージョンで"
+                "確認）、max_events/max_bytes は想定系列数に余裕を"
+                "持たせる。巻き戻りを許容する下流なら理由を記録"
+                "して抑制する。",
+                VECTOR_INCREMENTAL + "（cache）／"
+                + OWN_MEASUREMENT_2330,
+                VECTOR_APPLIES, c.label))
+    elif ttype == "window":
+        # V042: no timeout flush; unflushed events are held (and lost
+        # at shutdown) and only num_events_before are retained.
+        before_raw = c.get("num_events_before")
+        before = _to_float(before_raw)
+        forward = c.get("forward_when") or \
+            ("_present.forward_when" in c.props)
+        if _is_placeholder(before_raw):
+            severity = "info"
+        elif before is not None and before <= 10:
+            severity = "medium"
+        elif forward:
+            severity = "info"
+        else:
+            severity = "low"
+        before_text = ("未設定（既定100）" if before_raw is None
+                       else f"{before_raw}")
+        f.append(Finding(
+            "V042", severity,
+            "window の保持イベントは flush 条件が来なければ配送"
+            "されない",
+            f"num_events_before={before_text}。window には時間"
+            "経過での flush 設定がなく、flush_when が成立しない"
+            "イベントは保持され続け、終了時も配送されない"
+            "（0.64.0 実測: ERROR で flush する設定に INFO 5件"
+            "だけでは0件配送・終了コード0。ERROR が来ても保持"
+            "上限を超えた古い分は既に消えている）。単独経路では"
+            "条件が来ない期間のログが全てここで滞留・消失する。",
+            "ノイズ削減が目的で並行する raw 経路があるなら抑制"
+            "してよい。単独経路なら num_events_before を想定"
+            "バーストに合わせ、flush 条件が確実に来るか、"
+            "component_discarded_events_total 等で滞留を監視"
+            "する。",
+            VECTOR_WINDOW + "（flush_when / num_events_before）／"
+            + OWN_MEASUREMENT_2330,
+            VECTOR_APPLIES, c.label))
     elif ttype == "filter":
         f.append(Finding(
             "V019", "info", "filter の不一致イベントに行き先がない",
@@ -5185,9 +5314,10 @@ def _audit_fluent_components(comps) -> list[Finding]:
                               "既定 drop でポリシーエラー時の対象"
                               "レコードが破棄される（5.2.2 実測: "
                               "エラーになるポリシーで未設定／drop は"
-                              "3件中0件、keep は3件配送）。従来の Lua "
-                              "filter は失敗時に元 chunk が素通りする"
-                              "ため、移行時は挙動が反転する。エラー"
+                              "3件中0件、keep は3件配送）。Lua filter "
+                              "の実行時エラーも対象レコードを破棄する"
+                              "（5.2.2 実測、F061）ため、エラー時の"
+                              "欠落は移行前後で共通する。エラー"
                               "ログは出るが、欠落に気づくとは限らない。")
                 else:
                     severity = None
@@ -5258,6 +5388,105 @@ def _audit_fluent_components(comps) -> list[Finding]:
             FLUENT_CLOUDWATCH + "（logGroupTemplate / "
             "autoCreateGroup）／" + OWN_MEASUREMENT_2230,
             FLUENT_APPLIES, c.label))
+
+
+    # F059-F062 (measured 5.2.2, see OWN_MEASUREMENT_2330): expect
+    # action exit shuts the service down; record_modifier allowlist
+    # starving a later grep; Lua runtime errors drop records; nest
+    # lift without prefix overwrites same-name top-level fields.
+    allowlist = None  # (match, set of kept keys, label)
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        fname = (c.get("name") or "").lower()
+        fmatch = (c.get("match") or "*").strip() or "*"
+        if fname == "expect":
+            action = (c.get("action") or "").strip().lower()
+            if action == "exit":
+                f.append(Finding(
+                    "F059", "medium",
+                    "expect フィルタの action exit が本番経路にある",
+                    "expect は条件不一致でプロセスを終了させる"
+                    "テスト用フィルタで、action exit では最初の"
+                    "不一致レコードでサービス全体が停止し以降が"
+                    "全て失われる（5.2.2 実測: --dry-run 通過、"
+                    "実行時は終了コード255で shutdown）。入力形式"
+                    "の変化1件で全停止する。",
+                    "本番設定から expect を外す。テスト用途なら"
+                    "別設定に分離し、残す場合は理由を記録して"
+                    "抑制する。",
+                    FLUENT_FILTERS + "expect／" + OWN_MEASUREMENT_2330,
+                    FLUENT_APPLIES, c.label))
+            continue
+        if fname == "lua":
+            f.append(Finding(
+                "F061", "low",
+                "Lua フィルタの実行時エラーでレコードが破棄される",
+                "Lua スクリプトの実行時エラー（nil 参照等）では"
+                "対象レコードが破棄される（5.2.2 実測: "
+                "record[\"missing\"][\"deep\"] で error code 2、"
+                "3件中0件配送）。欠落フィールドを前提にしない"
+                "スクリプトは、入力変化で該当分が無言に消える"
+                "経路になる。スクリプト本文は静的監査の対象外"
+                "のため、存在自体を低く提示する。",
+                "nil ガードと pcall 等でエラー時に原文を返すか、"
+                "破棄を意図するならエラーログと破棄件数を監視"
+                "する。確認済みなら抑制する。",
+                FLUENT_FILTERS + "lua／" + OWN_MEASUREMENT_2330,
+                FLUENT_APPLIES, c.label))
+            continue
+        if fname == "nest":
+            op = (c.get("operation") or "").strip().lower()
+            prefix = c.get("add_prefix")
+            if op == "lift" and not prefix:
+                f.append(Finding(
+                    "F062", "low",
+                    "nest lift（Add_prefix なし）が同名フィールドを"
+                    "上書きする",
+                    "Operation lift で Add_prefix がないと、持ち上げた"
+                    "キーが既存トップレベルと同名の場合に元の値が"
+                    "上書きされる（5.2.2 実測: namespace_name=top "
+                    "が kubernetes 配下の nested に置き換わった）。"
+                    "kubernetes メタデータの lift では namespace_name "
+                    "等が衝突しやすい。",
+                    "Add_prefix を付けるか、衝突し得るトップレベル"
+                    "キーを事前に rename／削除する。衝突が無いと"
+                    "確認できれば抑制する。",
+                    FLUENT_FILTERS + "nest／" + OWN_MEASUREMENT_2330,
+                    FLUENT_APPLIES, c.label))
+            continue
+        if fname == "record_modifier":
+            raw = c.get("allowlist_key", "whitelist_key")
+            if raw:
+                keys = {k.strip().lower() for k in
+                        re.split(r"[,\s]+", raw) if k.strip()}
+                if keys and not any(_is_placeholder(k) for k in keys):
+                    allowlist = (fmatch, keys, c.label)
+            continue
+        if fname == "grep" and allowlist:
+            value = (c.get("regex") or "").strip()
+            m = re.match(r"\$?(\w+)", value)
+            if not m:
+                continue
+            field = m.group(1).lower()
+            amatch, keys, alabel = allowlist
+            if field not in keys and _glob_intersects(amatch, fmatch):
+                f.append(Finding(
+                    "F060", "medium",
+                    "record_modifier allowlist の後段 grep が除外"
+                    "済みフィールドを参照",
+                    f"allowlist_key は {sorted(keys)} 以外を全て"
+                    f"除去するが、後段 grep Regex は {field} を"
+                    "参照している。欠落フィールドへの Regex は"
+                    "不一致として破棄されるため、対象は全て落ちる"
+                    "（5.2.2 実測: allowlist_key=message の後段で "
+                    "grep level は3件中0件、level を allowlist に"
+                    "加えると3件配送、--dry-run 通過）。",
+                    f"allowlist_key に {field} を加えるか、grep を "
+                    "record_modifier より前に置く。",
+                    FLUENT_FILTERS + "record-modifier／"
+                    + OWN_MEASUREMENT_2330,
+                    FLUENT_APPLIES, c.label))
 
     # F051: throttle filter at an extreme effective rate. Defaults
     # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely

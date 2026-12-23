@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（98件＋G001/G002）
+## ルール（104件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -217,6 +217,11 @@ allowed_lateness_ms=0・late_events=drop・missing_timestamp=drop・
 max_future_ms=10000 が入り、遅延・timestamp欠落・未来メトリクスが
 破棄される。2秒遅延と60秒未来の破棄・validate通過を0.64.0実測。
 forward＋metric_types 制限でもリスト外・absolute の遅延分は破棄）
+V041 incremental_to_absolute の cache eviction（time_to_live 既定300秒で
+5分更新の無い系列はリセット、max_events=2 実測で累積巻き戻り。未設定 low、
+小さい上限・短い TTL は medium） /
+V042 window の保持イベント（時間 flush なし、flush 条件が来なければ終了時も
+未配送で INFO 5件中0件、num_events_before 既定100・小さいと medium）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -363,9 +368,16 @@ stream 作成／PutLogEvents が失敗し続け、template 失敗分は
 log_group_name へ混入する。未設定 medium・明示 false low、
 IaC 事前作成なら抑制。--dry-run 通過を5.2.2実測）
 F058 fts processor の error_mode 未明示（既定 drop。ポリシー
-エラー時の対象レコードが破棄され、従来 Lua filter の素通りと
-反転する。未設定／drop で3件中0件・keep で3件配送を5.2.2実測、
-low。秘匿化では drop が安全側）
+エラー時の対象レコードが破棄される。未設定／drop で3件中0件・
+keep で3件配送を5.2.2実測、low。秘匿化では drop が安全側）
+F059 expect フィルタ action exit（不一致1件でサービス停止、--dry-run
+通過・終了コード255を5.2.2実測、medium） /
+F060 record_modifier allowlist_key の後段 grep が除外済みフィールドを
+参照（欠落 Regex で全件破棄、3件中0件を5.2.2実測、medium） /
+F061 Lua フィルタ実行時エラーでレコード破棄（nil 参照で3件中0件を
+5.2.2実測、low） /
+F062 nest lift Add_prefix なしの同名上書き（namespace_name が nested
+値に置換を5.2.2実測、low）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

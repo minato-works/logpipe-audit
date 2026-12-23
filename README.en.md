@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (98 + G001/G002)
+## Rules (104 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -294,6 +294,12 @@ timestamp-less and far-future metrics; a 2s-late and a 60s-future
 counter were dropped while validate passed, measured 0.64.0;
 `forward` with `metric_types` still drops unlisted/absolute late
 metrics).
+V041 `incremental_to_absolute` cache eviction (`time_to_live` defaults
+to 300s so series idle 5 minutes reset; `max_events: 2` rollback
+measured; unset low, small caps/short TTL medium) /
+V042 `window` held events (no time-based flush; without a flush match
+nothing is delivered even at shutdown, 0 of 5 INFO measured;
+`num_events_before` defaults to 100, small values medium).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -461,10 +467,17 @@ failures fall back into `log_group_name`; unset medium, explicit
 false low, suppress when groups are pre-created by IaC; --dry-run
 passes, measured 5.2.2).
 F058 fts processor without explicit `error_mode` (default drop;
-policy errors discard the affected record, the opposite of the
-legacy Lua filter pass-through; omitted/drop delivered 0 of 3 and
-keep delivered 3, measured 5.2.2, low; drop is the safe side for
-redaction policies).
+policy errors discard the affected record; omitted/drop delivered
+0 of 3 and keep delivered 3, measured 5.2.2, low; drop is the safe
+side for redaction policies).
+F059 `expect` filter `action exit` (one non-matching record stops the
+service; --dry-run passes, exit 255 measured 5.2.2, medium) /
+F060 `record_modifier` `allowlist_key` starving a later grep (missing
+field Regex drops everything, 0 of 3 measured 5.2.2, medium) /
+F061 Lua filter runtime errors drop the record (nil index, 0 of 3
+measured 5.2.2, low) /
+F062 `nest` lift without `Add_prefix` overwriting same-name fields
+(`namespace_name` replaced by the nested value, measured 5.2.2, low).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
