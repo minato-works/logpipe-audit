@@ -148,13 +148,15 @@ OWN_MEASUREMENT_0330 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
                         "実バイナリ、dummy入力で配送件数を確認）")
 OWN_MEASUREMENT_0430 = ("自社実測（2026-12-24、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
+OWN_MEASUREMENT_0630 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ、dummy入力で配送件数を確認）")
 FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multiline-stacktrace.md"
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 44)]
-    + [f"F{i:03d}" for i in range(1, 70)]
+    + [f"F{i:03d}" for i in range(1, 71)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5745,21 +5747,33 @@ def _audit_fluent_components(comps) -> list[Finding]:
             # lines nothing is lost), so severity depends on which
             # intended keys other lines actually keep. The YAML list
             # form arrives bracketed and is a real list.
-            effective, comma_values = set(), []
+            effective, comma_values, pattern_values = set(), [], []
+            def _is_pattern(token):
+                return ("*" in token or "|" in token
+                        or token.startswith("^")
+                        or token.endswith("$"))
             for raw in _prop_values(c, "allowlist_key",
                                     "whitelist_key"):
                 if _is_placeholder(raw):
                     continue
                 value = raw.strip()
                 if value.startswith("[") and value.endswith("]"):
-                    effective.update(
-                        k.strip().strip("\"'").lower()
-                        for k in value[1:-1].split(",") if k.strip())
+                    for k in value[1:-1].split(","):
+                        k = k.strip().strip("\"'")
+                        if not k:
+                            continue
+                        if _is_pattern(k):
+                            pattern_values.append(k)
+                        else:
+                            effective.add(k.lower())
                 elif "," in value:
                     comma_values.append(value)
                 else:
-                    effective.update(k.lower() for k in value.split()
-                                     if k)
+                    for k in value.split():
+                        if _is_pattern(k):
+                            pattern_values.append(k)
+                        else:
+                            effective.add(k.lower())
             for raw in comma_values:
                 intended = {k.strip().lower() for k in raw.split(",")
                             if k.strip()}
@@ -5788,6 +5802,42 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_FILTERS + "record-modifier／"
                     + OWN_MEASUREMENT_0330 + "／" + OWN_MEASUREMENT_0430,
                     FLUENT_APPLIES, c.label))
+            # F070: whitelist values are literal key names, not
+            # regex/glob patterns (measured 5.2.2: Whitelist_key
+            # lev.* and .* both delivered 0/3 with no warning, while
+            # the exact key level delivered 3/3; the official docs
+            # example Mem.* therefore keeps nothing). A Record or
+            # UUID_key in the same filter is added after the
+            # whitelist pass, so the record survives with only the
+            # added field (measured: tenant default / req_id only).
+            if pattern_values:
+                rescued = bool(_prop_values(c, "record")
+                               or _prop_values(c, "uuid_key"))
+                for raw in pattern_values:
+                    f.append(Finding(
+                        "F070",
+                        "high" if not effective and not rescued
+                        else "medium",
+                        "record_modifier の whitelist がパターン表記"
+                        "（リテラルキー名として扱われる）",
+                        f"whitelist_key の値 {raw} は正規表現／glob "
+                        "ではなく、その文字列そのもののキー名として"
+                        "扱われる（5.2.2 実測: Whitelist_key lev.* "
+                        "でも .* でも配送0件・警告なし、完全一致の "
+                        "level では3件配送）。"
+                        + ("有効な whitelist_key が他に無く、同一"
+                           "フィルタの Record／UUID_key による救済も"
+                           "無いため、対象レコードは空になって破棄"
+                           "される。" if not effective and not rescued
+                           else "他のキー／Record／UUID_key でレコード"
+                           "自体は残るが、パターンで残すつもりの"
+                           "フィールドは除去される。"),
+                        "残すキー名を完全一致で1行ずつ書く"
+                        "（YAML ではリスト形式）。接頭辞でまとめて"
+                        "残す機能は無い。",
+                        FLUENT_FILTERS + "record-modifier／"
+                        + OWN_MEASUREMENT_0630,
+                        FLUENT_APPLIES, c.label))
             if effective and not any(_is_placeholder(k)
                                      for k in effective):
                 allowlist = (fmatch, effective, c.label)

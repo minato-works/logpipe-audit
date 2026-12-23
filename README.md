@@ -12,6 +12,8 @@ Vector / Fluent Bit のログパイプライン設定を静的解析し、エラ
 pipx install logpipe-audit
 # または
 uv tool install logpipe-audit
+# または
+pip install logpipe-audit
 ```
 
 依存ゼロ（Python 3.11+ 標準ライブラリのみ）。
@@ -28,11 +30,17 @@ logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-even
 GitHub Action:
 
 ```yaml
-- uses: minato-works/logpipe-audit@v0
+- uses: actions/checkout@v4
+- uses: minato-works/logpipe-audit@v0.1.0
   with:
     paths: config/vector.yaml
     fail-on: high
 ```
+
+Action はランナーの `python3` 3.11+ が必要（無い self-hosted では
+`actions/setup-python` を足す）。`paths` は空白区切りのため空白入り
+パスは不可。`@v0` は最新 0.x に追随する浮動タグで、ルール変更を
+無告知で受けたくなければ上のように版固定する。
 
 pre-commit:
 
@@ -43,6 +51,23 @@ repos:
     hooks:
       - id: logpipe-audit
 ```
+
+pre-commit は hook の `files` パターン（名前に `vector` / `fluent-bit`
+を含むもの）に一致するステージ済みファイルしか渡さないため、別名の
+分割設定は無言で対象外になり、include 跨ぎの監査が全体監査とずれ得る。
+名前が違う場合は `.pre-commit-config.yaml` で `files:` を上書きし、
+全体監査は CI に残すこと。Python 3.11+ が必要。
+
+MegaLinter: プラグイン descriptor を追加する（固定版 PyPI パッケージを
+入れ、一致ファイルを1つのマージ済み設定として監査する）:
+
+```yaml
+PLUGINS:
+  - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
+```
+
+URL は有効化済み descriptor を含むリリースタグが出るまで `main` 参照
+（descriptor 自体がパッケージ版を固定する）。
 
 - 終了コード: `--fail-on`（既定 high）以上の指摘があれば 1、なければ 0、使い方・抑制設定のエラーは 2。CIに組み込める。`--version` で版を表示する。
 - 単体配布: 依存ゼロのため `python3 scripts/build_pyz.py` で単一実行ファイル（zipapp、`dist/logpipe-audit.pyz`）にもできる。
@@ -120,7 +145,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（112件＋G001/G002）
+## ルール（113件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -407,14 +432,11 @@ high・KEEP=true は複製だけ消えて medium、動的タグは info。複数
 F069 record_modifier の whitelist カンマ区切り（単一キー名として
 扱われ、他に有効な whitelist_key が無ければ全件破棄で high、あれば
 不足フィールドだけ消えて medium。5.2.2実測。キーごとに分けるか
-YAML リスト形式）
-（F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
-opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
-400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
-（HTTP 200 + errors:true）も失敗レコードだけ再試行する。Retry-After は両版とも
-既定では無視され、5.2 以降でも出力ごとの `throttle On` 明示があって初めて尊重される
-（http / es / opensearch / opentelemetry の4出力で実測）。指摘文は出力と
-throttle の有無で変わる）
+YAML リスト形式） /
+F070 record_modifier の whitelist パターン表記（lev.*・.*・
+level|message は正規表現／glob でなくリテラルキー名。5.2.2実測で
+配送ゼロ・警告なし。他に残すものが無ければ high、完全一致キーや
+同一フィルタの Record／UUID_key で救済されれば medium）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

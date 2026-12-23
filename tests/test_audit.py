@@ -5117,3 +5117,50 @@ class TestSession0330Rules(unittest.TestCase):
             "  outputs:\n    - name: stdout\n      match: '*'\n")
         self.assertEqual(
             [x for x in findings if x.rule == "F069"], [])
+
+
+class TestSession0630Rules(unittest.TestCase):
+    """F070 measured 2026-12-24 (Fluent Bit 5.2.2, dummy input).
+
+    Whitelist_key lev.* and .* delivered 0/3 with no warning; the
+    exact key level delivered 3/3. Whitelist_key tenant plus
+    Record tenant default delivered 3/3 carrying only tenant, and
+    UUID_key likewise rescued the record with only the UUID.
+    """
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def _rm(self, lines):
+        return self._fb(
+            "[INPUT]\n    Name dummy\n    Tag app.log\n"
+            "[FILTER]\n    Name record_modifier\n    Match *\n"
+            + lines
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f070_pattern_whitelist_alone_high(self):
+        for value in ("lev.*", ".*", "Mem.*", "level|message"):
+            f = self._rm(f"    Whitelist_key {value}\n")
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "F070"],
+                ["high"], value)
+
+    def test_f070_pattern_with_exact_key_medium(self):
+        f = self._rm("    Whitelist_key lev.*\n"
+                     "    Whitelist_key message\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F070"], ["medium"])
+
+    def test_f070_pattern_with_record_or_uuid_medium(self):
+        for extra in ("    Record tenant default\n",
+                      "    UUID_key req_id\n"):
+            f = self._rm("    Whitelist_key tenant.*\n" + extra)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "F070"],
+                ["medium"], extra)
+
+    def test_f070_exact_keys_no_finding(self):
+        f = self._rm("    Whitelist_key level\n"
+                     "    Whitelist_key kubernetes.namespace_name\n")
+        self.assertEqual([x for x in f if x.rule == "F070"], [])

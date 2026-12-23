@@ -5,7 +5,11 @@ install / native_install blocks are active. Version pins must
 # match the package version; tests/test_cli.py enforces this.
 # Usage:
 #   PLUGINS:
-#     - https://raw.githubusercontent.com/minato-works/logpipe-audit/v0.1.0/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
+#     - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
+# (main, not the v0.1.0 tag: that tag predates descriptor
+# activation and its install blocks are commented out. The
+# descriptor pins the PyPI package version itself; move this
+# URL to the release tag once a tag carries the active form.)
 descriptor_id: LOGPIPE_AUDIT
 descriptor_type: tooling_format
 descriptor_flavors:

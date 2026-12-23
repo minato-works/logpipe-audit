@@ -1,6 +1,6 @@
 # logpipe-audit
 
-[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE) [![CI](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml)
 
 A local-only audit CLI that statically analyses Vector / Fluent Bit log
 pipeline configurations and reports "silent loss" risks — ways logs can
@@ -9,6 +9,8 @@ every rule. Config files never leave your machine.
 
 > Status: alpha. Rules are grounded in official documentation and in
 > measurements against the real Vector 0.64.0 / Fluent Bit 5.2.2 binaries.
+> The PyPI release may lag `main`; [CHANGELOG.md](CHANGELOG.md) lists
+> what is not released yet.
 
 ## Why
 
@@ -43,6 +45,8 @@ cost of having no runtime control.
 pipx install logpipe-audit
 # or
 uv tool install logpipe-audit
+# or
+pip install logpipe-audit
 ```
 
 Zero dependencies (Python 3.11+ standard library only).
@@ -60,11 +64,19 @@ logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-even
 GitHub Action:
 
 ```yaml
-- uses: minato-works/logpipe-audit@v0
+- uses: actions/checkout@v4
+- uses: minato-works/logpipe-audit@v0.1.0
   with:
     paths: config/vector.yaml
     fail-on: high
 ```
+
+The Action needs `python3` 3.11+ on the runner (add
+`actions/setup-python` on self-hosted runners without it).
+`paths` is space-separated, so paths containing spaces are not
+supported. `@v0` also exists and floats to the newest 0.x; pin an
+exact tag as above if you do not want rule changes to arrive
+unannounced.
 
 pre-commit:
 
@@ -75,6 +87,25 @@ repos:
     hooks:
       - id: logpipe-audit
 ```
+
+pre-commit only passes staged files matching the hook's `files`
+pattern (names containing `vector` or `fluent-bit`), so split
+configs with other names are silently skipped and an
+include-spanning audit can differ from auditing the whole set.
+Override `files:` in your `.pre-commit-config.yaml` if your config
+names differ, and keep the full-set audit in CI. Python 3.11+ is
+required.
+
+MegaLinter: add the plugin descriptor (it installs the pinned PyPI
+release and audits the matched files as one merged configuration):
+
+```yaml
+PLUGINS:
+  - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
+```
+
+The URL tracks `main` until a release tag carries the active
+descriptor; the descriptor itself pins the package version.
 
 - Exit code: 1 if any finding is at or above `--fail-on` (default
   `high`), else 0; usage or suppression-config errors exit 2.
@@ -151,7 +182,9 @@ repos:
   `fluent-bit-unmatched.conf` (routes to nowhere),
   `vector-safe.toml` / `fluent-bit-safe.conf` (no high/medium;
   false-positive check), `vector-mixed.toml` / `fluent-bit-mixed.conf`
-  (safe and risky mixed; missed-detection check).
+  (safe and risky mixed; missed-detection check),
+  `vector-template-missing.yaml` (template field with no
+  upstream guarantee).
 
 ## Supported versions
 
@@ -161,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (112 + G001/G002)
+## Rules (113 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -514,7 +547,12 @@ on 5.2.2) /
 F069 comma-joined record_modifier whitelist (treated as one literal
 key name; high when no other effective whitelist_key remains,
 medium when only the missing fields are stripped; measured on
-5.2.2; use one whitelist_key line per key or a YAML list).
+5.2.2; use one whitelist_key line per key or a YAML list) /
+F070 pattern-style record_modifier whitelist (`lev.*`, `.*`,
+`level|message` are literal key names, not regex/glob;
+measured delivered-zero with no warning on 5.2.2; high when
+nothing else keeps the record, medium when an exact key or a
+same-filter Record/UUID_key rescues it).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
