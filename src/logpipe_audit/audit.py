@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 29)]
-    + [f"F{i:03d}" for i in range(1, 47)]
+    [f"V{i:03d}" for i in range(1, 40)]
+    + [f"F{i:03d}" for i in range(1, 56)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -2486,6 +2486,28 @@ def _v018_findings(c: Component, comps, debug_sink: bool,
 VECTOR_SAMPLE = "https://vector.dev/docs/reference/configuration/transforms/sample/"
 VECTOR_THROTTLE = "https://vector.dev/highlights/2021-11-12-event-throttle-transform/"
 VECTOR_DEDUPE = "https://vector.dev/docs/reference/configuration/transforms/dedupe/"
+VECTOR_TAG_CARDINALITY = ("https://vector.dev/docs/reference/configuration/"
+                          "transforms/tag_cardinality_limit/")
+VECTOR_LUA = ("https://vector.dev/docs/reference/configuration/"
+              "transforms/lua/")
+VECTOR_WILDCARD_RELAXED = "https://vector.dev/releases/0.47.0/"
+FLUENT_OTEL_OUTPUT = ("https://docs.fluentbit.io/manual/data-pipeline/"
+                      "outputs/opentelemetry.md")
+# Measured 2026-12-23 (21:30 session). Vector 0.64.0:
+# wildcard_matching: relaxed + sink inputs ["parse-*"] matching no
+# component passes validate and delivers 0/5 (only a "has no
+# consumers" warning for the upstream transform); without relaxed
+# validate exits 78; a matching wildcard delivers 3/3.
+# tag_cardinality_limit value_limit=3 + limit_exceeded_action=
+# drop_event delivered 3/10 distinct host values; drop_tag and the
+# unset default delivered 10/10. lua v2 hooks.process emitting only
+# inside `if level == "error"` delivered 5/10; no emit at all
+# delivered 0/3 and validate passes. Fluent Bit 5.2.2:
+# opentelemetry output with logs_body_key $log and no
+# logs_body_key_attributes sent the body 5/5 but none of
+# level/service/request_id; with attributes true all were present.
+OWN_MEASUREMENT_2130 = ("自社実測（2026-12-23、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 # Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
 # fields.match = [] passes validate and delivers 1 of 5 distinct
 # events with no warning (empty key == empty key); fields.ignore
@@ -2683,6 +2705,107 @@ def _v019_findings(c: Component) -> list[Finding]:
                 "組み合わせる。破棄メトリクスを監視する。",
                 OWN_MEASUREMENT_DISCARD + "（dedupe 欠落キー）",
                 VECTOR_APPLIES, c.label))
+    elif ttype == "tag_cardinality_limit":
+        action = (c.get("limit_exceeded_action") or "").strip().lower()
+        limit_raw = c.get("value_limit")
+        limit = _to_float(limit_raw)
+        if _is_placeholder(action) or _is_placeholder(limit_raw):
+            f.append(Finding(
+                "V038", "info",
+                "tag_cardinality_limit はプレースホルダ",
+                "実効値不明。limit_exceeded_action = drop_event だと、"
+                "value_limit 到達後に現れた新しいタグ値のメトリクスが"
+                "イベントごと破棄される（0.64.0 実測: value_limit=3 で"
+                "異なる host 10件中3件のみ配送。drop_tag と未設定の"
+                "既定では10件配送）。展開後の値を確認すること。",
+                "展開後の action が drop_tag か、drop_event なら "
+                "value_limit が実タグ値数に見合うか確認する。",
+                VECTOR_TAG_CARDINALITY
+                + "（limit_exceeded_action / value_limit）／"
+                + OWN_MEASUREMENT_2130,
+                VECTOR_APPLIES, c.label))
+        elif action == "drop_event":
+            if limit is not None and limit <= 10:
+                sev = "high"
+            elif limit is None or limit <= 100:
+                sev = "medium"
+            else:
+                sev = "low"
+            scope = (c.get("tracking_scope") or "").strip().lower()
+            scope_note = ("" if scope == "per_metric" else
+                          "tracking_scope 未指定／global では無関係な"
+                          "メトリクス同士も同じタグキー枠を奪い合う。")
+            f.append(Finding(
+                "V038", sev,
+                "tag_cardinality_limit が上限超過でイベントごと破棄",
+                "limit_exceeded_action = drop_event"
+                + (f"、value_limit={limit:g}" if limit is not None
+                   else "（value_limit 未指定）")
+                + "。上限に先に到達したタグ値が枠を占め、後から現れた"
+                "新規ホスト／新規テナント／新バージョンのメトリクスは"
+                "破棄され続ける（0.64.0 実測: value_limit=3 で異なる "
+                "host 10件中3件のみ配送・validate 通過。drop_tag と"
+                "未設定の既定では10件配送）。" + scope_note
+                + "破棄は内部メトリクスにしか現れにくい。",
+                "イベントを残すなら drop_tag にする。drop_event が"
+                "意図的なら value_limit を実タグ値数の上限より大きく"
+                "し、tracking_scope = per_metric の要否と破棄"
+                "メトリクス（tag_value_limit_exceeded_total）を監視する。",
+                VECTOR_TAG_CARDINALITY
+                + "（limit_exceeded_action / value_limit / "
+                "tracking_scope）／" + OWN_MEASUREMENT_2130,
+                VECTOR_APPLIES, c.label))
+    elif ttype == "lua":
+        proc = c.get("hooks.process")
+        if proc and not _is_placeholder(proc):
+            # Strip -- line comments so a commented-out emit does not
+            # count as emitting.
+            code = "\n".join(
+                ln.split("--", 1)[0] for ln in proc.splitlines())
+            emits = [m.start() for m in re.finditer(r"\bemit\s*\(", code)]
+            if not emits:
+                f.append(Finding(
+                    "V039", "high",
+                    "lua hooks.process に emit がない（全イベント破棄）",
+                    "Lua v2 は emit(event) を呼ばなければイベントは"
+                    "出力されない。hooks.process 内に emit が一切ない"
+                    "ため、入力は全て破棄される（0.64.0 実測: 3件中"
+                    "0件配送、validate は通過）。状態だけ更新する"
+                    "つもりのフックでも、通す分は emit が要る。",
+                    "通すイベントには emit(event) を追加する。全量破棄が"
+                    "意図的なら blackhole sink 等で明示するか、理由を"
+                    "記録して抑制する。",
+                    VECTOR_LUA + "（hooks.process / emit）／"
+                    + OWN_MEASUREMENT_2130,
+                    VECTOR_APPLIES, c.label))
+            else:
+                # Block depth at each emit: function body is depth 1.
+                # emit only at depth >= 2 means every emit is inside
+                # an if/for/while branch.
+                depths = []
+                for pos in emits:
+                    head = code[:pos]
+                    opens = len(re.findall(
+                        r"\b(?:function|if|for|while)\b", head))
+                    closes = len(re.findall(r"\bend\b", head))
+                    depths.append(opens - closes)
+                if depths and min(depths) >= 2:
+                    f.append(Finding(
+                        "V039", "medium",
+                        "lua hooks.process の emit が分岐の中だけ",
+                        "emit が if/for/while の分岐の中にしかなく、"
+                        "分岐の外に無条件の emit がない。条件に合わない"
+                        "イベントは出力されず破棄される（0.64.0 実測: "
+                        "level=error のときだけ emit するフックで "
+                        "info 5件＋error 5件中5件のみ配送、validate は"
+                        "通過）。フィルタとして意図的なら問題ないが、"
+                        "else 側の emit 漏れだと大半が無言で消える。",
+                        "全イベントを通す意図なら分岐の外にも "
+                        "emit(event) を置く。意図的なフィルタなら理由を"
+                        "記録して抑制し、破棄メトリクスを監視する。",
+                        VECTOR_LUA + "（hooks.process / emit）／"
+                        + OWN_MEASUREMENT_2130,
+                        VECTOR_APPLIES, c.label))
     elif ttype == "filter":
         f.append(Finding(
             "V019", "info", "filter の不一致イベントに行き先がない",
@@ -2919,7 +3042,8 @@ def _vector_buffer_findings(c: Component, debug_sink: bool,
 
 
 def _audit_vector_components(comps, global_ack: bool,
-                             global_ack_bool: bool = False) -> list[Finding]:
+                             global_ack_bool: bool = False,
+                             wildcard_relaxed: bool = False) -> list[Finding]:
     f: list[Finding] = []
     # Inputs that consume a remap's .dropped port (exact or wildcard), so
     # V016 does not flag a DLQ that is actually wired. An unwired
@@ -3629,15 +3753,80 @@ def _audit_vector_components(comps, global_ack: bool,
                     "drop（破棄を維持）か accept（現行既定）に書き換える。",
                     VECTOR_RELEASE_039 + "／" + OWN_MEASUREMENT_CAND13,
                     "Vector 0.64（実測）", c.label))
+    if wildcard_relaxed:
+        # V037: relaxed wildcard matching disables the load-time
+        # "input doesn't match any components" error, so a typo'd
+        # wildcard leaves the consumer with zero inputs forever.
+        producer_ids = set()
+        for c in comps:
+            if c.kind == "source":
+                producer_ids.add(_vector_component_id(c))
+            elif c.kind == "transform":
+                producer_ids.update(
+                    oid for oid, _ in _vector_named_outputs(c))
+        unmatched = []
+        for c in comps:
+            if c.kind not in ("transform", "sink"):
+                continue
+            for inp in _vector_inputs(c) or []:
+                if "*" not in inp or _is_placeholder(inp):
+                    continue
+                if producer_ids and not any(
+                        _glob_match(inp, oid) for oid in producer_ids):
+                    unmatched.append((c, inp))
+        for c, inp in unmatched:
+            f.append(Finding(
+                "V037", "high",
+                "wildcard_matching: relaxed で入力ワイルドカードが"
+                "何にも一致しない",
+                f'inputs の "{inp}" は監査対象内のどのコンポーネント'
+                "にも一致しない。wildcard_matching: relaxed は"
+                "「一致しないワイルドカード入力」をエラーにしない"
+                "設定のため、このコンポーネントは入力ゼロのまま"
+                "正常起動し、宛先だけが空になる（0.64.0 実測: "
+                'inputs ["parse-*"] で5件中0件配送、validate 通過。'
+                "relaxed を外すと validate は終了コード78で拒否、"
+                "一致するワイルドカードでは3件中3件配送）。"
+                "Helm 等で後から差し込まれる前提が崩れた環境や、"
+                "リネーム漏れで起きる。別ファイルで生産側を定義"
+                "しているなら、そのファイルも一緒に監査すること。",
+                "入力名のタイプミス／リネーム漏れを直す。前提が"
+                "保証できない環境では wildcard_matching: relaxed を"
+                "外し、起動時エラーで気づける形に戻す。",
+                VECTOR_WILDCARD_RELAXED + "（wildcard_matching: "
+                "relaxed）／" + OWN_MEASUREMENT_2130,
+                "Vector >=0.47（relaxed 導入、0.64.0 実測）", c.label))
+        if not unmatched:
+            f.append(Finding(
+                "V037", "low",
+                "wildcard_matching: relaxed（入力検証が無効）",
+                "wildcard_matching: relaxed では、一致しない"
+                "ワイルドカード入力がエラーにならない。現時点の"
+                "監査対象内では一致しない入力は見つからなかったが、"
+                "今後のリネーム／タイプミスは起動時エラーにならず、"
+                "宛先だけが空になる形で現れる（0.64.0 実測）。",
+                "後からコンポーネントが差し込まれる前提が本当に"
+                "ある環境だけに限定し、それ以外では外す。残すなら"
+                "入力ゼロのコンポーネントをメトリクスで監視する。",
+                VECTOR_WILDCARD_RELAXED + "（wildcard_matching: "
+                "relaxed）／" + OWN_MEASUREMENT_2130,
+                "Vector >=0.47（relaxed 導入、0.64.0 実測）",
+                "wildcard_matching"))
     f.extend(_audit_vector_topology(comps))
     return f
+
+
+def _wildcard_relaxed(text: str) -> bool:
+    return _has(text, r"(?m)^\s*wildcard_matching\s*[:=]\s*\"?relaxed")
 
 
 def audit_vector(text: str) -> list[Finding]:
     parsed = _parse_vector(text)
     if parsed:
         comps, global_ack, global_ack_bool = parsed
-        return _audit_vector_components(comps, global_ack, global_ack_bool)
+        return _audit_vector_components(
+            comps, global_ack, global_ack_bool,
+            wildcard_relaxed=_wildcard_relaxed(text))
     return _audit_vector_whole(text)
 
 
@@ -4718,6 +4907,47 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_KAFKA + "（rdkafka.{property}）／"
                     + LIBRDKAFKA_CONFIG + "（message.timeout.ms）",
                     FLUENT_APPLIES, c.label))
+
+    # F055: opentelemetry output logs_body_key without attributes.
+    for c in comps:
+        if c.kind != "output" or (c.get("name") or "").lower() \
+                != "opentelemetry":
+            continue
+        body_key = c.get("logs_body_key")
+        if not body_key:
+            continue
+        attrs = c.get("logs_body_key_attributes")
+        if _is_placeholder(attrs):
+            f.append(Finding(
+                "F055", "info",
+                "logs_body_key_attributes はプレースホルダ",
+                "実効値不明。logs_body_key 指定時は既定 false で、"
+                "body 以外のフィールドは属性として送られない"
+                "（5.2.2 実測）。展開後の値を確認すること。",
+                "展開後の値が true か確認する。",
+                FLUENT_OTEL_OUTPUT
+                + "（logs_body_key / logs_body_key_attributes）／"
+                + OWN_MEASUREMENT_2130,
+                FLUENT_APPLIES, c.label))
+        elif not _truthy(attrs or ""):
+            f.append(Finding(
+                "F055", "medium",
+                "opentelemetry 出力で body 以外のフィールドが落ちる",
+                f"logs_body_key = {body_key} だが "
+                "logs_body_key_attributes が未設定／false（既定 "
+                "false）。body に選んだフィールドだけが送られ、"
+                "level・service・request_id・kubernetes.* 等の"
+                "構造化コンテキストは属性として付かない（5.2.2 "
+                "実測: body 5件中5件到着、level/service/"
+                "request_id は0件。attributes: true では全て到着）。"
+                "レコード自体は届くためダッシュボードは生きて見え、"
+                "フィールド欠落に気づきにくい。",
+                "logs_body_key_attributes: true にする。body だけで"
+                "十分な設計なら理由を記録して抑制する。",
+                FLUENT_OTEL_OUTPUT
+                + "（logs_body_key / logs_body_key_attributes）／"
+                + OWN_MEASUREMENT_2130,
+                FLUENT_APPLIES, c.label))
 
     # F051: throttle filter at an extreme effective rate. Defaults
     # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely
@@ -6286,7 +6516,9 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
                     findings.append(f)
         if comps:
             findings += _audit_vector_components(
-                comps, global_ack, global_ack_bool)
+                comps, global_ack, global_ack_bool,
+                wildcard_relaxed=any(
+                    _wildcard_relaxed(t) for t in texts))
         elif not findings:
             findings += _audit_vector_whole("\n".join(texts))
         return kind, findings

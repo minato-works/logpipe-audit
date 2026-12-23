@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（90件＋G001/G002）
+## ルール（94件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -201,6 +201,17 @@ V036 sample の ratio_field/rate_field が欠落・無効（百分率形式
 10・1/N形式・非数値等）だと静的 ratio/rate へ無言フォールバック
 （静的保持率1%以下 medium・10%以下 low・他 info、exclude で
 一段下げ。0.64.0実測）
+V037 wildcard_matching: relaxed で入力ワイルドカードが何にも
+一致しない（入力ゼロのまま正常起動し宛先だけ空になる。5件中0件
+配送・validate通過を0.64.0実測、high。一致していても検証無効
+として low）
+V038 tag_cardinality_limit の limit_exceeded_action=drop_event
+（value_limit 到達後に現れた新規タグ値のメトリクスがイベントごと
+破棄。value_limit=3 で10件中3件のみ配送を0.64.0実測。10以下
+high・100以下 medium・他 low、drop_tag／既定は無指摘）
+V039 lua hooks.process の emit 漏れ（emit なしは全量破棄で high、
+分岐の中だけの emit は条件外が破棄され medium。info5＋error5で
+5件のみ配送・validate通過を0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -333,6 +344,10 @@ metrics/traces が無言破棄（信号ルートが無い medium、logs と
 F054 routes の宛先 typo・存在しない出力参照（警告なく受理され
 破棄。default 宛先 typo 等 high、alias あり出力へのプラグイン
 名参照も無効。--dry-run 通過を5.2.2実測）
+F055 opentelemetry 出力の logs_body_key 指定時に
+logs_body_key_attributes 未設定／false（既定 false。body 以外の
+level/service/request_id 等が属性として送られず落ちる。body
+5/5到着・属性0/5を5.2.2実測、medium）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

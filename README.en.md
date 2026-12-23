@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (90 + G001/G002)
+## Rules (94 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -274,6 +274,19 @@ V036 sample `ratio_field`/`rate_field` missing or invalid
 back to the static ratio/rate (static keep <=1% medium, <=10%
 low, else info; lowered one notch with `exclude`; measured
 0.64.0).
+V037 `wildcard_matching: relaxed` with a wildcard input matching
+no component (consumer starts with zero inputs, destination stays
+empty; 0 of 5 delivered, validate passes, measured 0.64.0, high;
+low even when all wildcards match, as validation is disabled).
+V038 `tag_cardinality_limit` with
+`limit_exceeded_action: drop_event` (metrics with tag values first
+seen after `value_limit` is reached are dropped whole;
+value_limit=3 delivered 3 of 10, measured 0.64.0; <=10 high,
+<=100 medium, else low; `drop_tag`/default not flagged).
+V039 lua `hooks.process` emit gaps (no `emit` at all drops
+everything, high; `emit` only inside a branch drops
+non-matching events, medium; 5 info + 5 error delivered 5,
+validate passes, measured 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -424,6 +437,11 @@ F054 route destination typo / dangling output reference
 (accepted silently, records dropped; default-route typo
 high, plugin-name reference to an aliased output is also
 invalid; --dry-run passes, measured 5.2.2).
+F055 opentelemetry output with `logs_body_key` but
+`logs_body_key_attributes` unset/false (the default; fields other
+than the body -- level/service/request_id etc. -- are not sent as
+attributes; body 5/5 arrived, attributes 0/5, measured 5.2.2,
+medium).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

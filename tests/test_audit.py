@@ -4277,3 +4277,145 @@ class TestRoutesSignalDest20261223(unittest.TestCase):
         f = self._fb(inp, self._OUT)
         self.assertEqual(
             [x.severity for x in f if x.rule == "F054"], ["high"])
+
+
+class TestSession2130Rules(unittest.TestCase):
+    """V037-V039/F055 measured 2026-12-23 21:30 (Vector 0.64.0 /
+    Fluent Bit 5.2.2). Also KNOWN_RULES must cover every emitted ID
+    (it had lagged at V028/F046, so newer rules could not be
+    suppressed)."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def test_known_rules_covers_new_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V029", "V036", "V037", "V038", "V039",
+                     "F047", "F054", "F055"):
+            self.assertIn(rule, KNOWN_RULES)
+
+    def test_v037_relaxed_unmatched_wildcard_high(self):
+        f = self._vec(
+            "wildcard_matching: relaxed\n"
+            "sources:\n  app: {type: stdin}\n"
+            "transforms:\n  parse:\n    type: remap\n"
+            "    inputs: [app]\n    source: '.level = \"info\"'\n"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [\"parse-*\"]\n"
+            "    encoding: {codec: json}\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V037"], ["high"])
+
+    def test_v037_relaxed_matching_wildcard_low(self):
+        f = self._vec(
+            "wildcard_matching: relaxed\n"
+            "sources:\n  app: {type: stdin}\n"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [\"ap*\"]\n"
+            "    encoding: {codec: json}\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V037"], ["low"])
+
+    def test_v037_no_relaxed_no_finding(self):
+        f = self._vec(
+            "sources:\n  app: {type: stdin}\n"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [\"parse-*\"]\n"
+            "    encoding: {codec: json}\n")
+        self.assertEqual([x for x in f if x.rule == "V037"], [])
+
+    def _tag(self, action, limit):
+        return self._vec(
+            "sources:\n  app: {type: stdin}\n"
+            "transforms:\n  limit:\n"
+            "    type: tag_cardinality_limit\n"
+            "    inputs: [app]\n"
+            f"    value_limit: {limit}\n"
+            + (f"    limit_exceeded_action: {action}\n" if action else "")
+            + "sinks:\n  out:\n    type: console\n"
+            "    inputs: [limit]\n"
+            "    encoding: {codec: json}\n")
+
+    def test_v038_drop_event_small_limit_high(self):
+        f = self._tag("drop_event", 3)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V038"], ["high"])
+
+    def test_v038_drop_event_large_limit_low(self):
+        f = self._tag("drop_event", 100000)
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V038"], ["low"])
+
+    def test_v038_drop_tag_and_default_no_finding(self):
+        for action in ("drop_tag", None):
+            f = self._tag(action, 3)
+            self.assertEqual([x for x in f if x.rule == "V038"], [])
+
+    def _lua(self, body):
+        return self._vec(
+            "sources:\n  app: {type: stdin}\n"
+            "transforms:\n  enrich:\n    type: lua\n"
+            "    inputs: [app]\n    version: \"2\"\n"
+            "    hooks:\n      process: |\n"
+            + "".join("        " + ln + "\n" for ln in body)
+            + "sinks:\n  out:\n    type: console\n"
+            "    inputs: [enrich]\n"
+            "    encoding: {codec: json}\n")
+
+    def test_v039_no_emit_high(self):
+        f = self._lua(["function (event, emit)",
+                       "  event.log.x = 1",
+                       "end"])
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V039"], ["high"])
+
+    def test_v039_conditional_emit_medium(self):
+        f = self._lua(["function (event, emit)",
+                       "  if event.log.level == \"error\" then",
+                       "    emit(event)",
+                       "  end",
+                       "end"])
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V039"], ["medium"])
+
+    def test_v039_unconditional_emit_no_finding(self):
+        f = self._lua(["function (event, emit)",
+                       "  event.log.x = 1",
+                       "  emit(event)",
+                       "end"])
+        self.assertEqual([x for x in f if x.rule == "V039"], [])
+
+    def test_v039_commented_emit_still_high(self):
+        f = self._lua(["function (event, emit)",
+                       "  -- emit(event)",
+                       "end"])
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V039"], ["high"])
+
+    def _fb_otel(self, extra):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(
+            "pipeline:\n  inputs:\n    - name: dummy\n"
+            "      dummy: '{\"log\":\"x\"}'\n"
+            "  outputs:\n    - name: opentelemetry\n"
+            "      match: '*'\n      host: 127.0.0.1\n"
+            "      logs_body_key: $log\n" + extra)
+
+    def test_f055_body_key_without_attributes_medium(self):
+        f = self._fb_otel("")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F055"], ["medium"])
+
+    def test_f055_attributes_true_no_finding(self):
+        f = self._fb_otel("      logs_body_key_attributes: true\n")
+        self.assertEqual([x for x in f if x.rule == "F055"], [])
+
+    def test_f055_no_body_key_no_finding(self):
+        from logpipe_audit.audit import audit_fluent_bit
+        f = audit_fluent_bit(
+            "pipeline:\n  inputs:\n    - name: dummy\n"
+            "      dummy: '{\"log\":\"x\"}'\n"
+            "  outputs:\n    - name: opentelemetry\n"
+            "      match: '*'\n      host: 127.0.0.1\n")
+        self.assertEqual([x for x in f if x.rule == "F055"], [])
