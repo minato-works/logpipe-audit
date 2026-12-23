@@ -161,7 +161,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (108 + G001/G002)
+## Rules (110 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -301,7 +301,10 @@ to 300s so series idle 5 minutes reset; `max_events: 2` rollback
 measured; unset low, small caps/short TTL medium) /
 V042 `window` held events (no time-based flush; without a flush match
 nothing is delivered even at shutdown, 0 of 5 INFO measured;
-`num_events_before` defaults to 100, small values medium).
+`num_events_before` defaults to 100, small values medium) /
+V043 `windows_event_log` without `include_xml` (default false; entity
+references silently dropped, upstream issue #27666, a version-bounded
+0.62-0.64 rule, low).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -322,8 +325,10 @@ filesystem input it never pauses, low; on an OUTPUT it is an input-only
 setting and a startup error, medium) / F016 `storage.total_limit_size`
 is an explicit discard policy (info when set, medium when tiny, and
 medium on S3 where it does nothing — `store_dir_limit_size` governs) /
-F017 emitter-only memory (the re-emit leg of `rewrite_tag` / `multiline`
-with `Buffer` on; medium when inputs are filesystem-hardened, else low) /
+F017 emitter-only memory (the re-emit leg of `rewrite_tag` / `multiline`;
+the multiline `Buffer` default is undocumented but measured on in 5.2.2,
+so unset counts too and only explicit off is exempt; medium when inputs
+are filesystem-hardened, else low) /
 F018 tiny `Grace` (0-1s medium, 2s with a network output low; `Flush`
 longer than `Grace` alone is not flagged — shutdown flush is immediate,
 measured on 5.2.2) / F019 `storage.backlog.flush_on_shutdown` off (the
@@ -495,7 +500,10 @@ F066 kafka input `group_id` / offset start left at defaults (unset
 `group_id` falls back to `fluent-bit`, sharing one consumer group
 with unrelated deployments, medium; unset
 `rdkafka.auto.offset.reset` inherits librdkafka's largest/latest,
-so a new group skips the backlog, low; docs/source-based).
+so a new group skips the backlog, low; docs/source-based) /
+F067 multiline filter with `Buffer` explicitly off (splits at chunk
+boundaries and continuations arrive orphaned, measured on 5.2.2 even
+with tail, medium; the unset default is on and not flagged).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

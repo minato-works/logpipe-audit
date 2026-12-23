@@ -1592,8 +1592,14 @@ class TestF017Emitter(unittest.TestCase):
         self.assertEqual(got, [])
 
     def test_multiline_needs_explicit_buffer(self):
+        # Buffer default measured ON on 5.2.2 (2026-12-24 02:30):
+        # unset multiline uses the emitter too; explicit off skips.
+        got = self._f017(
+            self.BASE + "[FILTER]\n    Name multiline\n    Match *\n")
+        self.assertEqual([f.severity for f in got], ["medium"])
         self.assertEqual(self._f017(
-            self.BASE + "[FILTER]\n    Name multiline\n    Match *\n"), [])
+            self.BASE + "[FILTER]\n    Name multiline\n    Match *\n"
+            "    Buffer Off\n"), [])
         got = self._f017(self.BASE + "[FILTER]\n    Name multiline\n"
                          "    Match *\n    Buffer On\n")
         self.assertEqual([f.severity for f in got], ["medium"])
@@ -4858,3 +4864,53 @@ class TestSession0130Rules(unittest.TestCase):
             "    group_id app-etl\n"
             "    rdkafka.auto.offset.reset earliest\n")
         self.assertEqual([x for x in f if x.rule == "F066"], [])
+
+
+class TestSession0230Rules(unittest.TestCase):
+    """F067/F017-default measured 2026-12-24 (Fluent Bit 5.2.2);
+    V043 upstream issue #27666 + 0.64.0 schema."""
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def test_known_rules_covers_new_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V043", "F067"):
+            self.assertIn(rule, KNOWN_RULES)
+
+    def _ml(self, extra):
+        return self._fb(
+            "[INPUT]\n    Name tail\n    Path /x.log\n    Tag app\n"
+            "    DB /tmp/d.db\n    Mem_Buf_Limit 10M\n"
+            "    Skip_Long_Lines On\n"
+            "[FILTER]\n    Name multiline\n    Match *\n"
+            "    multiline.key_content log\n"
+            "    multiline.parser java\n" + extra
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f067_buffer_off_medium(self):
+        f = self._ml("    Buffer Off\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F067"], ["medium"])
+
+    def test_f067_unset_and_on_no_finding(self):
+        # Measured: unset defaults to on and joins across chunks.
+        for extra in ("", "    Buffer On\n"):
+            f = self._ml(extra)
+            self.assertEqual([x for x in f if x.rule == "F067"], [])
+
+    def _win(self, extra):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(
+            '[sources.win]\ntype = "windows_event_log"\n' + extra
+            + '[sinks.out]\ntype = "console"\ninputs = ["win"]\n')
+
+    def test_v043_unset_low(self):
+        f = self._win("")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V043"], ["low"])
+
+    def test_v043_include_xml_true_no_finding(self):
+        f = self._win("include_xml = true\n")
+        self.assertEqual([x for x in f if x.rule == "V043"], [])

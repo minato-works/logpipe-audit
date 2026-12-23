@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 43)]
-    + [f"F{i:03d}" for i in range(1, 67)]
+    [f"V{i:03d}" for i in range(1, 44)]
+    + [f"F{i:03d}" for i in range(1, 68)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -2614,6 +2614,22 @@ OWN_MEASUREMENT_0030 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
 # delivery measurement.
 OWN_MEASUREMENT_0130 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
                         "実バイナリ再現）")
+# Measured 2026-12-24 (02:30 session) on Fluent Bit 5.2.2, tail +
+# multiline filter, header+continuation appended, then a second
+# continuation + next header ~2s later (separate chunk): with
+# Buffer unset and with Buffer on (flush_ms=10000) the late
+# continuation joined the first group (2 records delivered) and an
+# emitter input existed in both cases, so the undocumented Buffer
+# default is ON; with Buffer off the late continuation arrived as
+# an orphan record (3 records). Vector: windows_event_log
+# include_xml defaults to false in the 0.64.0 generate-schema;
+# upstream issue #27666 reports entity references (& < >) in
+# event_data/string_inserts silently dropped without include_xml
+# (observed 0.62, xml_parser.rs unchanged in 0.64 per reporter).
+# Not measured locally (no Windows host): V043 is issue/schema-based
+# and version-bounded.
+OWN_MEASUREMENT_0230 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
 
 # Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
 # fields.match = [] passes validate and delivers 1 of 5 distinct
@@ -3474,6 +3490,46 @@ def _audit_vector_components(comps, global_ack: bool,
                         VECTOR_FILE + "（ignore_older_secs）／"
                         + OWN_MEASUREMENT_IGNORE_OLDER,
                         VECTOR_APPLIES, c.label))
+            if stype == "windows_event_log":
+                # V043: include_xml defaults to false (0.64.0
+                # schema); without it, entity references in
+                # event_data/string_inserts are silently dropped
+                # (upstream issue #27666, 0.62-0.64). Issue-based,
+                # not locally measured; retire when upstream fixes.
+                raw_xml = c.get("include_xml")
+                if _is_placeholder(raw_xml):
+                    sev_xml = "info"
+                elif _truthy(raw_xml or ""):
+                    sev_xml = None
+                else:
+                    sev_xml = "low"
+                if sev_xml:
+                    f.append(Finding(
+                        "V043", sev_xml,
+                        "windows_event_log で include_xml 無効のまま"
+                        "entity 参照が落ちうる",
+                        "include_xml "
+                        + ("はプレースホルダで実効値不明"
+                           if sev_xml == "info"
+                           else "未設定（既定 false）"
+                           if raw_xml is None else f"={raw_xml}")
+                        + "。この状態では event_data / string_inserts "
+                        "内の & < > 等の entity 参照が警告なしに"
+                        "落ち、隣接スペースも失われることが upstream "
+                        "issue #27666 で報告されている（0.62 で観測、"
+                        "0.64 でも xml_parser は同一と報告）。イベント"
+                        "全体ではなくフィールド内容の部分損失だが、"
+                        "セキュリティログでは改変に近い。Windows "
+                        "実機がないため自社実測ではなく issue／"
+                        "スキーマに基づく期限付きルール。",
+                        "include_xml = true にして raw XML を保持"
+                        "するか、entity 参照を含む値が来ないことを"
+                        "確認して理由を記録し抑制する。upstream "
+                        "修正版が出たらこのルールは不要になる。",
+                        "https://github.com/vectordotdev/vector/"
+                        "issues/27666 / Vector 0.64.0 "
+                        "generate-schema（include_xml 既定 false）",
+                        "Vector 0.62-0.64（issue 報告範囲）", c.label))
             if stype in ("file", "kubernetes_logs"):
                 raw_ml = c.get("max_line_bytes")
                 ml = _to_float(raw_ml)
@@ -5732,6 +5788,47 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "既定 largest）",
             FLUENT_APPLIES, c.label))
 
+    # F067: multiline filter with Buffer explicitly off. Measured
+    # 5.2.2: Buffer unset defaults to ON (emitter exists, late
+    # continuation in a later chunk joins the group), while Buffer
+    # off splits at the chunk boundary and the continuation arrives
+    # as a headerless orphan -- which later grep/parser stages then
+    # drop. Docs warn buffer off does not work for most non-tail
+    # inputs; the tail case split too in measurement.
+    for c in comps:
+        if c.kind != "filter" or (c.get("name") or "").lower() != "multiline":
+            continue
+        raw_buf = c.get("buffer")
+        if _is_placeholder(raw_buf):
+            sev_buf = "info"
+        elif raw_buf is not None and str(raw_buf).strip().strip(
+                "\"'").lower() in ("off", "false", "no", "0"):
+            sev_buf = "medium"
+        else:
+            continue
+        f.append(Finding(
+            "F067", sev_buf,
+            "multiline フィルタ Buffer off で chunk 境界で分割される",
+            ("Buffer はプレースホルダで実効値不明。未設定の既定は "
+             "on（5.2.2 実測: emitter が生成され、後着の継続行も"
+             "結合）だが、off に展開されると chunk 境界で分割"
+             "される。展開後の値を確認すること。"
+             if sev_buf == "info" else
+             f"Buffer={raw_buf}。chunk をまたぐ buffering が無効な"
+             "ため、複数 chunk に分かれて届いた論理メッセージは"
+             "境界で切れ、継続行は見出しのない孤立レコードになる"
+             "（5.2.2 実測: tail でも後着の継続行が孤立。未設定／"
+             "on では結合し、既定は on）。後段の grep・parser・"
+             "レベル判定が継続行を捨てれば実質的な欠落になる。"
+             "公式ドキュメントも buffer off は Tail 以外のほとんどの"
+             "入力で動作しないと明記している。"),
+            "Buffer on（既定）にし、継続行の到着間隔より長い "
+            "flush_ms を合わせる。emitter 経路の耐久性は F017 を"
+            "参照。1レコードに改行込みで入る入力だけなら理由を"
+            "記録して抑制する。",
+            FLUENT_MULTILINE + "（buffer）／" + OWN_MEASUREMENT_0230,
+            FLUENT_APPLIES, c.label))
+
     # F051: throttle filter at an extreme effective rate. Defaults
     # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely
     # adding the filter caps the matched stream at ~1 record/sec and
@@ -5975,15 +6072,20 @@ def _audit_fluent_components(comps) -> list[Finding]:
     # filesystem leaves this leg volatile: restart loses emitter-held
     # records, and backpressure keeps records on the original tag
     # (current docs; v5.0.9+), which may have no output or misroute.
-    # Multiline without explicit Buffer is not flagged: its Buffer
-    # default is undocumented, so asserting the emitter exists would
-    # be a guess.
+    # Multiline Buffer default is undocumented but measured ON on
+    # 5.2.2 (2026-12-24 02:30: emitter exists and joins across
+    # chunks when Buffer is unset), so only an explicit off/false
+    # (or an unknown placeholder) skips the emitter check.
     for c in comps:
         if c.kind != "filter":
             continue
         fname = (c.get("name") or "").lower()
-        if fname == "multiline" and not _truthy(c.get("buffer") or ""):
-            continue
+        if fname == "multiline":
+            raw_buf = c.get("buffer")
+            if _is_placeholder(raw_buf) or (
+                    raw_buf is not None and str(raw_buf).strip().strip(
+                        "\"'").lower() in ("off", "false", "no", "0")):
+                continue
         if fname not in ("rewrite_tag", "multiline"):
             continue
         emitter = (c.get("emitter_storage.type") or "").strip().lower()
