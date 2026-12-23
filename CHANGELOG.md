@@ -10,12 +10,16 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V035–V043: dedupe empty/coarse match keys, sample
+- Vector rules V035–V045: dedupe empty/coarse match keys, sample
   ratio-field fallback, route signal coverage and destination typos,
   wildcard-relaxed unmatched input, tag-cardinality drop, Lua emit
   gaps, aggregate event-time defaults, incremental cache eviction,
-  window held events, `windows_event_log` without `include_xml`.
-- Fluent Bit rules F053–F070: routes signal/destination checks,
+  window held events, `windows_event_log` without `include_xml`,
+  throttle bare/coarse `key_field` (a bare string is a literal, so
+  every event shares one bucket; measured), reduce coarse
+  `group_by` folding distinct events into the first message
+  (measured).
+- Fluent Bit rules F053–F071: routes signal/destination checks,
   OpenTelemetry body attributes, sampling percentage truncation,
   CloudWatch log-group template auto-create, FTS error mode, expect
   exit, allowlist-grep starvation, Lua error drop, nest lift
@@ -23,7 +27,9 @@ Fluent Bit 5.2.2 binaries.
   `Buffer_Size` default, multiline buffer limit / `Buffer off` split,
   Kafka input consumer defaults, multiline default-on, `rewrite_tag`
   new tag with no receiver, comma-joined and pattern-style
-  record_modifier whitelist (both literal key names, measured).
+  record_modifier whitelist (both literal key names, measured),
+  tail `truncate_long_lines` silently cutting long lines
+  (measured; suppresses the F013/F009 shapes it replaces).
 - MegaLinter plugin descriptor enabled (installs the pinned PyPI
   release), README badges, GitHub Action branding.
 - This changelog and CONTRIBUTING.md.

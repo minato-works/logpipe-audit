@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（113件＋G001/G002）
+## ルール（116件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -252,7 +252,15 @@ V041 incremental_to_absolute の cache eviction（time_to_live 既定300秒で
 V042 window の保持イベント（時間 flush なし、flush 条件が来なければ終了時も
 未配送で INFO 5件中0件、num_events_before 既定100・小さいと medium） /
 V043 windows_event_log の include_xml 無効（既定 false。entity 参照が
-警告なしに落ちる upstream issue #27666、0.62-0.64 の期限付きルール、low）
+警告なしに落ちる upstream issue #27666、0.62-0.64 の期限付きルール、low） /
+V044 throttle の key_field（裸の文字列 `key_field: level` はフィールド参照で
+なくリテラルで全イベント1バケット、medium。`{{ level }}` のような分類項目
+だけのキー＋exclude 無しも枠の奪い合いとして指摘。threshold 2/60秒で
+裸2件・`{{ level }}` 4件・`{{ message }}` 10件配送を0.64.0実測） /
+V045 reduce の粗い group_by（空・分類項目だけ＋merge_strategies.message
+無しでは窓内の別イベントが1件に畳まれ message は先頭分のみ、数値は合算。
+10件→1件を0.64.0実測。concat 等の保持戦略・識別子キー・明示 discard は
+無指摘）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -436,7 +444,11 @@ YAML リスト形式） /
 F070 record_modifier の whitelist パターン表記（lev.*・.*・
 level|message は正規表現／glob でなくリテラルキー名。5.2.2実測で
 配送ゼロ・警告なし。他に残すものが無ければ high、完全一致キーや
-同一フィルタの Record／UUID_key で救済されれば medium）
+同一フィルタの Record／UUID_key で救済されれば medium） /
+F071 tail の truncate_long_lines 有効（長行は Buffer_Max_Size で切り詰めて
+配送され後半が無言で消える。5.2.2実測で20k JSONが約15kに切れ末尾消失・
+parse 失敗で生 log 化、警告なし。JSON parser 併用 medium、他 low。
+truncate 有効時は F013／F009 は出さない＝truncate が優先される実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

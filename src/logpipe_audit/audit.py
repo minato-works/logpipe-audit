@@ -151,12 +151,30 @@ OWN_MEASUREMENT_0430 = ("自社実測（2026-12-24、Vector 0.64.0 / "
 OWN_MEASUREMENT_0630 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
                         "実バイナリ、dummy入力で配送件数を確認）")
 FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multiline-stacktrace.md"
+# Measured 2026-12-24 (07:30 session). Vector 0.64.0: throttle
+# key_field is a template; a bare field name (key_field: level)
+# is a constant literal, so every event shares one bucket
+# (threshold 2/60s delivered 2/10, validate passes), while
+# {{ level }} delivered 4/10 (2 per level) and {{ message }}
+# 10/10; a missing template field also collapses to one bucket
+# (2/10). reduce group_by [level] / [] / [missing] folded 10
+# distinct events into 1 carrying only the first message (id
+# summed to 45); merge_strategies.message=concat kept all 10
+# messages, group_by [id] delivered 10/10. Fluent Bit 5.2.2:
+# tail truncate_long_lines On + Buffer_Max_Size 15k delivered
+# short/long/short (3), the long JSON truncated at ~15k with
+# its tail marker gone and JSON parsing failed (raw log field,
+# no warning); Off skipped the whole file (first line repeated,
+# last never delivered); truncate+Skip_Long_Lines behaved as
+# truncate (truncate wins).
+OWN_MEASUREMENT_0730 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 44)]
-    + [f"F{i:03d}" for i in range(1, 71)]
+    [f"V{i:03d}" for i in range(1, 46)]
+    + [f"F{i:03d}" for i in range(1, 72)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -900,7 +918,7 @@ def _vector_components_fallback(text: str):
                     record(current, parent,
                            (prev + "," if prev else "")
                            + _strip_quotes(item))
-                elif parent in ("fields.match", "fields.ignore"):
+                elif parent in ("fields.match", "fields.ignore", "group_by"):
                     # dedupe key lists in YAML block form; without this
                     # a block-list ignore/match was invisible (V035/V019
                     # missed detection, measured shape 2026-12-23).
@@ -2121,6 +2139,73 @@ def _v009_finding(expire_ms, expire_present: bool,
         VECTOR_APPLIES, component)
 
 
+def _v045_finding(c: Component):
+    """V045: reduce folding distinct events into the first message.
+
+    Measured 2026-12-24 on Vector 0.64.0: group_by [level], [] and
+    [missing-field] each folded 10 distinct events into 1 carrying
+    only the first message (numeric id summed to 45, no warning);
+    merge_strategies.message=concat kept all messages and
+    group_by [id] delivered 10/10. An explicit discard/retain
+    strategy is read as intentional aggregation and not flagged.
+    """
+    raw_group = c.get("group_by")
+    if raw_group is not None and _is_placeholder(raw_group):
+        return Finding(
+            "V045", "info", "reduce の group_by はプレースホルダ",
+            "実効値不明。group_by が空・分類項目だけだと、窓内の"
+            "別イベントが1件に畳まれ message は先頭分しか残らない"
+            "（0.64.0 実測: 10件→1件）。展開後の値を確認すること。",
+            "展開後の group_by と merge_strategies.message を確認する。",
+            VECTOR_REDUCE + "（group_by / merge_strategies）／"
+            + OWN_MEASUREMENT_0730,
+            VECTOR_APPLIES, c.label)
+    group = _parse_field_list(raw_group) or []
+    normalized = [x.lower().lstrip(".").rsplit(".", 1)[-1]
+                  for x in group]
+    strategy = (c.get("merge_strategies.message") or "").strip().lower()
+    if not strategy:
+        inline = c.get("merge_strategies") or ""
+        m = re.search(r"message\s*[:=]\s*[\"']?(\w+)", inline)
+        if m:
+            strategy = m.group(1).lower()
+    if strategy in ("concat", "concat_newline", "concat_raw", "array",
+                    "flat_unique", "discard", "retain"):
+        return None
+    if normalized and any(x in _IDENTIFYING_FIELDS for x in normalized):
+        return None
+    has_window = any(k in c.props for k in
+                     ("starts_when", "ends_when"))
+    other_strategies = any(
+        k.startswith("merge_strategies.") and k != "merge_strategies.message"
+        for k in c.props)
+    if not normalized or all(x in _LOW_CARDINALITY for x in normalized):
+        sev = "low" if (has_window or other_strategies) else "medium"
+        scope = ("group_by が空／未指定のため全イベントが1グループ"
+                 if not normalized else
+                 f"group_by = {group} は分類項目だけのため、本文・"
+                 "識別子が異なる別イベントも同一グループ")
+    else:
+        sev = "info"
+        scope = f"group_by = {group} で畳まれるイベント"
+    return Finding(
+        "V045", sev,
+        "reduce で畳まれた後続イベントの message が消える",
+        scope + "になる。merge_strategies.message が無いと既定では"
+        "文字列フィールドは先頭値だけが残り、2件目以降の message "
+        "等は消え、数値フィールドは合算されて水増しされる"
+        "（0.64.0 実測: level のみ・group_by 空・欠落フィールドの"
+        "いずれも異なる10件が1件になり message は先頭のみ、id は"
+        "合計45。警告なし）。下流では件数自体が減るため、消えた"
+        "こと自体が見えない。",
+        "本文を残すなら merge_strategies.message に concat / "
+        "concat_newline / array を指定する。集約が意図的なら "
+        "message: discard を明示するか理由を記録して抑制する。",
+        VECTOR_REDUCE + "（group_by / merge_strategies）／"
+        + OWN_MEASUREMENT_0730,
+        VECTOR_APPLIES, c.label)
+
+
 def _v016_findings(c: Component, dropped_consumers) -> list[Finding]:
     """V016: remap drop paths with no DLQ (.dropped) wired.
 
@@ -2919,22 +3004,116 @@ def _v019_findings(c: Component) -> list[Finding]:
                 "を監視する。",
                 VECTOR_SAMPLE + "（ratio / rate / exclude）",
                 VECTOR_APPLIES, c.label))
-    elif ttype == "throttle" and not has_exclude \
-            and not c.get("key_field"):
+    elif ttype == "throttle":
         threshold = _to_float(c.get("threshold"))
         window = _to_float(c.get("window_secs"))
-        if threshold and window and threshold / window <= 1 / 60:
+        rate = threshold / window if threshold and window else None
+        key_field = c.get("key_field")
+        if key_field is None:
+            if not has_exclude and rate is not None and rate <= 1 / 60:
+                f.append(Finding(
+                    "V019", "low", "throttle の許容レートが極端に小さい",
+                    f"許容は {threshold:g} 件 / {window:g} 秒（全体で1"
+                    "バケット、key_field なし）で、超過分は破棄され落ちた"
+                    "側の出力はない。障害時に流量が増えるほど、要るログの"
+                    "大半がここで消える形になる。",
+                    "意図した上限か確認する。キー別に分けるなら "
+                    "key_field はテンプレート形式（{{ level }} 等）で、"
+                    "重要イベントを通すなら exclude を付け、破棄"
+                    "メトリクスを監視する。",
+                    VECTOR_THROTTLE + "（threshold / window_secs）",
+                    VECTOR_APPLIES, c.label))
+        elif "${" in key_field or "{{ ." in key_field or "{{-" in key_field:
+            # Helm/env placeholder, not a Vector template.
             f.append(Finding(
-                "V019", "low", "throttle の許容レートが極端に小さい",
-                f"許容は {threshold:g} 件 / {window:g} 秒（全体で1"
-                "バケット、key_field なし）で、超過分は破棄され落ちた"
-                "側の出力はない。障害時に流量が増えるほど、要るログの"
-                "大半がここで消える形になる。",
-                "意図した上限か確認する。キー別に分けるなら key_field、"
-                "重要イベントを通すなら exclude を付け、破棄メトリクス"
-                "を監視する。",
-                VECTOR_THROTTLE + "（threshold / window_secs）",
+                "V044", "info", "throttle の key_field はプレースホルダ",
+                "実効値不明。key_field はテンプレート文字列で、"
+                "{{ level }} のように書かないと全イベント共通の"
+                "リテラル文字列として1バケットになる（0.64.0 実測）。"
+                "展開後の値を確認すること。",
+                "展開後が {{ フィールド }} 形式か確認する。",
+                VECTOR_THROTTLE + "（key_field）／"
+                + OWN_MEASUREMENT_0730,
                 VECTOR_APPLIES, c.label))
+        elif "{{" not in key_field:
+            # V044: bare key_field is a constant literal, not a field
+            # reference (measured: key_field: level delivered 2/10 at
+            # threshold 2/60s, same as no key; {{ level }} 4/10).
+            bare = key_field.strip().strip("\"'")
+            identifier_like = bool(re.fullmatch(
+                r"[A-Za-z_][\w.-]*", bare))
+            if identifier_like:
+                sev = "low" if has_exclude else "medium"
+            else:
+                sev = "info" if has_exclude else "low"
+            f.append(Finding(
+                "V044", sev,
+                "throttle の key_field が裸の文字列で全イベント1バケット",
+                f"key_field = {bare!r} はフィールド参照ではなく"
+                "テンプレート文字列として評価されるため、全イベントで"
+                "同じリテラル値になり、キー別に分けたつもりでも全体で"
+                "1バケットの制限になる（0.64.0 実測: threshold 2/60秒・"
+                "level 2値の10件で key_field: level は2件のみ配送、"
+                "{{ level }} は4件、{{ message }} は10件。validate は"
+                "通過し警告なし）。超過分は破棄され落ちた側の出力は"
+                "ない。"
+                + ("exclude があるため重要イベントは救済されうるが、"
+                   "通常イベント同士の枠の奪い合いは残る。"
+                   if has_exclude else
+                   "exclude も無いため error 等の重要イベントも同じ"
+                   "枠を奪い合う。"),
+                "キー別に分けるなら key_field: '{{ " + bare + " }}' の"
+                "テンプレート形式にする。全体制限が意図的なら "
+                "key_field を外して意図を明示し、破棄メトリクス"
+                "（component_discarded_events_total）を監視する。",
+                VECTOR_THROTTLE + "（key_field はテンプレート）／"
+                + OWN_MEASUREMENT_0730,
+                VECTOR_APPLIES, c.label))
+        elif not has_exclude:
+            fields = [x.lower().rsplit(".", 1)[-1] for x in
+                      re.findall(r"\{\{\s*\.?([\w.]+)", key_field)]
+            coarse = {"level", "severity", "log_level", "priority",
+                      "status"}
+            if fields and all(x in coarse for x in fields):
+                if rate is not None and rate <= 1 / 60:
+                    sev = "medium"
+                elif rate is None or rate <= 1:
+                    sev = "low"
+                else:
+                    sev = None
+                if sev:
+                    f.append(Finding(
+                        "V044", sev,
+                        "throttle のキーが level 等だけで全サービスが枠を奪い合う",
+                        f"key_field = {key_field!r} は分類項目だけを"
+                        "キーにするため、サービス・ホスト・本文が異なる"
+                        "イベントも同一バケットを共有する（0.64.0 実測: "
+                        "{{ level }}・threshold 2/60秒で level 2値の"
+                        "10件中4件のみ配送）。障害時のエラーフラッドでは"
+                        "先着順に枠が埋まり、後続の重要エラーが破棄"
+                        "される。exclude も無い。",
+                        "キーに service / host 等を組み合わせるか、"
+                        "error 等を exclude で常時通過させ、破棄"
+                        "メトリクスを監視する。意図的な全体クォータなら"
+                        "理由を記録して抑制する。",
+                        VECTOR_THROTTLE + "（key_field / exclude）／"
+                        + OWN_MEASUREMENT_0730,
+                        VECTOR_APPLIES, c.label))
+            elif fields and all(x in _LOW_CARDINALITY for x in fields) \
+                    and rate is not None and rate <= 1 / 60:
+                f.append(Finding(
+                    "V044", "low",
+                    "throttle のキー別許容レートが極端に小さい",
+                    f"key_field = {key_field!r}、許容は "
+                    f"{threshold:g} 件 / {window:g} 秒（キーごと）。"
+                    "host / service 別クォータ自体は正常な設計だが、"
+                    "1分に1件以下では通常流量でも大半が破棄され、"
+                    "落ちた側の出力はない。exclude も無い。",
+                    "意図した上限か確認する。重要イベントは exclude "
+                    "で通し、破棄メトリクスを監視する。",
+                    VECTOR_THROTTLE + "（key_field / threshold）／"
+                    + OWN_MEASUREMENT_0730,
+                    VECTOR_APPLIES, c.label))
     elif ttype == "dedupe":
         match = _parse_field_list(c.get("fields.match"))
         ignore = _parse_field_list(c.get("fields.ignore"))
@@ -3931,12 +4110,16 @@ def _audit_vector_components(comps, global_ack: bool,
             continue
         if c.kind == "transform":
             ttype = (c.get("type") or "").lower()
-            if ttype == "reduce" and not (
-                    c.has_suffix("end_every_period_ms")
-                    or c.has_suffix("max_events")):
-                expire_raw = c.get("expire_after_ms")
-                f.append(_v009_finding(_to_float(expire_raw),
-                                       expire_raw is not None, c.label))
+            if ttype == "reduce":
+                if not (c.has_suffix("end_every_period_ms")
+                        or c.has_suffix("max_events")):
+                    expire_raw = c.get("expire_after_ms")
+                    f.append(_v009_finding(_to_float(expire_raw),
+                                           expire_raw is not None,
+                                           c.label))
+                v045 = _v045_finding(c)
+                if v045 is not None:
+                    f.append(v045)
             if ttype == "remap":
                 f.extend(_v016_findings(c, dropped_consumers))
             f.extend(_v019_findings(c))
@@ -5022,7 +5205,43 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         FLUENT_MANUAL + "（Tail input: Refresh_Interval）／"
                         + DISCOVERY_MEASUREMENT,
                         FLUENT_APPLIES, c.label))
-            if not _truthy(c.get("skip_long_lines") or ""):
+            if _truthy(c.get("truncate_long_lines") or ""):
+                # F071: truncate rescues the file (so F013 does not
+                # apply) but silently cuts the long line; measured
+                # 5.2.2: 3/3 delivered, long JSON truncated at
+                # Buffer_Max_Size, tail gone, parse failed to raw log.
+                buf_max = _parse_size_value(c.get("buffer_max_size"))
+                eff = ("既定32k" if buf_max is None
+                       else f"{buf_max // 1024}KiB")
+                parser = (c.get("parser") or "").lower()
+                if buf_max is not None and buf_max >= 1024 * 1024:
+                    sev = "info"
+                elif "json" in parser:
+                    sev = "medium"
+                else:
+                    sev = "low"
+                f.append(Finding(
+                    "F071", sev,
+                    "truncate_long_lines で長行の後半が無言で切り捨てられる",
+                    f"truncate_long_lines 有効・Buffer_Max_Size は{eff}。"
+                    "上限を超える行はファイル全体が止まる代わりに"
+                    "上限で切り詰めて配送され、後半は無言で消える"
+                    "（5.2.2 実測: 短行・20k JSON・短行の3件とも配送"
+                    "されたが、長行は約15kで切れて末尾が消え、JSON "
+                    "parse に失敗して生の log フィールドになった。"
+                    "警告なし。Skip_Long_Lines と併用しても truncate "
+                    "が優先された）。"
+                    + ("JSON parser 併用では切り詰めが parse 失敗と"
+                       "フィールド欠落に直結する。" if sev == "medium"
+                       else ""),
+                    "想定最大行長に合わせて Buffer_Max_Size を上げるか、"
+                    "切り捨てが意図的なら理由を記録して抑制する。"
+                    "長行自体を捨てる方が安全なら Skip_Long_Lines "
+                    "のみにする（F009）。",
+                    FLUENT_MANUAL + "（Tail input: truncate_long_lines / "
+                    "Buffer_Max_Size）／" + OWN_MEASUREMENT_0730,
+                    FLUENT_APPLIES, c.label))
+            elif not _truthy(c.get("skip_long_lines") or ""):
                 buf_max = _parse_size_value(c.get("buffer_max_size"))
                 if buf_max is None or buf_max < 1024 * 1024:
                     eff = ("既定32k" if buf_max is None
@@ -5043,7 +5262,9 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         FLUENT_MANUAL + "（Tail input: Skip_Long_Lines / "
                         "Buffer_Max_Size）／" + OWN_MEASUREMENT_TAIL_LONG,
                         FLUENT_APPLIES, c.label))
-        if _truthy(c.get("skip_long_lines") or ""):
+        if _truthy(c.get("skip_long_lines") or "") and not _truthy(
+                c.get("truncate_long_lines") or ""):
+            # truncate+skip measured as truncate (F071), not skip.
             f.append(Finding("F009", "low", "Skip_Long_Lines が有効",
                              "Buffer_Chunk_Size を超える行は読み飛ばされて破棄される。長いスタックトレースや1行JSONが無言で消える。",
                              "意図した破棄か確認。必要なら Buffer_Chunk_Size / Buffer_Max_Size を上げる。",

@@ -5164,3 +5164,116 @@ class TestSession0630Rules(unittest.TestCase):
         f = self._rm("    Whitelist_key level\n"
                      "    Whitelist_key kubernetes.namespace_name\n")
         self.assertEqual([x for x in f if x.rule == "F070"], [])
+
+
+class TestSession0730Rules(unittest.TestCase):
+    """V044/V045/F071 measured 2026-12-24 (Vector 0.64.0 /
+    Fluent Bit 5.2.2 real binaries).
+
+    throttle key_field: level (bare) delivered 2/10 at threshold
+    2/60s -- a constant literal, one bucket; {{ level }} 4/10,
+    {{ message }} 10/10, missing template field 2/10. reduce
+    group_by [level] / [] / [missing] folded 10 distinct events
+    into 1 with only the first message (id summed to 45);
+    message=concat kept all, group_by [id] delivered 10/10.
+    tail truncate_long_lines On + Buffer_Max_Size 15k delivered
+    3/3 with the long JSON truncated (tail gone, parse failed to
+    raw log, no warning); Off skipped the whole file; truncate
+    wins over Skip_Long_Lines.
+    """
+
+    def _vec(self, transform):
+        _, findings = audit(
+            "sources:\n  in:\n    type: stdin\n"
+            "transforms:\n  t:\n    inputs: [in]\n"
+            + transform
+            + "sinks:\n  out:\n    inputs: [t]\n"
+            "    type: console\n")
+        return findings
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def test_v044_bare_key_field_medium(self):
+        f = self._vec("    type: throttle\n    threshold: 2\n"
+                      "    window_secs: 60\n    key_field: level\n")
+        self.assertEqual(self._sev(f, "V044"), ["medium"])
+
+    def test_v044_bare_key_field_with_exclude_low(self):
+        f = self._vec("    type: throttle\n    threshold: 2\n"
+                      "    window_secs: 60\n    key_field: level\n"
+                      "    exclude: '.level == \"error\"'\n")
+        self.assertEqual(self._sev(f, "V044"), ["low"])
+
+    def test_v044_template_level_coarse(self):
+        f = self._vec("    type: throttle\n    threshold: 1\n"
+                      "    window_secs: 60\n"
+                      "    key_field: '{{ level }}'\n")
+        self.assertEqual(self._sev(f, "V044"), ["medium"])
+        f = self._vec("    type: throttle\n    threshold: 30\n"
+                      "    window_secs: 60\n"
+                      "    key_field: '{{ level }}'\n")
+        self.assertEqual(self._sev(f, "V044"), ["low"])
+
+    def test_v044_template_identifying_or_quota_no_finding(self):
+        for key, thr in (("{{ message }}", 2), ("{{ host }}", 100),
+                         ("svc-{{ service }}-{{ host }}", 100)):
+            f = self._vec("    type: throttle\n"
+                          f"    threshold: {thr}\n"
+                          "    window_secs: 60\n"
+                          f"    key_field: '{key}'\n")
+            self.assertEqual(self._sev(f, "V044"), [], key)
+
+    def test_v045_reduce_coarse_group_medium(self):
+        for group in ("    group_by: [level]\n", "",
+                      "    group_by:\n      - level\n"
+                      "      - service\n"):
+            f = self._vec("    type: reduce\n" + group)
+            self.assertEqual(self._sev(f, "V045"), ["medium"], group)
+
+    def test_v045_reduce_concat_or_id_or_discard_no_finding(self):
+        f = self._vec("    type: reduce\n    group_by: [level]\n"
+                      "    merge_strategies:\n"
+                      "      message: concat\n")
+        self.assertEqual(self._sev(f, "V045"), [])
+        f = self._vec("    type: reduce\n    group_by: [id]\n")
+        self.assertEqual(self._sev(f, "V045"), [])
+        f = self._vec("    type: reduce\n    group_by: [level]\n"
+                      "    merge_strategies:\n"
+                      "      message: discard\n")
+        self.assertEqual(self._sev(f, "V045"), [])
+
+    def test_v045_reduce_unknown_group_info(self):
+        f = self._vec("    type: reduce\n    group_by: [tenant]\n")
+        self.assertEqual(self._sev(f, "V045"), ["info"])
+
+    def _fb_tail(self, lines):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    Tag app.log\n    DB /tmp/flb.db\n"
+            "    Refresh_Interval 1\n" + lines
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f071_truncate_json_medium_and_no_f013(self):
+        f = self._fb_tail("    Buffer_Max_Size 15k\n"
+                          "    Parser json\n"
+                          "    truncate_long_lines On\n")
+        self.assertEqual(self._sev(f, "F071"), ["medium"])
+        self.assertEqual(self._sev(f, "F013"), [])
+
+    def test_f071_truncate_plain_low(self):
+        f = self._fb_tail("    truncate_long_lines On\n")
+        self.assertEqual(self._sev(f, "F071"), ["low"])
+        self.assertEqual(self._sev(f, "F013"), [])
+
+    def test_f071_truncate_wins_over_skip(self):
+        f = self._fb_tail("    truncate_long_lines On\n"
+                          "    Skip_Long_Lines On\n")
+        self.assertEqual(self._sev(f, "F071"), ["low"])
+        self.assertEqual(self._sev(f, "F009"), [])
+
+    def test_f013_still_fires_without_truncate(self):
+        f = self._fb_tail("")
+        self.assertEqual(self._sev(f, "F013"), ["medium"])
+        self.assertEqual(self._sev(f, "F071"), [])

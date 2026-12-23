@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (113 + G001/G002)
+## Rules (116 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -339,7 +339,18 @@ nothing is delivered even at shutdown, 0 of 5 INFO measured;
 `num_events_before` defaults to 100, small values medium) /
 V043 `windows_event_log` without `include_xml` (default false; entity
 references silently dropped, upstream issue #27666, a version-bounded
-0.62-0.64 rule, low).
+0.62-0.64 rule, low) /
+V044 throttle `key_field` (a bare string such as `key_field: level` is a
+literal, not a field reference, so every event shares one bucket, medium;
+a classification-only template key such as `{{ level }}` without
+`exclude` is also flagged for bucket starvation; measured on 0.64.0 at
+threshold 2/60s: bare 2, `{{ level }}` 4, `{{ message }}` 10 of 10
+delivered) /
+V045 reduce with a coarse `group_by` (empty or classification-only, with
+no `merge_strategies.message`: distinct events in the window fold into
+one carrying only the first message, numbers summed; 10 into 1 measured
+on 0.64.0; preserving strategies, identifying keys and explicit
+`discard` are not flagged).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -552,7 +563,12 @@ F070 pattern-style record_modifier whitelist (`lev.*`, `.*`,
 `level|message` are literal key names, not regex/glob;
 measured delivered-zero with no warning on 5.2.2; high when
 nothing else keeps the record, medium when an exact key or a
-same-filter Record/UUID_key rescues it).
+same-filter Record/UUID_key rescues it) /
+F071 tail `truncate_long_lines` enabled (long lines are delivered cut at
+`Buffer_Max_Size` with the tail silently gone; measured on 5.2.2: a 20k
+JSON line cut to ~15k, tail marker lost, parse failed to a raw `log`
+field, no warning; medium with a JSON parser, otherwise low; F013/F009
+are suppressed when truncate is on, as truncate wins).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
