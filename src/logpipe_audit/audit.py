@@ -149,8 +149,8 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 40)]
-    + [f"F{i:03d}" for i in range(1, 56)]
+    [f"V{i:03d}" for i in range(1, 41)]
+    + [f"F{i:03d}" for i in range(1, 59)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -611,6 +611,11 @@ def _flatten(obj, prefix="") -> dict:
         for k, v in obj.items():
             key = f"{prefix}.{str(k).lower()}" if prefix else str(k).lower()
             if isinstance(v, dict):
+                if not v:
+                    # Presence of an empty nested block can itself be
+                    # the opt-in (aggregate event_time: {} enables
+                    # event-time bucketing with drop defaults).
+                    props[f"_present.{key}"] = "true"
                 props.update(_flatten(v, key))
             elif isinstance(v, bool):
                 props[key] = "true" if v else "false"
@@ -805,6 +810,8 @@ def _vector_components_fallback(text: str):
             # [sinks.out] then [sinks.out.buffer] is normal TOML; the
             # exact same header twice is a duplicate table, which
             # Vector (and TOML) reject at load time.
+            if prefix:
+                current.props[f"_present.{prefix}"] = "true"
             header = ".".join([m.group(1), m.group(2).strip("\"'"), prefix])
             if header in toml_defined:
                 current.props["_duplicate_definition"] = "true"
@@ -844,6 +851,11 @@ def _vector_components_fallback(text: str):
                 if parent == "inputs" or parent.endswith(".inputs"):
                     prev = current.props.get("inputs", "")
                     record(current, "inputs",
+                           (prev + "," if prev else "")
+                           + _strip_quotes(item))
+                elif parent.endswith("metric_types"):
+                    prev = current.props.get(parent, "")
+                    record(current, parent,
                            (prev + "," if prev else "")
                            + _strip_quotes(item))
                 elif parent in ("fields.match", "fields.ignore"):
@@ -1024,6 +1036,7 @@ def _vector_components_fallback(text: str):
                         for k, v in stage.items():
                             record(current, f"buffer.{i}.{k}", v)
             elif value == "":
+                record(current, f"_present.{full}", "true")
                 yaml_stack.append((indent, full))
             elif value.startswith("{") and not value.startswith("{{"):
                 inline = _parse_inline_table(value)
@@ -1040,6 +1053,8 @@ def _vector_components_fallback(text: str):
                         note_unresolved(current, mm.group(1))
                 elif "<<" in value:
                     current.props["_inherited_unknown"] = "true"
+                if not inline:
+                    record(current, f"_present.{full}", "true")
                 for k, v in inline.items():
                     if re.fullmatch(r"\*[\w-]+", v.strip()):
                         v = scalar_anchors.get(v.strip()[1:], v)
@@ -1072,7 +1087,10 @@ def _vector_components_fallback(text: str):
                     for k, v in stage.items():
                         current.props[f"buffer.{i}.{k}"] = v
         elif value.startswith("{") and not value.startswith("{{"):
-            for k, v in _parse_inline_table(value).items():
+            inline = _parse_inline_table(value)
+            if not inline:
+                current.props[f"_present.{full}"] = "true"
+            for k, v in inline.items():
                 current.props[f"{full}.{k}"] = v
         else:
             current.props[full] = _strip_quotes(value)
@@ -2508,6 +2526,33 @@ FLUENT_OTEL_OUTPUT = ("https://docs.fluentbit.io/manual/data-pipeline/"
 # level/service/request_id; with attributes true all were present.
 OWN_MEASUREMENT_2130 = ("自社実測（2026-12-23、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_AGGREGATE = ("https://vector.dev/docs/reference/configuration/"
+                    "transforms/aggregate/")
+FLUENT_SAMPLING = "https://fluentbit.io/blog/2025/04/01/fluent-bit-v4.0/"
+FLUENT_CLOUDWATCH = ("https://artifacthub.io/packages/helm/aws/"
+                     "aws-for-fluent-bit/0.1.24")
+FLUENT_FTS = "https://fluentbit.io/fts/"
+# Measured 2026-12-23 (22:30 session). Vector 0.64.0 aggregate with
+# event_time: {} (generate-schema defaults allowed_lateness_ms=0,
+# late_events.strategy=drop, missing_timestamp=drop,
+# max_future_ms=10000): a counter 2s late and one 60s in the future
+# were dropped while a current counter was delivered; validate
+# passed. late_events forward delivered the late counter and gauge;
+# forward with metric_types=[distribution] still dropped both;
+# allowed_lateness_ms=5000 delivered the late events;
+# max_future_ms=0 delivered the future event. Fluent Bit 5.2.2
+# sampling probabilistic over 1000 hashed trace IDs:
+# sampling_percentage 0.1/0.5 delivered 0, 1.0/1.5 delivered 7
+# (the 1% bucket), 2.5 delivered 19, omitted delivered 102 (the
+# 10% default), 10 delivered 102 and 40 delivered 389; --dry-run
+# passes for fractional, omitted, negative and >100 values.
+# cloudwatch_logs with a dynamic log_group_template and no
+# auto_create_group passes --dry-run (no AWS mock delivery was
+# measured). fts with an erroring policy delivered 0/3 when
+# error_mode was omitted or drop, and 3/3 with keep.
+OWN_MEASUREMENT_2230 = ("自社実測（2026-12-23、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+
 # Measured 2026-12-23 (20:30 session) on Vector 0.64.0: dedupe
 # fields.match = [] passes validate and delivers 1 of 5 distinct
 # events with no warning (empty key == empty key); fields.ignore
@@ -2806,6 +2851,91 @@ def _v019_findings(c: Component) -> list[Finding]:
                         VECTOR_LUA + "（hooks.process / emit）／"
                         + OWN_MEASUREMENT_2130,
                         VECTOR_APPLIES, c.label))
+    elif ttype == "aggregate":
+        # V040: event_time opt-in carries drop defaults. Measured
+        # 0.64.0 (see OWN_MEASUREMENT_2230): event_time: {} drops
+        # late and far-future metrics while validate passes.
+        present = ("_present.event_time" in c.props or any(
+            k == "event_time" or k.startswith("event_time.")
+            for k in c.props))
+        if present:
+            lateness_raw = c.get("event_time.allowed_lateness_ms")
+            strategy_raw = c.get("event_time.late_events.strategy")
+            metric_types_raw = c.get(
+                "event_time.late_events.metric_types")
+            missing_raw = c.get("event_time.missing_timestamp")
+            future_raw = c.get("event_time.max_future_ms")
+            lateness = _to_float(lateness_raw)
+            future = _to_float(future_raw)
+            strategy = (strategy_raw or "drop").strip().lower()
+            metric_types = _parse_field_list(metric_types_raw)
+            missing = (missing_raw or "drop").strip().lower()
+            placeholder = any(_is_placeholder(x) for x in (
+                lateness_raw, strategy_raw, metric_types_raw,
+                missing_raw, future_raw))
+            if placeholder:
+                severity = "info"
+            elif strategy == "forward" and metric_types:
+                severity = "medium"
+            elif strategy == "forward":
+                severity = ("low" if missing == "drop"
+                            or future_raw is None
+                            or (future is not None and 0 < future <= 10000)
+                            else None)
+            elif lateness_raw is None:
+                severity = "medium"
+            elif lateness == 0:
+                severity = "low" if strategy_raw else "medium"
+            elif lateness is not None and lateness < 5000:
+                severity = "low"
+            elif missing == "drop" or future_raw is None:
+                severity = "low"
+            else:
+                severity = None
+            if severity:
+                lateness_text = (
+                    "未設定（既定0）" if lateness_raw is None
+                    else f"{lateness_raw}")
+                strategy_text = (
+                    "未設定（既定 drop）" if strategy_raw is None
+                    else strategy)
+                if metric_types:
+                    strategy_text += (
+                        f"、metric_types={metric_types}")
+                missing_text = (
+                    "未設定（既定 drop）" if missing_raw is None
+                    else missing)
+                future_text = (
+                    "未設定（既定10000）" if future_raw is None
+                    else f"{future_raw}")
+                f.append(Finding(
+                    "V040", severity,
+                    "aggregate event_time の既定値で遅延・未来・"
+                    "timestamp欠落メトリクスが破棄される",
+                    "event_time が有効で、allowed_lateness_ms="
+                    + lateness_text + "、late_events.strategy="
+                    + strategy_text + "、missing_timestamp="
+                    + missing_text + "、max_future_ms=" + future_text
+                    + "。event_time: {} と書くだけで、バケット終了後"
+                    "に着いたメトリクス、timestamp の無い対象"
+                    "メトリクス、現在より max_future_ms 以上未来の"
+                    "メトリクスが破棄される既定が入る（0.64.0 実測: "
+                    "2秒遅延と60秒未来は破棄、現在時刻は配送、"
+                    "validate は通過。forward＋metric_types 指定では"
+                    "リスト外・absolute の遅延分が依然破棄された）。"
+                    "破棄は component_discarded_events_total にしか"
+                    "現れにくい。",
+                    "想定遅延より大きい allowed_lateness_ms を置くか、"
+                    "late_events.strategy: forward（metric_types 制限"
+                    "なし）にする。timestamp 欠落があり得るなら "
+                    "missing_timestamp: use_system_time、時刻ずれが"
+                    "大きいホストが混ざるなら max_future_ms を広げる"
+                    "（0 は無制限）。厳密な順序付けが意図的なら理由を"
+                    "記録して抑制し、破棄メトリクスを監視する。",
+                    VECTOR_AGGREGATE + "（event_time）／"
+                    + OWN_MEASUREMENT_2230,
+                    "Vector 0.59-0.64（late_events は0.62以降、"
+                    "0.64.0実測）", c.label))
     elif ttype == "filter":
         f.append(Finding(
             "V019", "info", "filter の不一致イベントに行き先がない",
@@ -4948,6 +5078,186 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 + "（logs_body_key / logs_body_key_attributes）／"
                 + OWN_MEASUREMENT_2130,
                 FLUENT_APPLIES, c.label))
+
+    # F056/F058: sampling percentage truncation/default and fts
+    # error_mode default (measured 5.2.2, see OWN_MEASUREMENT_2230).
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            parts = [x for x in entry.split("|") if x]
+            if not parts:
+                continue
+            pname = parts[0].strip().lower()
+            kv = {}
+            for part in parts[1:]:
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    kv.setdefault(k.strip().lower(), v.strip())
+            if pname == "sampling" and kv.get("type", "probabilistic") \
+                    .lower() == "probabilistic":
+                raw = kv.get("sampling_percentage")
+                if _is_placeholder(raw):
+                    severity = "info"
+                    detail = ("sampling_percentage はプレースホルダで"
+                              "実効値不明。整数パーセントとして解釈"
+                              "されるため、0.1 のような小数表記は0%に"
+                              "切り捨てられ、省略時は既定10%になる"
+                              "（5.2.2 実測）。展開後の値を確認すること。")
+                elif raw is None:
+                    severity = "medium"
+                    detail = ("sampling_percentage が未設定で、既定"
+                              "10%保持（90%破棄）になる（5.2.2 実測: "
+                              "1000件中102件配送、--dry-run 通過）。"
+                              "sampling を置いただけでは全件保持に"
+                              "ならない。")
+                else:
+                    value = _to_float(raw)
+                    if value is None:
+                        severity = "info"
+                        detail = ("sampling_percentage = " + raw
+                                  + " は数値として読めない。整数"
+                                  "パーセント設定のため、実効値を確認"
+                                  "すること。")
+                    elif value < 0:
+                        severity = "high"
+                        detail = ("sampling_percentage = " + raw
+                                  + " は0以下として全件破棄される"
+                                  "（5.2.2 実測: -1 で0件、--dry-run "
+                                  "通過）。")
+                    elif value == 0:
+                        severity = "medium"
+                        detail = ("sampling_percentage = 0 で全件破棄"
+                                  "される（5.2.2 実測: 1000件中0件、"
+                                  "--dry-run 通過）。意図的な無効化か"
+                                  "確認すること。")
+                    elif value < 1:
+                        severity = "high"
+                        detail = ("sampling_percentage = " + raw
+                                  + " は整数パーセントへ切り捨てられ"
+                                  "0%になり全件破棄される（5.2.2 実測: "
+                                  "0.1／0.5 とも1000件中0件、--dry-run "
+                                  "通過）。比率表記（0.1＝10%）や0.1%の"
+                                  "つもりでも救済されない。")
+                    elif value > 100:
+                        severity = "low"
+                        detail = ("sampling_percentage = " + raw
+                                  + " は100%超で全件保持になり、"
+                                  "サンプリングが効かない（5.2.2 実測: "
+                                  "101 で全件配送、--dry-run 通過）。")
+                    elif re.search(r"[.eE]", raw):
+                        severity = "high" if value == 1 else (
+                            "medium" if value <= 10 else "low")
+                        detail = ("sampling_percentage = " + raw
+                                  + " は整数パーセントへ切り捨てられ"
+                                  f"{int(value)}%として扱われる（5.2.2 "
+                                  "実測: 1.0／1.5 は1000件中7件、2.5 は"
+                                  "19件配送）。1.0 を比率1.0＝全件の"
+                                  "つもりで書くと1%だけ残る。")
+                    else:
+                        severity = None
+                        detail = ""
+                if severity:
+                    f.append(Finding(
+                        "F056", severity,
+                        "sampling_percentage の整数解釈・既定値で"
+                        "想定より間引かれる",
+                        detail,
+                        "sampling_percentage は整数パーセントで明示"
+                        "する（例: 10%なら 10）。1%未満はこの設定では"
+                        "表現できないため、tail sampling 等の別方式を"
+                        "検討する。全件保持なら sampling 自体を外すか"
+                        "100にする。",
+                        FLUENT_SAMPLING + "（sampling processor）／"
+                        + OWN_MEASUREMENT_2230,
+                        FLUENT_APPLIES, c.label))
+            elif pname == "fts":
+                mode = kv.get("error_mode")
+                if _is_placeholder(mode):
+                    severity = "info"
+                    detail = ("error_mode はプレースホルダで実効値"
+                              "不明。未設定／drop ではポリシーエラー時"
+                              "に対象レコードが破棄され、keep では原文"
+                              "が転送される（5.2.2 実測）。展開後の値を"
+                              "確認すること。")
+                elif mode is None:
+                    severity = "low"
+                    detail = ("fts processor に error_mode がなく、"
+                              "既定 drop でポリシーエラー時の対象"
+                              "レコードが破棄される（5.2.2 実測: "
+                              "エラーになるポリシーで未設定／drop は"
+                              "3件中0件、keep は3件配送）。従来の Lua "
+                              "filter は失敗時に元 chunk が素通りする"
+                              "ため、移行時は挙動が反転する。エラー"
+                              "ログは出るが、欠落に気づくとは限らない。")
+                else:
+                    severity = None
+                    detail = ""
+                if severity:
+                    f.append(Finding(
+                        "F058", severity,
+                        "fts error_mode 未明示（既定 drop）",
+                        detail,
+                        "error_mode を明示する。秘匿化ポリシーでは "
+                        "drop が安全側だが、通常の整形では keep の"
+                        "方が欠落を防げる。keep は未秘匿の原文を"
+                        "流し得るため、ポリシーの目的で選ぶ。",
+                        FLUENT_FTS + "（error handling）／"
+                        + OWN_MEASUREMENT_2230,
+                        "Fluent Bit 5.2（FTS、5.2.2実測）", c.label))
+
+    # F057: dynamic CloudWatch log group template without
+    # auto_create_group. The group is not created by Fluent Bit, so
+    # a newly rendered group name fails at stream creation /
+    # PutLogEvents until retries are exhausted; template failures
+    # fall back to log_group_name and mix into that group.
+    for c in comps:
+        if c.kind != "output" or (c.get("name") or "").lower() \
+                != "cloudwatch_logs":
+            continue
+        template = c.get("log_group_template")
+        if not template or "$" not in template:
+            continue
+        auto = c.get("auto_create_group")
+        if _truthy(auto or ""):
+            continue
+        retention = _to_float(c.get("log_retention_days"))
+        retention_note = (
+            "log_retention_days も新規作成 group にしか効かないため、"
+            "事前作成 group には適用されない。"
+            if retention and retention > 0 else "")
+        if _is_placeholder(auto) or _is_placeholder(template):
+            severity = "info"
+            detail = ("log_group_template／auto_create_group は"
+                      "プレースホルダで実効値不明。動的 group 名では"
+                      "auto_create_group が真でない限り Fluent Bit は"
+                      "group を作成しない。展開後の値を確認すること。")
+        else:
+            severity = "medium" if auto is None else "low"
+            detail = ("log_group_template = " + template
+                      + " はレコード値で group 名を生成するが、"
+                      "auto_create_group が"
+                      + ("未設定（既定 false）" if auto is None
+                         else "false")
+                      + " のため、新しく現れた group は作成されない。"
+                      "stream 作成／PutLogEvents が失敗し続け、"
+                      "Retry_Limit 到達で破棄され得る（--dry-run は"
+                      "通過、5.2.2 実測）。template 変換に失敗した"
+                      "レコードは必須フォールバックの log_group_name "
+                      "へ送られ、別 group へ混入する。"
+                      + retention_note
+                      + "Terraform 等で全 group を事前作成している"
+                      "運用なら問題ない。")
+        f.append(Finding(
+            "F057", severity,
+            "cloudwatch_logs の動的 log group が作成されない",
+            detail,
+            "auto_create_group: true にするか、template が生成し得る"
+            "全 group を IaC 等で事前作成し、ResourceNotFound 系"
+            "エラーとリトライ枯渇を監視する。フォールバック先 "
+            "log_group_name の実在と混入許容も確認する。",
+            FLUENT_CLOUDWATCH + "（logGroupTemplate / "
+            "autoCreateGroup）／" + OWN_MEASUREMENT_2230,
+            FLUENT_APPLIES, c.label))
 
     # F051: throttle filter at an extreme effective rate. Defaults
     # measured on 5.2.2 are Rate=1 / Interval=1 / Window=5, so merely

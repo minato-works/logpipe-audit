@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（94件＋G001/G002）
+## ルール（98件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -212,6 +212,11 @@ high・100以下 medium・他 low、drop_tag／既定は無指摘）
 V039 lua hooks.process の emit 漏れ（emit なしは全量破棄で high、
 分岐の中だけの emit は条件外が破棄され medium。info5＋error5で
 5件のみ配送・validate通過を0.64.0実測）
+V040 aggregate event_time の既定値（event_time: {} だけで
+allowed_lateness_ms=0・late_events=drop・missing_timestamp=drop・
+max_future_ms=10000 が入り、遅延・timestamp欠落・未来メトリクスが
+破棄される。2秒遅延と60秒未来の破棄・validate通過を0.64.0実測。
+forward＋metric_types 制限でもリスト外・absolute の遅延分は破棄）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -348,6 +353,19 @@ F055 opentelemetry 出力の logs_body_key 指定時に
 logs_body_key_attributes 未設定／false（既定 false。body 以外の
 level/service/request_id 等が属性として送られず落ちる。body
 5/5到着・属性0/5を5.2.2実測、medium）
+F056 sampling processor の sampling_percentage 整数解釈・既定値
+（0.1／0.5 は0%に切り捨てられ全件破棄で high、1.0 は1%だけ残り
+high、2.5 は2%で medium、省略は既定10%保持で medium、100超は
+全件保持で low。1000件の trace で実測、--dry-run 通過）
+F057 cloudwatch_logs の動的 log_group_template＋
+auto_create_group 無効（既定 false。新しく現れた group は作成されず
+stream 作成／PutLogEvents が失敗し続け、template 失敗分は
+log_group_name へ混入する。未設定 medium・明示 false low、
+IaC 事前作成なら抑制。--dry-run 通過を5.2.2実測）
+F058 fts processor の error_mode 未明示（既定 drop。ポリシー
+エラー時の対象レコードが破棄され、従来 Lua filter の素通りと
+反転する。未設定／drop で3件中0件・keep で3件配送を5.2.2実測、
+low。秘匿化では drop が安全側）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

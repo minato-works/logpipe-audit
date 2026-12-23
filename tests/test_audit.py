@@ -4419,3 +4419,168 @@ class TestSession2130Rules(unittest.TestCase):
             "  outputs:\n    - name: opentelemetry\n"
             "      match: '*'\n      host: 127.0.0.1\n")
         self.assertEqual([x for x in f if x.rule == "F055"], [])
+
+
+class TestSession2230Rules(unittest.TestCase):
+    """V040/F056-F058 measured 2026-12-23 22:30 (Vector 0.64.0 /
+    Fluent Bit 5.2.2)."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _fb(self, text):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(text)
+
+    def test_known_rules_covers_new_ids(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V040", "F056", "F057", "F058"):
+            self.assertIn(rule, KNOWN_RULES)
+
+    def _agg(self, extra):
+        return self._vec(
+            "sources:\n  in: {type: stdin}\n"
+            "transforms:\n  agg:\n    type: aggregate\n"
+            "    inputs: [in]\n" + extra
+            + "sinks:\n  out: {type: console, inputs: [agg]}\n")
+
+    def test_v040_empty_event_time_medium(self):
+        f = self._agg("    event_time: {}\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V040"], ["medium"])
+
+    def test_v040_explicit_strict_low(self):
+        f = self._agg(
+            "    event_time:\n      allowed_lateness_ms: 0\n"
+            "      late_events: {strategy: drop}\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V040"], ["low"])
+
+    def test_v040_forward_metric_types_medium(self):
+        f = self._agg(
+            "    event_time:\n      late_events:\n"
+            "        strategy: forward\n"
+            "        metric_types: [distribution]\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V040"], ["medium"])
+
+    def test_v040_forward_all_safe_no_finding(self):
+        f = self._agg(
+            "    event_time:\n"
+            "      late_events: {strategy: forward}\n"
+            "      missing_timestamp: use_system_time\n"
+            "      max_future_ms: 0\n")
+        self.assertEqual([x for x in f if x.rule == "V040"], [])
+
+    def test_v040_no_event_time_no_finding(self):
+        f = self._agg("")
+        self.assertEqual([x for x in f if x.rule == "V040"], [])
+
+    def test_v040_toml_empty_table_medium(self):
+        f = self._vec(
+            "[sources.in]\ntype = 'stdin'\n"
+            "[transforms.agg]\ntype = 'aggregate'\ninputs = ['in']\n"
+            "[transforms.agg.event_time]\n"
+            "[sinks.out]\ntype = 'console'\ninputs = ['agg']\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "V040"], ["medium"])
+
+    def _sampling(self, extra):
+        return self._fb(
+            "pipeline:\n  inputs:\n    - name: opentelemetry\n"
+            "      port: 4318\n      processors:\n        traces:\n"
+            "          - name: sampling\n"
+            "            type: probabilistic\n" + extra
+            + "  outputs:\n    - name: stdout\n      match: '*'\n")
+
+    def test_f056_fraction_below_one_high(self):
+        f = self._sampling(
+            "            sampling_settings:\n"
+            "              sampling_percentage: 0.1\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F056"], ["high"])
+
+    def test_f056_one_point_zero_high(self):
+        f = self._sampling(
+            "            sampling_settings:\n"
+            "              sampling_percentage: 1.0\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F056"], ["high"])
+
+    def test_f056_fraction_medium(self):
+        f = self._sampling(
+            "            sampling_settings:\n"
+            "              sampling_percentage: 2.5\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F056"], ["medium"])
+
+    def test_f056_omitted_medium(self):
+        f = self._sampling("")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F056"], ["medium"])
+
+    def test_f056_integer_no_finding(self):
+        f = self._sampling(
+            "            sampling_settings:\n"
+            "              sampling_percentage: 10\n")
+        self.assertEqual([x for x in f if x.rule == "F056"], [])
+
+    def test_f056_over_100_low(self):
+        f = self._sampling(
+            "            sampling_settings:\n"
+            "              sampling_percentage: 101\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F056"], ["low"])
+
+    def _cloudwatch(self, template, extra=""):
+        return self._fb(
+            "pipeline:\n  inputs:\n    - name: dummy\n"
+            "      dummy: '{\"message\":\"x\"}'\n"
+            "  outputs:\n    - name: cloudwatch_logs\n"
+            "      match: '*'\n      region: us-east-1\n"
+            "      log_group_name: /apps/fallback\n"
+            f"      log_group_template: {template}\n"
+            "      log_stream_prefix: fluentbit-\n" + extra)
+
+    def test_f057_dynamic_template_no_auto_medium(self):
+        f = self._cloudwatch("/apps/$namespace_name")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F057"], ["medium"])
+
+    def test_f057_explicit_false_low(self):
+        f = self._cloudwatch(
+            "/apps/$namespace_name",
+            "      auto_create_group: false\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F057"], ["low"])
+
+    def test_f057_auto_true_no_finding(self):
+        f = self._cloudwatch(
+            "/apps/$namespace_name",
+            "      auto_create_group: true\n")
+        self.assertEqual([x for x in f if x.rule == "F057"], [])
+
+    def test_f057_static_template_no_finding(self):
+        f = self._cloudwatch("/apps/static")
+        self.assertEqual([x for x in f if x.rule == "F057"], [])
+
+    def _fts(self, extra=""):
+        return self._fb(
+            "pipeline:\n  inputs:\n    - name: dummy\n"
+            "      dummy: '{\"message\":\"x\"}'\n"
+            "      processors:\n        logs:\n"
+            "          - name: fts\n            script: policy.lua\n"
+            + extra
+            + "  outputs:\n    - name: stdout\n      match: '*'\n")
+
+    def test_f058_error_mode_omitted_low(self):
+        f = self._fts()
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F058"], ["low"])
+
+    def test_f058_error_mode_explicit_no_finding(self):
+        for mode in ("keep", "drop"):
+            f = self._fts(f"            error_mode: {mode}\n")
+            self.assertEqual([x for x in f if x.rule == "F058"], [])
+

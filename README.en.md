@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (94 + G001/G002)
+## Rules (98 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -287,6 +287,13 @@ V039 lua `hooks.process` emit gaps (no `emit` at all drops
 everything, high; `emit` only inside a branch drops
 non-matching events, medium; 5 info + 5 error delivered 5,
 validate passes, measured 0.64.0).
+V040 aggregate `event_time` defaults (`event_time: {}` alone enables
+`allowed_lateness_ms=0`, `late_events=drop`,
+`missing_timestamp=drop` and `max_future_ms=10000`, dropping late,
+timestamp-less and far-future metrics; a 2s-late and a 60s-future
+counter were dropped while validate passed, measured 0.64.0;
+`forward` with `metric_types` still drops unlisted/absolute late
+metrics).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -442,6 +449,22 @@ F055 opentelemetry output with `logs_body_key` but
 than the body -- level/service/request_id etc. -- are not sent as
 attributes; body 5/5 arrived, attributes 0/5, measured 5.2.2,
 medium).
+F056 sampling processor `sampling_percentage` integer truncation
+and default (0.1/0.5 truncate to 0% and drop everything, high;
+1.0 keeps only 1%, high; 2.5 becomes 2%, medium; omitted defaults
+to keeping 10%, medium; over 100 keeps everything, low; measured
+with 1000 traces, --dry-run passes).
+F057 cloudwatch_logs dynamic `log_group_template` without
+`auto_create_group` (default false; newly rendered groups are not
+created, stream creation / PutLogEvents keep failing, and template
+failures fall back into `log_group_name`; unset medium, explicit
+false low, suppress when groups are pre-created by IaC; --dry-run
+passes, measured 5.2.2).
+F058 fts processor without explicit `error_mode` (default drop;
+policy errors discard the affected record, the opposite of the
+legacy Lua filter pass-through; omitted/drop delivered 0 of 3 and
+keep delivered 3, measured 5.2.2, low; drop is the safe side for
+redaction policies).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
