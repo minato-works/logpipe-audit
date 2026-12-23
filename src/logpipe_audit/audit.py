@@ -149,9 +149,41 @@ FLUENT_MULTILINE = "https://docs.fluentbit.io/manual/data-pipeline/filters/multi
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 24)]
-    + [f"F{i:03d}" for i in range(1, 42)]
+    [f"V{i:03d}" for i in range(1, 26)]
+    + [f"F{i:03d}" for i in range(1, 44)]
     + ["G001", "G002"])
+# Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
+# key (buffer.when_ful, acknowledgment, request_retry_partia) is a
+# load error (exit 78, "unknown field"), so a typo near-miss rule
+# would only duplicate validate -- candidate rejected. The silent
+# class is the recognised-but-ignored field: request_retry_partial
+# on gcp_pubsub / sematext_logs loads with a DEPRECATED warning and
+# exit 0 (the partial-retry the operator asked for never happens),
+# while aws_kinesis_streams / aws_kinesis_firehose / elasticsearch /
+# opensearch accept it for real. generate-schema on 0.64.0 gives
+# request_retry_partial default false for the shared Kinesis base
+# config (streams + firehose) and for Elasticsearch; the official
+# 0.50.0 release notes say true retries only the failed records.
+# Fluent Bit 5.2.2, dummy input -> forward output into a local
+# listener: the default wire format is byte-shape identical to
+# retain_metadata_in_forward_mode true (extended metadata form) and
+# differs from false (classic form), confirming the official
+# "changed to true in v5.0.4" default; the official forward page
+# says Fluentd does not support the extended form and discards
+# every record ("skip invalid event"), so Fluentd peers need
+# false. require_ack_response true adds the chunk option and a
+# missing ack makes the flush fail and retry (measured); the
+# official default is false (no delivery confirmation).
+VECTOR_KINESIS = ("https://vector.dev/docs/reference/configuration/"
+                  "sinks/aws_kinesis_streams/")
+VECTOR_DEPRECATIONS = "https://vector.dev/deprecations/"
+OWN_MEASUREMENT_PARTIAL = ("自社実測（2026-12-23、Vector 0.64.0 "
+                           "validate／generate-schema）")
+FLUENT_FORWARD = ("https://docs.fluentbit.io/manual/pipeline/"
+                  "outputs/forward")
+OWN_MEASUREMENT_FB_FORWARD = ("自社実測（2026-12-23、Fluent Bit "
+                              "5.2.2 実バイナリ、ローカル受信で"
+                              "ワイヤ形式を確認）")
 # Measured 2026-12-23 (10:30 session), Vector 0.64.0 validate
 # --no-environment: a buffer topology (list of stages) is accepted in
 # YAML/TOML/JSON, including shapes the official buffering model says
@@ -2595,6 +2627,52 @@ def _audit_vector_components(comps, global_ack: bool,
                     "（remap でハッシュ生成する等）。",
                     VECTOR_ES + "（request_retry_partial / id_key）",
                     VECTOR_APPLIES, c.label))
+        if sink_type in ("aws_kinesis_streams",
+                         "aws_kinesis_firehose"):
+            rrp = c.get("request_retry_partial")
+            if rrp is None or not _truthy(rrp):
+                explicit = rrp is not None and not _is_placeholder(rrp)
+                f.append(Finding(
+                    "V024", "info" if _is_placeholder(rrp) else
+                    ("medium" if explicit else "high"),
+                    "request_retry_partial が有効でない"
+                    "（Kinesis 部分失敗が消える）",
+                    "PutRecords / PutRecordBatch が全体成功でも"
+                    "レコード単位で失敗する partial failure は、"
+                    "request_retry_partial（既定 false、0.64.0 の"
+                    "generate-schema で確認）が有効でないと再送"
+                    "されず、その分だけ無言で消える。true のときは"
+                    "失敗レコードだけが再送される（公式 0.50.0、"
+                    "成功分の重複再送はない）。validate は未設定"
+                    "でも通る（0.64.0 実測）。"
+                    + ("明示的に false のため、意図的選択の可能性を"
+                       "考え medium とした。" if explicit else
+                       "未設定は既定 false の罠を知らない可能性が"
+                       "高いため high とした。"),
+                    "request_retry_partial = true にする。",
+                    VECTOR_KINESIS + "（request_retry_partial）／"
+                    + OWN_MEASUREMENT_PARTIAL,
+                    VECTOR_APPLIES, c.label))
+        if sink_type in ("gcp_pubsub", "sematext_logs") \
+                and c.get("request_retry_partial") is not None:
+            f.append(Finding(
+                "V025", "medium",
+                "request_retry_partial はこの sink では無視される",
+                sink_type + " に書かれた request_retry_partial は"
+                "認識されるが無視される設定で、validate は"
+                "DEPRECATED 警告1行で終了コード0のまま通る"
+                "（Vector 0.64.0 実測。gcp_pubsub / sematext_logs"
+                "で確認）。部分失敗を再送するつもりでも、その"
+                "保証は得られていない。将来リリースでは拒否に"
+                "変わる予告がある（公式 deprecations）。",
+                "request_retry_partial を外し、部分失敗時の扱いは"
+                "この sink の再送仕様（request.retry_* 等）で"
+                "確認する。部分失敗の再送が必須なら、対応 sink"
+                "（elasticsearch / aws_kinesis_* 等）への切替を"
+                "検討する。",
+                VECTOR_DEPRECATIONS + "（ignored configuration "
+                "fields）／" + OWN_MEASUREMENT_PARTIAL,
+                "Vector 0.64（実測）", c.label))
         if sink_type == "kafka":
             # Candidate 13: librdkafka_options pass-through can silently
             # void the durability the ack/buffer rules just verified.
@@ -3348,6 +3426,55 @@ def _audit_fluent_components(comps) -> list[Finding]:
                              "意図した破棄なら対応不要。本番経路なら実 output に差し替える。",
                              FLUENT_MANUAL + "（NULL output）", FLUENT_APPLIES, c.label))
             continue
+        if out_name == "forward":
+            retain = c.get("retain_metadata_in_forward_mode")
+            if retain is None or _truthy(retain) \
+                    or _is_placeholder(retain):
+                f.append(Finding(
+                    "F042", "info" if _is_placeholder(retain)
+                    else "medium",
+                    "forward 出力の拡張メタデータ形式が有効"
+                    "（Fluentd 宛だと全損）",
+                    "retain_metadata_in_forward_mode は 5.0.4 で"
+                    "既定 true に変わり、未設定でも拡張メタデータ"
+                    "形式で送信される（Fluent Bit 5.2.2 実測: "
+                    "既定のワイヤ形式は true 明示と同一で、false "
+                    "の古典形式とは異なる）。公式は、Fluentd は"
+                    "この形式をサポートせず全レコードを破棄する"
+                    "（skip invalid event）ため Fluentd へ送る"
+                    "場合は false にせよと明記している。宛先が"
+                    "Fluent Bit でメタデータを使う構成なら正しい"
+                    "設定のため、宛先不明の前提で medium とした。",
+                    "宛先が Fluentd（または拡張形式非対応の"
+                    "レシーバ）なら "
+                    "retain_metadata_in_forward_mode false を明示"
+                    "する。Fluent Bit 宛でメタデータが必要なら、"
+                    "抑制設定で意図を明示する。",
+                    FLUENT_FORWARD + "／"
+                    + OWN_MEASUREMENT_FB_FORWARD,
+                    "Fluent Bit 5.0.4-5.2（既定変更は公式、"
+                    "ワイヤ形式は 5.2.2 実測）", c.label))
+            ack = c.get("require_ack_response")
+            if ack is None or not _truthy(ack):
+                f.append(Finding(
+                    "F043", "info" if _is_placeholder(ack)
+                    else "low",
+                    "forward 出力に配送確認がない"
+                    "（require_ack_response 未有効）",
+                    "require_ack_response の既定は false で、"
+                    "送信後に受信側で処理失敗・破棄されても"
+                    "送信側は成功扱いになり再送の契機がない"
+                    "（at-most-once 寄り）。true では chunk "
+                    "オプションを送って ack を待ち、ack が来ない"
+                    "と flush 失敗として再試行される（Fluent Bit "
+                    "5.2.2 実測）。正当な best-effort 構成も多い"
+                    "ため low とした。",
+                    "配送保証が要る経路では require_ack_response "
+                    "true にする（受信側 Fluentd は v0.14.0 以上が"
+                    "必要、公式）。不要なら抑制設定で明示する。",
+                    FLUENT_FORWARD + "／"
+                    + OWN_MEASUREMENT_FB_FORWARD,
+                    FLUENT_APPLIES, c.label))
         retry = c.get("retry_limit")
         unlimited = retry is not None and retry.strip().lower() in ("false", "no_limits")
         rl = _to_float(retry)

@@ -159,7 +159,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (64 + G001/G002)
+## Rules (68 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -215,7 +215,13 @@ memory-only and draws V002 high; a well-formed memory-to-disk overflow
 is low, per the official "not yet suitable for production, no ordering
 guarantee" warning; last-stage overflow, empty list, unreachable disk
 stage, and non-official values are medium; validate acceptance measured
-on 0.64.0).
+on 0.64.0) /
+V024 Kinesis (streams / firehose) `request_retry_partial` not enabled
+(partial failures are not retried and vanish; default false confirmed
+via 0.64.0 generate-schema; unset high, explicit false medium) /
+V025 `request_retry_partial` on gcp_pubsub / sematext_logs is recognised
+but ignored (validate warns only, exit 0, measured on 0.64.0; no partial
+retry guarantee, medium).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -312,7 +318,14 @@ F040 syslog / forward `unix_perm` parses (octal prefix) to a mode
 with no write bit (`abc` / `8` / `rw-rw----` become 0000; nobody can
 send, only senders see EACCES, measured 5.2.2) /
 F041 `unix_perm` world-writable (`0666`, `-1` becomes 07777; local
-log-spoofing path, info).
+log-spoofing path, info) /
+F042 forward output `retain_metadata_in_forward_mode` enabled (default
+changed to true in 5.0.4; the extended metadata form makes Fluentd
+discard every record, per official docs plus wire-format measurement on
+5.2.2; medium because the peer is unknown) /
+F043 forward output `require_ack_response` not enabled (default false,
+no delivery confirmation; with true a missing ack fails the flush and
+retries, measured 5.2.2, low).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

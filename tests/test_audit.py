@@ -3531,3 +3531,62 @@ class TestBufferTopology20261223(unittest.TestCase):
             empty.mkdir()
             with self.assertRaises(OSError):
                 tolerance_files([str(empty)], 1024**2)
+
+
+class TestPartialAndForward20261223(unittest.TestCase):
+    """V024/V025/F042/F043 (2026-12-23 11:30 session, measured)."""
+
+    def _vector(self, sink_type, extra=""):
+        text = ("[sources.in]\ntype = \"stdin\"\n[sinks.out]\n"
+                f"type = \"{sink_type}\"\ninputs = [\"in\"]\n"
+                "acknowledgements.enabled = true\n"
+                "buffer.type = \"disk\"\n"
+                "buffer.max_size = 1073741824\n" + extra)
+        return audit(text)[1]
+
+    def test_kinesis_partial_unset_high_explicit_medium_true_clean(self):
+        for sink in ("aws_kinesis_streams", "aws_kinesis_firehose"):
+            f = self._vector(sink)
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V024"], ["high"])
+            f = self._vector(sink, "request_retry_partial = false\n")
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V024"], ["medium"])
+            f = self._vector(sink, "request_retry_partial = true\n")
+            self.assertFalse([x for x in f if x.rule == "V024"])
+
+    def test_ignored_partial_on_pubsub_and_sematext(self):
+        for sink in ("gcp_pubsub", "sematext_logs"):
+            f = self._vector(sink, "request_retry_partial = true\n")
+            self.assertEqual(
+                [x.severity for x in f if x.rule == "V025"], ["medium"])
+            f = self._vector(sink)
+            self.assertFalse([x for x in f if x.rule == "V025"])
+
+    def _forward(self, extra=""):
+        text = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name forward\n    Match *\n"
+                "    Host 127.0.0.1\n    Port 24224\n"
+                "    Retry_Limit False\n" + extra)
+        return audit(text)[1]
+
+    def test_forward_defaults_flagged(self):
+        f = self._forward()
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F042"], ["medium"])
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F043"], ["low"])
+
+    def test_forward_explicit_safe_clean(self):
+        f = self._forward(
+            "    retain_metadata_in_forward_mode false\n"
+            "    require_ack_response true\n")
+        self.assertFalse([x for x in f if x.rule in ("F042", "F043")])
+
+    def test_forward_retain_true_still_flagged(self):
+        f = self._forward(
+            "    retain_metadata_in_forward_mode true\n"
+            "    require_ack_response true\n")
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F042"], ["medium"])
+        self.assertFalse([x for x in f if x.rule == "F043"])

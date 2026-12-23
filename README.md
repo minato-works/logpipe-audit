@@ -118,7 +118,7 @@ repos:
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（64件＋G001/G002）
+## ルール（68件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -158,7 +158,13 @@ V023 buffer topology（段リスト）の到達不能段・末段 overflow・空
 実効メモリのみとして V002 high、正常な memory→disk overflow は公式の
 「本番用途にはまだ適さない・順序保証なし」警告として low。末段 overflow・
 空リスト・到達不能 disk 段・公式外値は medium。validate の受理／拒否は
-0.64.0 実測）
+0.64.0 実測） /
+V024 Kinesis（streams / firehose）request_retry_partial 無効（部分失敗が
+再送されず消える。既定 false は 0.64.0 の generate-schema で確認。未設定
+high・明示 false medium） /
+V025 gcp_pubsub / sematext_logs の request_retry_partial は認識されるが
+無視される（validate は警告のみで exit 0、0.64.0 実測。部分再送の保証は
+得られていない、medium）
 
 Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
 F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /
@@ -236,7 +242,13 @@ F040 syslog / forward の unix_perm が8進解釈で書込ビット無しにな�
 （abc / 8 / rw-rw---- は 0000 で誰も送れず、送信側だけ権限エラー、
 5.2.2 実測） /
 F041 unix_perm が全ローカルユーザー書込可（0666 / -1→07777、偽装
-ログ混入経路、info）
+ログ混入経路、info） /
+F042 forward 出力の retain_metadata_in_forward_mode が有効（5.0.4 で既定
+true に変更。拡張メタデータ形式は Fluentd が全レコード破棄するため
+Fluentd 宛だと全損、公式明記＋5.2.2 ワイヤ形式実測。宛先不明前提で
+medium） /
+F043 forward 出力の require_ack_response 未有効（既定 false で配送確認
+なし。true では ack 不達が flush 失敗として再試行される、5.2.2 実測、low）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
