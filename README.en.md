@@ -373,3 +373,7 @@ The finding text changes with the output and with `throttle`.
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## License
+
+Apache License 2.0 (see [LICENSE](LICENSE)).

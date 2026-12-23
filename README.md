@@ -289,10 +289,10 @@ throttle の有無で変わる）
   確認できないため F003 を出す。
 - V006（ewma_alpha 値域外の panic・終了コード0）と V007（initial_concurrency=0 の
   デッドロック）は Vector 0.64.0 実バイナリで再現済み
-  （`the measurement notes (vector-0.64-20261222.md`）。
+  （2026-12-22 実測）。
   V005 のストール症状は同テストで再現しなかったため medium に格下げし、
   その旨を指摘文に明記する。F005 は Fluent Bit 5.2.2/5.1.5 実バイナリで再現済み
-  （`the measurement notes (fluent-bit-5.2-20261222.md`。ES/OpenSearch/OTel 出力の
+  （2026-12-22 実測。ES/OpenSearch/OTel 出力の
   throttle・4xx・bulk item エラーも 5.2.2 で実測済み）。V008/V009 も 0.64.0 実バイナリで実測済み（2026-12-22。V009 は従来の「上限なし」主張が不正確だったため訂正: 既定 expire_after_ms=30,000 でアイドルグループは吐き出され、無期限に滞留するのは更新が続くホットグループのみ。滞留分は SIGKILL で消え、SIGTERM ではフラッシュされる）。F004/F014/F015（OUTPUT 側）/V016 も 2026-12-22 に実バイナリで実測済み（F004 は従来の「先頭から読み直す」主張が既定では誤りだったため訂正: DB なし＋Read_From_Head 既定では停止中の行がスキップされる。V016 は drop_on_error 既定 false＝素通り、abort 既定＝破棄という非対称な既定を確認）。
 
 ## テスト
@@ -300,3 +300,7 @@ throttle の有無で変わる）
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## ライセンス
+
+Apache License 2.0（[LICENSE](LICENSE)）。
