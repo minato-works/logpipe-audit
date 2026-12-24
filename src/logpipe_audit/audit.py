@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 58)]
-    + [f"F{i:03d}" for i in range(1, 101)]
+    + [f"F{i:03d}" for i in range(1, 105)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5479,8 +5479,25 @@ _V056_CONFINED_FIELDS = {
     "amqp": ("exchange", "routing_key"),
     "pulsar": ("topic",),
     "humio_logs": ("index",),
-    "greptimedb_logs": ("table",),
+    "greptimedb_logs": ("table", "dbname"),
     "opentelemetry": ("protocol.uri", "uri"),
+    # Extended 2026-12-24 22:30 by validate on 0.64.0:
+    # webhdfs.prefix (root is NOT confined), doris
+    # database/table, gcp_stackdriver_logs.log_id (labels
+    # exempt since 0.58), greptimedb_logs.dbname,
+    # humio_metrics.index, splunk_hec_metrics
+    # index/source/sourcetype, axiom.org_id (dataset is
+    # NOT confined). Measured NOT confined this session:
+    # prometheus_remote_write request headers, elasticsearch
+    # pipeline, clickhouse auth user, influxdb_logs bucket,
+    # aws_kinesis_firehose stream_name, splunk default_token,
+    # http auth user.
+    "webhdfs": ("prefix",),
+    "doris": ("database", "table"),
+    "gcp_stackdriver_logs": ("log_id",),
+    "humio_metrics": ("index",),
+    "splunk_hec_metrics": ("index", "source", "sourcetype"),
+    "axiom": ("org_id",),
 }
 
 
@@ -6989,6 +7006,169 @@ def _f005_finding(throttle_on: bool, component: str = "",
         component)
 
 
+# --- 2026-12-24 22:30 session rules (F101-F104) ---
+# Measured on Fluent Bit 5.2.2 (dummy input, dead http /
+# stdout outputs, filesystem storage under /tmp):
+# - F101: SERVICE storage.type filesystem WITHOUT
+#   storage.inherit on leaves inputs that have no own
+#   storage.type on memory (log: storage_strategy='memory',
+#   no chunk files under storage.path while a dead output
+#   backed up); with storage.inherit on the same config
+#   runs filesystem and chunk files appear. The SERVICE
+#   line alone does nothing for inputs.
+# - F102: storage.delete_irrecoverable_chunks on deletes a
+#   corrupt chunk file at startup ("discarding
+#   irrecoverable chunk"); off keeps the file (error log
+#   only), leaving manual recovery / forensics possible.
+# - F103: storage.max_chunks_up 0 and "abc" both silently
+#   fall back to the default 128 (startup log line
+#   max_chunks_up=128, delivery normal, --dry-run passes);
+#   1 is honoured. A dead setting, not a cap.
+# - F104: with storage.keep.rejected on, chunks that
+#   exhaust Retry_Limit are quarantined under
+#   storage.path/rejected/ ("quarantined rejected chunk
+#   into DLQ stream"); default off deletes them with no
+#   copy left. Only flagged as info when a filesystem
+#   input meets an explicitly finite Retry_Limit, i.e.
+#   the operator already paid for disk buffering but the
+#   final discard leaves nothing.
+OWN_MEASUREMENT_2230 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_BUFFERING = ("https://docs.fluentbit.io/manual/"
+                    "administration/buffering-and-storage")
+
+
+def _f101_f104_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    service = next((c for c in comps if c.kind == "service"),
+                   None)
+    if service is None:
+        return f
+    inputs = [c for c in comps if c.kind == "input"]
+    outputs = [c for c in comps if c.kind == "output"]
+    svc_type = (service.get("storage.type") or "").strip().lower()
+    inherit_raw = service.get("storage.inherit")
+    inherit_on = inherit_raw is not None and _truthy(inherit_raw)
+    # F101: SERVICE storage.type does not reach inputs
+    # without storage.inherit on (measured).
+    if svc_type == "filesystem" and not inherit_on:
+        for c in inputs:
+            if c.get("storage.type"):
+                continue
+            placeholder = _is_placeholder(inherit_raw)
+            f.append(Finding(
+                "F101", "info" if placeholder else "medium",
+                "SERVICE の storage.type filesystem が入力に"
+                "継承されていない",
+                "SERVICE に storage.type filesystem と書いても、"
+                "storage.inherit on が無いと storage.type 未指定の"
+                "入力はメモリバッファのままである（5.2.2 実測: "
+                "storage_strategy='memory' で、宛先不達でも "
+                "storage.path 配下にチャンクファイルは作られ"
+                "なかった。inherit on では filesystem になり"
+                "チャンクが残った）。「ディスクバッファ有効化"
+                "したつもり」で再起動・OOM 時に消える。",
+                "storage.inherit on を SERVICE に追加するか、"
+                "各 INPUT に storage.type filesystem を明示する。"
+                "起動ログの storage_strategy 行で実効値を確認"
+                "すること。",
+                FLUENT_BUFFERING + "（storage.inherit）／"
+                + OWN_MEASUREMENT_2230,
+                FLUENT_APPLIES, c.label))
+    # F102: delete_irrecoverable_chunks deletes corrupt
+    # chunks at startup (measured).
+    dic = service.get("storage.delete_irrecoverable_chunks")
+    if dic is not None and (_truthy(dic)
+                            or _is_placeholder(dic)):
+        f.append(Finding(
+            "F102", "info" if _is_placeholder(dic) else "low",
+            "storage.delete_irrecoverable_chunks 有効"
+            "（破損チャンクが起動時に削除される）",
+            "storage.delete_irrecoverable_chunks on では、"
+            "レイアウト／ヘッダが壊れたチャンクは起動時スキャン"
+            "で削除される（5.2.2 実測: 破損チャンクファイルが"
+            "off では残り、on では discarding irrecoverable "
+            "chunk とともに消えた）。壊れたチャンクは元々配送"
+            "されないが、削除すると手動復旧と原因調査の材料が"
+            "無くなる。ディスク障害・部分書き込みの兆候を"
+            "消してしまう点にも注意。",
+            "意図的な運用（破損チャンクで起動を止めたくない）"
+            "なら、削除ログの監視と storage.checksum の検討を"
+            "セットにする。復旧余地を残したいなら off にする。",
+            FLUENT_BUFFERING
+            + "（storage.delete_irrecoverable_chunks）／"
+            + OWN_MEASUREMENT_2230,
+            FLUENT_APPLIES, service.label))
+    # F103: max_chunks_up 0 / non-numeric silently falls
+    # back to 128 (measured).
+    mcu = service.get("storage.max_chunks_up")
+    if mcu is not None and not _is_placeholder(mcu):
+        raw = str(mcu).strip().strip("\"'")
+        try:
+            val = int(raw)
+            dead = val <= 0
+        except ValueError:
+            dead = True
+        if dead:
+            f.append(Finding(
+                "F103", "low",
+                "storage.max_chunks_up が無効値で既定128に"
+                "無言フォールバック",
+                f"storage.max_chunks_up={raw} は効いていない。"
+                "5.2.2 実測では 0 でも abc でも起動ログは "
+                "max_chunks_up=128 になり、--dry-run も警告なく"
+                "通る（1 は正しく効く）。上限を絞ったつもりでも"
+                "実際は既定の128チャンクまでメモリに上がるため、"
+                "メモリ見積もりが外れる。",
+                "1 以上の整数にする。絞る意図が無いなら行自体を"
+                "消して既定128であることを明示する。",
+                FLUENT_BUFFERING + "（storage.max_chunks_up）／"
+                + OWN_MEASUREMENT_2230,
+                FLUENT_APPLIES, service.label))
+    # F104: no DLQ for retry-exhausted chunks (info, only
+    # filesystem input + explicitly finite Retry_Limit).
+    keep_rej = service.get("storage.keep.rejected")
+    if keep_rej is None or not _truthy(keep_rej):
+        def _fs_input(c):
+            own = (c.get("storage.type") or "").strip().lower()
+            if own:
+                return own == "filesystem"
+            return inherit_on and svc_type == "filesystem"
+        finite = []
+        for o in outputs:
+            rl = o.get("retry_limit")
+            if rl is None or _is_placeholder(rl):
+                continue
+            raw = str(rl).strip().strip("\"'").lower()
+            if raw in ("no_limits", "false", "off", "no"):
+                continue
+            try:
+                int(raw)
+                finite.append(o)
+            except ValueError:
+                continue
+        if finite and any(_fs_input(c) for c in inputs):
+            f.append(Finding(
+                "F104", "info",
+                "リトライ枯渇チャンクの DLQ が無い"
+                "（storage.keep.rejected 未有効）",
+                "filesystem バッファと有限の Retry_Limit の"
+                "組み合わせでは、リトライを使い切ったチャンクは"
+                "どこにも残らず削除される。storage.keep.rejected "
+                "on なら storage.path/rejected/ 配下に隔離保存"
+                "される（5.2.2 実測: quarantined rejected chunk "
+                "into DLQ stream）。ディスクバッファの費用を"
+                "払っている構成では、最後の破棄だけ無言なのが"
+                "惜しい。",
+                "storage.keep.rejected on と storage.path の"
+                "容量管理（storage.rejected.limit）を検討する。"
+                "破棄でよい設計なら抑制設定に理由を残す。",
+                FLUENT_BUFFERING + "（storage.keep.rejected）／"
+                + OWN_MEASUREMENT_2230,
+                FLUENT_APPLIES, finite[0].label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -7013,6 +7193,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f090_f092_findings(comps))
     f.extend(_f093_f094_findings(comps))
     f.extend(_f095_f100_findings(comps))
+    f.extend(_f101_f104_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -10318,7 +10499,7 @@ _FLUENT_OPERATOR_CRD = re.compile(
 
 def _unknown_kind_finding(text: str) -> Finding:
     # A Fluent Operator CRD is a recognized Fluent Bit configuration
-    # shape that logpipe-audit does not parse yet. Reporting it as a mere
+    # shape that Pipewatch does not parse yet. Reporting it as a mere
     # info G001 would let CI pass on a completely unaudited config --
     # the false-assurance failure G002 exists to prevent.
     if _FLUENT_OPERATOR_CRD.search(text):
@@ -10329,11 +10510,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "Pipewatch 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
     return Finding("G001", "info", "設定種別を判定できない",
                    "Vector / Fluent Bit の特徴が見つからなかった。",
                    "--kind vector|fluent-bit で明示する。",
-                   "logpipe-audit 本体の判定ロジック", "—")
+                   "Pipewatch 本体の判定ロジック", "—")
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:

@@ -6704,3 +6704,142 @@ class Session2130RulesTest(unittest.TestCase):
         for rule in ("F095", "F096", "F097", "F098", "F099",
                      "F100"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session2230RulesTest(unittest.TestCase):
+    """V056 confinement field expansion and F101-F104
+    SERVICE storage rules, measured 2026-12-24 on
+    Vector 0.64.0 / Fluent Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_v056_more_confined_fields(self):
+        base = ("sources:\n  in:\n    type: stdin\n"
+                "  min:\n    type: internal_metrics\n"
+                "sinks:\n  out:\n    inputs: [in]\n")
+        cases = [
+            "    type: webhdfs\n"
+            "    endpoint: http://localhost:9870\n"
+            "    prefix: \"{{ .t }}/\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: doris\n"
+            "    endpoints: [\"http://localhost:8030\"]\n"
+            "    database: db\n    table: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: gcp_stackdriver_logs\n"
+            "    project_id: p\n    log_id: \"{{ .t }}\"\n",
+            "    type: greptimedb_logs\n"
+            "    endpoint: http://localhost:4000\n"
+            "    dbname: \"{{ .t }}\"\n    table: tbl\n",
+            "    type: axiom\n    token: k\n"
+            "    dataset: ds\n    org_id: \"{{ .t }}\"\n",
+        ]
+        for body in cases:
+            self.assertEqual(
+                self._sev(self._vec(base + body), "V056"),
+                ["medium"], body)
+        # metrics sinks
+        mbase = base.replace("inputs: [in]", "inputs: [min]")
+        for body in [
+            "    type: humio_metrics\n    token: k\n"
+            "    index: \"{{ .t }}\"\n",
+            "    type: splunk_hec_metrics\n"
+            "    endpoint: http://localhost:8088\n"
+            "    default_token: k\n"
+            "    index: \"{{ .t }}\"\n",
+        ]:
+            self.assertEqual(
+                self._sev(self._vec(mbase + body), "V056"),
+                ["medium"], body)
+        # measured NOT confined: webhdfs root, axiom dataset,
+        # prometheus_remote_write headers
+        for body in [
+            "    type: webhdfs\n"
+            "    endpoint: http://localhost:9870\n"
+            "    root: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: axiom\n    token: k\n"
+            "    dataset: \"{{ .t }}\"\n",
+        ]:
+            self.assertEqual(
+                self._sev(self._vec(base + body), "V056"),
+                [], body)
+        self.assertEqual(self._sev(self._vec(
+            mbase + "    type: prometheus_remote_write\n"
+            "    endpoint: http://localhost:9090/write\n"
+            "    request:\n      headers:\n"
+            "        X-Tenant: \"{{ .t }}\"\n"), "V056"), [])
+
+    def _svc(self, svc_extra, input_extra="", retry="5"):
+        return ("[SERVICE]\n    Flush 1\n"
+                "    storage.path /tmp/store\n" + svc_extra
+                + "[INPUT]\n    Name tail\n"
+                "    Path /var/log/app.log\n"
+                "    DB /tmp/tail.db\n" + input_extra
+                + "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Host example.com\n    Port 443\n"
+                "    Retry_Limit " + retry + "\n")
+
+    def test_f101_service_storage_type_not_inherited(self):
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.type filesystem\n")), "F101"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.type filesystem\n"
+            "    storage.inherit on\n")), "F101"), [])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.type filesystem\n",
+            "    storage.type filesystem\n")), "F101"), [])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "")), "F101"), [])
+
+    def test_f102_delete_irrecoverable_chunks(self):
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.delete_irrecoverable_chunks on\n",
+            "    storage.type filesystem\n")), "F102"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.delete_irrecoverable_chunks off\n",
+            "    storage.type filesystem\n")), "F102"), [])
+
+    def test_f103_max_chunks_up_dead_value(self):
+        for bad in ("0", "abc", "-1"):
+            self.assertEqual(self._sev(self._fb(self._svc(
+                "    storage.max_chunks_up " + bad + "\n",
+                "    storage.type filesystem\n")), "F103"),
+                ["low"], bad)
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.max_chunks_up 16\n",
+            "    storage.type filesystem\n")), "F103"), [])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.max_chunks_up ${MCU}\n",
+            "    storage.type filesystem\n")), "F103"), [])
+
+    def test_f104_no_rejected_dlq(self):
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "", "    storage.type filesystem\n")), "F104"),
+            ["info"])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.keep.rejected on\n",
+            "    storage.type filesystem\n")), "F104"), [])
+        # unlimited retry: nothing is ever rejected
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "", "    storage.type filesystem\n",
+            retry="no_limits")), "F104"), [])
+        # memory input: F003 territory, no DLQ advice
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "")), "F104"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F101", "F102", "F103", "F104"):
+            self.assertIn(rule, KNOWN_RULES)

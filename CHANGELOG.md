@@ -10,6 +10,41 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rules F101-F104 and a wider V056 confinement
+  field set (measured on the real Fluent Bit 5.2.2 /
+  Vector 0.64.0 binaries; 161 rules total): F101 SERVICE
+  `storage.type filesystem` without `storage.inherit on`
+  leaves inputs with no own `storage.type` on memory
+  (medium). F102 `storage.delete_irrecoverable_chunks`
+  deletes corrupt chunks at startup (low). F103 invalid
+  `storage.max_chunks_up` (0 / non-numeric) silently falls
+  back to the default 128 (low). F104 no DLQ for
+  retry-exhausted chunks: filesystem + finite `Retry_Limit`
+  without `storage.keep.rejected` (info). V056 now also
+  covers webhdfs `prefix`, doris `database`/`table`,
+  gcp_stackdriver_logs `log_id`, greptimedb_logs `dbname`,
+  humio_metrics / splunk_hec_metrics `index` (plus
+  splunk `source`/`sourcetype`) and axiom `org_id`;
+  measured NOT confined and deliberately absent:
+  webhdfs `root`, axiom `dataset`,
+  prometheus_remote_write request headers, elasticsearch
+  `pipeline`, influxdb_logs `bucket`.
+- Vector rules V056-V057 and Fluent Bit rules F093-F100
+  (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
+  binaries; 157 rules total): V056 routing template
+  without a literal prefix fails startup under 0.57+
+  template confinement (medium; exempt fields such as
+  cloudwatch `stream_name` and loki label values are not
+  flagged), V057
+  `dangerously_allow_unconfined_template_resolution`
+  disables confinement sink-wide (low). F093/F094 parser
+  `Time_Key`/`Time_Format` pairing, F095 `Time_Strict Off`
+  drops unparseable-time records, F096 `Time_Zone`
+  combined with `Time_Offset`/`Time_System_Timezone`
+  aborts startup, F097 year-less `Time_Format`, F098
+  `Decode_Field json` top-level overwrite, F099 double
+  unescaping, F100 dead `Time_Offset`.
+
 - Fluent Bit rules F090-F092 (measured on the real
   Fluent Bit 5.2.2 binary; 147 rules total): F090 parser
   `Regex` missing anchors -- it is a search, not a full

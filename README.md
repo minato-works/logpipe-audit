@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（157件＋G001/G002）
+## ルール（161件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -303,7 +303,10 @@ aws_s3・gcp_cloud_storage key_prefix / azure_blob blob_prefix /
 http uri・ヘッダ / nats subject / mqtt・pulsar topic /
 clickhouse database・table / splunk index・source・sourcetype /
 ES・OpenSearch bulk.index / redis key / amqp exchange・
-routing_key / humio index / greptimedb table / loki tenant_id・
+routing_key / humio index / greptimedb table・dbname /
+webhdfs prefix / doris database・table / gcp_stackdriver log_id /
+humio_metrics・splunk_hec_metrics index 等 / axiom org_id /
+loki tenant_id・
 ラベルキー等が {{ ... }} 始まりだと 0.57+ の template
 confinement で起動失敗、medium。cloudwatch stream_name・loki
 ラベル値・ES data_stream dataset は免除、file は base_dir でも
@@ -582,7 +585,17 @@ F099 パーサ Format json＋Decode_Field_As escaped の二重
 low。5.2.2実測） /
 F100 パーサ Time_Offset の死んだ組み合わせ（Time_Format の
 %z や Time_System_Timezone On が優先され無視される、low。
-5.2.2実測）
+5.2.2実測） /
+F101 SERVICE の storage.type filesystem が入力に継承されて
+いない（storage.inherit on が無いと storage.type 未指定の入力は
+メモリのまま、medium。5.2.2実測） /
+F102 storage.delete_irrecoverable_chunks 有効（破損チャンクが
+起動時に削除され復旧・調査の材料が消える、low。5.2.2実測） /
+F103 storage.max_chunks_up の無効値（0・非数値は警告なく既定128に
+フォールバックし上限が効かない、low。5.2.2実測） /
+F104 リトライ枯渇チャンクの DLQ が無い（filesystem＋有限
+Retry_Limit で storage.keep.rejected 未有効だと枯渇分が無言削除、
+info。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

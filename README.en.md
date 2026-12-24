@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (157 + G001/G002)
+## Rules (161 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -401,7 +401,10 @@ http `uri`/headers, nats `subject`, mqtt/pulsar `topic`,
 clickhouse `database`/`table`, splunk
 `index`/`source`/`sourcetype`, ES/OpenSearch `bulk.index`,
 redis `key`, amqp `exchange`/`routing_key`, humio `index`,
-greptimedb `table`, loki `tenant_id`/label keys etc. starting
+greptimedb `table`/`dbname`, webhdfs `prefix`, doris
+`database`/`table`, gcp_stackdriver `log_id`,
+humio_metrics/splunk_hec_metrics `index` etc., axiom `org_id`,
+loki `tenant_id`/label keys etc. starting
 with `{{ ... }}` fails startup under 0.57+ template
 confinement, medium; cloudwatch `stream_name`, loki label
 values and ES `data_stream.dataset` are exempt, `file` accepts
@@ -742,7 +745,19 @@ F099 parser `Format json` plus `Decode_Field_As escaped`
 characters or drops them, low; measured on 5.2.2) /
 F100 parser dead `Time_Offset` (`%z` in `Time_Format` or
 `Time_System_Timezone On` takes precedence and the offset is
-ignored, low; measured on 5.2.2).
+ignored, low; measured on 5.2.2) /
+F101 SERVICE `storage.type filesystem` not inherited by inputs
+(without `storage.inherit on`, inputs with no own `storage.type`
+stay on memory, medium; measured on 5.2.2) /
+F102 `storage.delete_irrecoverable_chunks` enabled (corrupt
+chunks are deleted at startup, removing recovery/forensic
+material, low; measured on 5.2.2) /
+F103 invalid `storage.max_chunks_up` (0 or non-numeric silently
+falls back to the default 128, so the cap does nothing, low;
+measured on 5.2.2) /
+F104 no DLQ for retry-exhausted chunks (filesystem + finite
+`Retry_Limit` without `storage.keep.rejected` deletes exhausted
+chunks with no copy left, info; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
