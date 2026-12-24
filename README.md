@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（195件＋G001/G002）
+## ルール（208件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -346,6 +346,17 @@ V071 clickhouse skip_unknown_fields で未知フィールド破棄
 （low。公式＋validate実測） /
 V072 loki remove_label_fields でラベル元フィールドが
 本文から消える（low。既定false、validate実測） /
+V073 mqtt max_packet_size が小さい（既定10,240バイト。
+超えるイベントは配送されず再接続ループ、low/medium。
+0.64.0実測） /
+V074 mqtt retain=true＋静的 topic（最後の1件だけ保持、
+low。0.64.0実測） /
+V075 websocket_server message_buffering 未設定
+（遅れて接続したクライアントに再生されない、low。
+公式＋validate実測） /
+V076 azure_logs_ingestion batch.max_bytes が
+Logs Ingestion API の1MB/回を超える（既定
+10,000,000バイト、medium。Microsoft公式＋validate実測） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -666,7 +677,25 @@ F121 bigquery skip_invalid_rows（不正行破棄、medium）
 F122 loki remove_keys で本文 log/message が消える
 （medium。5.2.2実測） /
 F123 exec 入力 buf_size が小さい（既定4,096、長い行が
-分割される、low。5.2.2実測）
+分割される、low。5.2.2実測） /
+F124 gelf gelf_short_message_key 未設定（全レコード破棄、
+high。5.2.2実測） /
+F125 gelf packet_size が小さい（128チャンク上限で大きい
+レコード破棄、low/medium。5.2.2実測） /
+F126 udp 入力の受信上限が小さい（既定32KB、大きい
+データグラムが無言欠落、low/medium。5.2.2実測） /
+F127 http 入力 tag_key＋Match * なし（201を返したまま
+不一致タグが破棄、medium。5.2.2実測） /
+F128 azure_blob / azure_kusto 複数インスタンスが同じ
+バッファキー／ディレクトリを共有（medium。公式） /
+F129 azure_blob / azure_kusto
+delete_on_max_upload_error（バッファファイル削除、
+medium。公式） /
+F130 chronicle api legacy のまま（廃止予定、info。公式） /
+F131 azure_kusto log_key（既定 log）/ chronicle
+log_key で送信フィールドが絞られる（low。公式＋dry-run） /
+F132 http 入力 buffer_max_size が小さい（413で拒否、
+medium。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

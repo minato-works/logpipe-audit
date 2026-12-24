@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (195 + G001/G002)
+## Rules (208 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -449,7 +449,18 @@ validate passes) /
 V071 clickhouse `skip_unknown_fields` discards fields
 not in the table (low; official docs + validate) /
 V072 loki `remove_label_fields` deletes label source
-fields from the body (low; default false, validate).
+fields from the body (low; default false, validate) /
+V073 mqtt `max_packet_size` too small (default 10,240
+bytes; larger events are never published and the sink
+loops reconnecting, low/medium; measured on 0.64.0) /
+V074 mqtt `retain=true` on a static topic (only the last
+message is kept, low; measured on 0.64.0) /
+V075 websocket_server without `message_buffering`
+(late-connecting clients get no replay, low; official
+docs + validate) /
+V076 azure_logs_ingestion `batch.max_bytes` above the
+Logs Ingestion API 1MB-per-call limit (default
+10,000,000 bytes, medium; Microsoft docs + validate).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -840,7 +851,29 @@ fields dropped, low) /
 F122 loki `remove_keys` deletes the body `log`/`message`
 field (medium; measured on 5.2.2) /
 F123 exec input `buf_size` too small (default 4,096;
-long lines split, low; measured on 5.2.2).
+long lines split, low; measured on 5.2.2) /
+F124 gelf without `gelf_short_message_key` (every record
+dropped, high; measured on 5.2.2) /
+F125 gelf `packet_size` too small (128-chunk cap drops
+large records, low/medium; measured on 5.2.2) /
+F126 udp input receive cap too small (default 32KB;
+large datagrams vanish silently, low/medium; measured
+on 5.2.2) /
+F127 http input `tag_key` with no `Match *` output
+(unmatched tags dropped after a 201, medium; measured
+on 5.2.2) /
+F128 multiple azure_blob / azure_kusto instances sharing
+the buffer key/directory (medium; official docs) /
+F129 azure_blob / azure_kusto
+`delete_on_max_upload_error` (buffer file deleted,
+medium; official docs) /
+F130 chronicle `api` left on legacy (deprecated, info;
+official docs) /
+F131 azure_kusto `log_key` (default `log`) / chronicle
+`log_key` narrows sent fields (low; official docs +
+dry-run) /
+F132 http input `buffer_max_size` too small (413
+rejections, medium; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

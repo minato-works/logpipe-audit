@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 73)]
-    + [f"F{i:03d}" for i in range(1, 124)]
+    [f"V{i:03d}" for i in range(1, 77)]
+    + [f"F{i:03d}" for i in range(1, 133)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5986,6 +5986,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v060_v065_findings(comps))
     f.extend(_v066_v068_findings(comps))
     f.extend(_v069_v072_findings(comps))
+    f.extend(_v073_v076_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -8550,6 +8551,467 @@ def _f118_f123_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-25 03:30 session rules (V073-V076, F124-F132) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V073: mqtt sink max_packet_size defaults to 10240 (schema).
+#   With a fake broker, a ~20KB event (default) and a ~500B event
+#   at max_packet_size=100 were never published; the sink looped
+#   on MQTT serialization/connection errors. A 100B event at the
+#   default published fine (QoS1).
+# - V074: mqtt retain=true reached the broker as PUBLISH flags
+#   QoS1+retain (fake broker capture); schema default false.
+#   Retained messages keep only the last message per topic.
+# - V075: websocket_server message_buffering default is unset
+#   (schema: buffering "enables message replay for clients that
+#   connect later"); validate passes without it.
+# - V076: azure_logs_ingestion batch is the realtime batch
+#   config, max_bytes default 10,000,000 (schema), while the
+#   Logs Ingestion API accepts up to 1MB per call (Microsoft
+#   docs); validate passes batch.max_bytes=10485760.
+# - F124: gelf output without gelf_short_message_key dropped
+#   every record ("missing short_message key", 0 packets) even
+#   when the record had message/host fields; setting the key
+#   to log delivered. gelf_host_key alone did not help, and
+#   short-message key alone delivered (host is optional).
+# - F125: gelf packet_size=100 with a ~22KB compressed record
+#   logged "message too big: 22689 bytes, skipping record"
+#   (128-chunk GELF cap); default packet_size 1420 delivered
+#   it as 32 chunks. Help: mode default udp, packet_size 1420.
+# - F126: udp input dropped a 40KB JSON datagram silently at
+#   defaults; buffer_size 64 + chunk_size 64 (KB units)
+#   delivered it whole. Docs: buffer_size defaults to the
+#   chunk_size value, 32 (KB).
+# - F127: http input tag_key with output Match app.* returned
+#   201 for a record whose tag was other.x and delivered
+#   nothing; the matching tag delivered.
+# - F128/F129: azure_blob/azure_kusto help: *_buffer_key
+#   "needs to be specified when using multiple instances ...
+#   and buffering is enabled" (default "key", buffer_dir
+#   default shared per plugin); delete_on_max_upload_error
+#   default false deletes the buffer file on max upload errors.
+# - F130: chronicle api default legacy (help: "deprecated
+#   Ingestion API"); official docs give the legacy shutdown
+#   schedule (unavailable for instances provisioned after
+#   2026-10-26, stops 2027-07-20). --dry-run passes unset.
+# - F131: azure_kusto log_key defaults to "log" (help: "key
+#   name of event payload"); chronicle log_key unset sends the
+#   whole record. --dry-run passes both.
+# - F132: http input buffer_max_size=100 answered 413 and
+#   delivered nothing for a ~500B JSON body; default (4M)
+#   answered 201 and delivered.
+# Rejected after measurement: prometheus_exporter
+# flush_period_secs=2 still exposed the series 22s after a
+# single event (expiry not reproduced); udp input
+# chunk_size/buffer_size=100 delivered a 500B record (KB
+# units, not bytes); checklist filter delivered non-matching
+# records (no drop); statsd mode has no default (validate
+# rejects unset) and V001 already notes its fire-and-forget
+# nature; azure_blob x2 buffering --dry-run crashed (exit -6)
+# with a dummy shared_key, not claimed as evidence.
+OWN_MEASUREMENT_0330 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_MQTT = ("https://vector.dev/docs/reference/"
+               "configuration/sinks/mqtt/")
+VECTOR_WEBSOCKET_SERVER = ("https://vector.dev/docs/reference/"
+                           "configuration/sinks/"
+                           "websocket_server/")
+VECTOR_AZURE_LOGS = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/"
+                     "azure_logs_ingestion/")
+MS_LOGS_INGESTION_LIMIT = (
+    "https://learn.microsoft.com/en-us/azure/azure-monitor/"
+    "logs/custom-logs-migrate")
+FLUENT_GELF = ("https://docs.fluentbit.io/manual/pipeline/"
+               "outputs/gelf")
+FLUENT_UDP_IN = ("https://docs.fluentbit.io/manual/pipeline/"
+                 "inputs/udp")
+FLUENT_HTTP_IN = ("https://docs.fluentbit.io/manual/pipeline/"
+                  "inputs/http")
+FLUENT_AZURE_BLOB = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/azure_blob")
+FLUENT_AZURE_KUSTO = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/outputs/azure_kusto")
+FLUENT_CHRONICLE = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/outputs/chronicle")
+
+
+def _v073_v076_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "mqtt":
+            raw = c.get("max_packet_size")
+            size = _parse_size_value(raw)
+            if raw is None or (size is not None
+                               and size <= 10240
+                               and not _is_placeholder(raw)):
+                sev = ("medium" if size is not None
+                       and size < 10240 else "low")
+                shown = ("未設定（既定 10,240 バイト）"
+                         if raw is None
+                         else f"max_packet_size={raw}")
+                f.append(Finding(
+                    "V073", sev,
+                    "mqtt max_packet_size が小さく大きい"
+                    "イベントが配送されない",
+                    shown + "。max_packet_size の既定は "
+                    "10,240 バイトで、それを超えるイベントは"
+                    "publish されず、sink は接続エラーを"
+                    "繰り返す（0.64.0 実測: 既定で約20KBの"
+                    "イベント、max_packet_size=100 で約500Bの"
+                    "イベントとも配送0件、小さいイベントは"
+                    "配送）。スタックトレース等の長いログが"
+                    "混ざると、そのイベントだけ静かに欠ける"
+                    "うえ再接続ループで後続も詰まる。",
+                    "想定する最大イベント長より十分大きく"
+                    "max_packet_size を設定する（ブローカー側"
+                    "の上限も確認する）。小さいイベントしか"
+                    "流れない経路なら抑制設定に理由を残す。",
+                    VECTOR_MQTT + "（max_packet_size）／"
+                    + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+            topic = (c.get("topic") or "").strip().strip("\"'")
+            if _truthy(c.get("retain") or "") and topic \
+                    and "{{" not in topic:
+                f.append(Finding(
+                    "V074", "low",
+                    "mqtt retain=true で静的 topic の"
+                    "最後の1件だけが保持される",
+                    "retain の既定は false だが、true では"
+                    "ブローカーが topic ごとに最後の1件だけ"
+                    "を保持し、新規・再接続した購読者には"
+                    "それだけが届く（0.64.0 実測: retain "
+                    "フラグ付き PUBLISH を確認）。静的 topic "
+                    + topic + " へのログストリームでは、"
+                    "購読者が離れている間の経過が全て欠け、"
+                    "最新1件に上書きされたように見える。",
+                    "ログストリームなら retain を外す。"
+                    "状態通知（last known good）が意図なら"
+                    "抑制設定に理由を残す。",
+                    VECTOR_MQTT + "（retain）／"
+                    + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "websocket_server":
+            has_buffering = any(
+                k == "message_buffering"
+                or k.startswith("message_buffering.")
+                for k in c.props)
+            if not has_buffering:
+                f.append(Finding(
+                    "V075", "low",
+                    "websocket_server に message_buffering "
+                    "がなく遅れて接続したクライアントに"
+                    "届かない",
+                    "message_buffering 未設定（既定）では、"
+                    "接続中クライアントがいない間・切断中の"
+                    "イベントは保持されず、後から接続しても"
+                    "再生されない（generate-schema: "
+                    "buffering は後から接続するクライアント"
+                    "への再生を有効化する設定。validate "
+                    "通過を 0.64.0 実測）。ライブ表示用途"
+                    "以外では、再接続のたびに欠落が残る。",
+                    "欠落が困る経路では message_buffering "
+                    "を設定するか、配送型 sink を併用する。"
+                    "ライブ表示専用なら抑制設定に理由を残す。",
+                    VECTOR_WEBSOCKET_SERVER
+                    + "（message_buffering）／"
+                    + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "azure_logs_ingestion":
+            raw = c.get("batch.max_bytes")
+            size = _parse_size_value(raw)
+            if raw is None or (size is not None
+                               and size > 1048576
+                               and not _is_placeholder(raw)):
+                shown = ("batch.max_bytes 未設定（既定 "
+                         "10,000,000 バイト）" if raw is None
+                         else f"batch.max_bytes={raw}")
+                f.append(Finding(
+                    "V076", "medium",
+                    "azure_logs_ingestion の batch 上限が"
+                    "Logs Ingestion API の1MB/回を超える",
+                    shown + "。Logs Ingestion API は1回の"
+                    "呼び出しで最大1MBまでしか受け付けない"
+                    "（Microsoft 公式）が、この sink の "
+                    "batch.max_bytes 既定は 10,000,000 "
+                    "バイトで、明示的に大きくしても "
+                    "validate は通る（0.64.0 実測）。1MBを"
+                    "超えるバッチは 413 で拒否され、同じ"
+                    "サイズの再送では成功しないため、"
+                    "滞留・破棄につながる。",
+                    "batch.max_bytes を 1,000,000 以下に"
+                    "明示する。1イベント自体が1MBを超える"
+                    "場合は分割が必要。",
+                    VECTOR_AZURE_LOGS + "（batch.max_bytes）／"
+                    + MS_LOGS_INGESTION_LIMIT
+                    + "（1MB/回）／" + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f124_f132_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    outputs = [c for c in comps if c.kind == "output"]
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "output" and name == "gelf":
+            if not (c.get("gelf_short_message_key")
+                    or "").strip():
+                f.append(Finding(
+                    "F124", "high",
+                    "gelf gelf_short_message_key 未設定で"
+                    "全レコードが破棄される",
+                    "gelf_short_message_key を設定しないと、"
+                    "レコードに message / host フィールドが"
+                    "あっても missing short_message key "
+                    "エラーで全件破棄される（5.2.2 実測: "
+                    "未設定では配送0件、log を指定すると"
+                    "配送。gelf_host_key だけでは解消しない）。"
+                    "GELF の必須フィールド short_message の"
+                    "マッピングが無い形で、エラーはログに"
+                    "出るが配送はゼロのままになる。",
+                    "gelf_short_message_key に本文フィールド"
+                    "（log 等）を明示する。host も送るなら "
+                    "gelf_host_key を併せて設定する。",
+                    FLUENT_GELF
+                    + "（gelf_short_message_key）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+            mode = (c.get("mode") or "udp").strip().lower()
+            raw = c.get("packet_size")
+            size = _parse_size_value(raw)
+            if mode == "udp" and size is not None \
+                    and size < 1420 \
+                    and not _is_placeholder(raw):
+                f.append(Finding(
+                    "F125", "medium" if size < 512 else "low",
+                    "gelf packet_size が小さく大きい"
+                    "レコードが破棄される",
+                    f"packet_size={raw}（既定 1,420）。"
+                    "GELF の UDP チャンクは最大128個のため、"
+                    "圧縮後サイズが 128 × packet_size を"
+                    "超えるレコードは message too big で"
+                    "そのレコードだけ破棄される（5.2.2 実測: "
+                    "packet_size=100 で圧縮後約22KBの"
+                    "レコードが破棄、既定では32チャンクで"
+                    "配送）。mode の既定も udp で到達確認は"
+                    "ない。",
+                    "packet_size を既定級（1,420）に戻すか、"
+                    "到達確認が要る経路では mode tcp を使う。",
+                    FLUENT_GELF + "（mode / packet_size）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "udp":
+            def _kb(v):
+                if v is None or _is_placeholder(v):
+                    return None
+                text = str(v).strip()
+                if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text):
+                    return float(text)
+                parsed = _parse_size_value(text)
+                return parsed / 1024 if parsed else None
+            cap = _kb(c.get("buffer_size"))
+            if cap is None:
+                cap = _kb(c.get("chunk_size"))
+            explicit = cap is not None
+            if cap is None:
+                cap = 32.0
+            if cap <= 32:
+                f.append(Finding(
+                    "F126", "medium" if cap < 16 else "low",
+                    "udp 入力の受信上限が小さく大きい"
+                    "データグラムが欠落する",
+                    ("buffer_size / chunk_size 未設定"
+                     "（既定 32KB）" if not explicit
+                     else f"受信上限 {cap:g}KB")
+                    + "。上限を超える JSON データグラムは"
+                    "警告なく欠落する（5.2.2 実測: 既定で"
+                    "40KBのデータグラムは配送0件、"
+                    "buffer_size 64 + chunk_size 64 では"
+                    "全体が配送。単位はバイトではなくKB）。"
+                    "送信側は UDP のためエラーを受け取らない。",
+                    "想定する最大メッセージより大きく "
+                    "buffer_size / chunk_size（KB単位）を"
+                    "設定する。小さいメッセージ前提なら"
+                    "抑制設定に理由を残す。",
+                    FLUENT_UDP_IN
+                    + "（buffer_size / chunk_size）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "http":
+            tag_key = (c.get("tag_key") or "").strip()
+            if tag_key and outputs:
+                wildcard = False
+                for o in outputs:
+                    match = (o.get("match") or "").strip()
+                    if match in ("*", "**") or \
+                            (o.get("match_regex")
+                             or "").strip():
+                        wildcard = True
+                if not wildcard:
+                    f.append(Finding(
+                        "F127", "medium",
+                        "http 入力 tag_key でタグが上書きされ"
+                        "出力に一致しないレコードが消える",
+                        "tag_key=" + tag_key + " を設定すると"
+                        "レコード内のそのキー値でタグが"
+                        "上書きされる。出力側に Match * が"
+                        "ないため、送信側が想定外の値（空・"
+                        "別系統）を入れるとどの出力にも"
+                        "一致せず、201 を返したまま破棄される"
+                        "（5.2.2 実測: Match app.* に対して "
+                        "tag=other.x は 201・配送0件、"
+                        "tag=app.x は配送）。",
+                        "受け皿として Match * の出力（破棄用"
+                        "でも可）を置くか、tag_key を外して"
+                        "入力側 Tag で固定する。",
+                        FLUENT_HTTP_IN + "（tag_key）／"
+                        + OWN_MEASUREMENT_0330,
+                        FLUENT_APPLIES, c.label))
+            raw = c.get("http_server.buffer_max_size",
+                        "buffer_max_size")
+            size = _parse_size_value(raw)
+            if size is not None and size < 65536 \
+                    and not _is_placeholder(raw):
+                f.append(Finding(
+                    "F132", "medium",
+                    "http 入力 buffer_max_size が小さく"
+                    "大きいリクエストが拒否される",
+                    f"buffer_max_size={raw}（{size}バイト）は"
+                    "既定 4M に対して極端に小さい。5.2.2 "
+                    "実測では buffer_max_size=100 で約500Bの"
+                    "JSON が 413・配送0件、既定では 201・"
+                    "配送された。送信側が 413 を無視・再送"
+                    "しない実装だと、そのまま欠落になる。",
+                    "buffer_max_size を既定級（数MB）に戻す"
+                    "か、送信側の最大リクエストより十分"
+                    "大きくする。",
+                    FLUENT_HTTP_IN
+                    + "（buffer_max_size）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name in ("azure_blob",
+                                           "azure_kusto"):
+            src = (FLUENT_AZURE_BLOB if name == "azure_blob"
+                   else FLUENT_AZURE_KUSTO)
+            if _truthy(c.get("delete_on_max_upload_error")
+                       or ""):
+                f.append(Finding(
+                    "F129", "medium",
+                    name + " delete_on_max_upload_error で"
+                    "バッファファイルが削除される",
+                    "delete_on_max_upload_error の既定は "
+                    "false だが、true ではアップロード失敗が"
+                    "上限に達したバッファファイルが削除され、"
+                    "その分のレコードは再送されず消える"
+                    "（公式ヘルプ明記）。宛先障害が長引く"
+                    "ほど、古い分から静かに欠ける。",
+                    "削除より滞留で気づきたいなら "
+                    "delete_on_max_upload_error を外し、"
+                    "buffer_dir の容量と scheduler の失敗を"
+                    "監視する。",
+                    src + "（delete_on_max_upload_error）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+            if name == "azure_kusto":
+                log_key = (c.get("log_key") or "").strip()
+                f.append(Finding(
+                    "F131", "low",
+                    "azure_kusto log_key で送信フィールドが"
+                    "絞られる",
+                    ("log_key 未設定でも既定は log で、"
+                     if not log_key else
+                     "log_key=" + log_key + " で、")
+                    + "そのキーの値だけがイベントペイロード"
+                    "になる（公式ヘルプ既定値確認、--dry-run "
+                    "通過を 5.2.2 実測）。level / host / "
+                    "kubernetes メタデータ等、後から追加された"
+                    "フィールドは配送成功のまま落ちる。",
+                    "送るべき内容がそのキーに全て入っている"
+                    "か確認する。意図的な絞り込みなら抑制"
+                    "設定に理由を残す。",
+                    FLUENT_AZURE_KUSTO + "（log_key）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "chronicle":
+            api = (c.get("api") or "").strip().lower()
+            if api in ("", "legacy"):
+                f.append(Finding(
+                    "F130", "info",
+                    "chronicle api が legacy（廃止予定の"
+                    "Ingestion API）のまま",
+                    "api の既定は legacy で、これは廃止予定の"
+                    "Ingestion API（公式ヘルプ明記、--dry-run "
+                    "通過を 5.2.2 実測）。公式ドキュメント"
+                    "では 2026-10-26 以降にプロビジョニング"
+                    "されたインスタンスでは使えず、"
+                    "2027-07-20 に停止する。移行しないと"
+                    "その時点で全ログが届かなくなる。",
+                    "api chronicle（Chronicle API）への移行を"
+                    "計画する。既に移行済みの環境では抑制"
+                    "設定に理由を残す。",
+                    FLUENT_CHRONICLE + "（api）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+            log_key = (c.get("log_key") or "").strip()
+            if log_key:
+                f.append(Finding(
+                    "F131", "low",
+                    "chronicle log_key で送信フィールドが"
+                    "絞られる",
+                    "log_key=" + log_key + " を指定すると、"
+                    "そのキーの値だけが送信対象になる"
+                    "（公式ヘルプ、--dry-run 通過を 5.2.2 "
+                    "実測）。後から追加されたフィールドは"
+                    "配送成功のまま落ちる。",
+                    "全体送信に戻すか、送るべき内容がその"
+                    "キーに全て入っているか確認する。",
+                    FLUENT_CHRONICLE + "（log_key）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+    # F128: multiple buffering instances of the same azure
+    # output sharing the default buffer key and directory.
+    for plugin, key_prop, default_dir, src in (
+            ("azure_blob", "azure_blob_buffer_key",
+             "/tmp/fluent-bit/azure-blob/", FLUENT_AZURE_BLOB),
+            ("azure_kusto", "azure_kusto_buffer_key",
+             "/tmp/fluent-bit/azure-kusto/",
+             FLUENT_AZURE_KUSTO)):
+        groups = {}
+        for c in outputs:
+            if (c.get("name") or "").strip().lower() != plugin:
+                continue
+            if not _truthy(c.get("buffering_enabled") or ""):
+                continue
+            key = (c.get(key_prop) or "key").strip()
+            buf_dir = (c.get("buffer_dir")
+                       or default_dir).strip()
+            groups.setdefault((key, buf_dir), []).append(c)
+        for (key, buf_dir), members in groups.items():
+            if len(members) >= 2:
+                f.append(Finding(
+                    "F128", "medium",
+                    plugin + " の複数インスタンスが同じ"
+                    "バッファキー／ディレクトリを共有する",
+                    f"buffering_enabled の {plugin} 出力が"
+                    f"{len(members)}個あり、{key_prop}="
+                    + key + "、buffer_dir=" + buf_dir
+                    + " が共通。公式ヘルプは複数インスタンス"
+                    "＋バッファリング時に buffer_key の指定が"
+                    "必要と明記し、既定はどちらも key で"
+                    "buffer_dir も同一既定パスになる。"
+                    "バッファファイルを共有・競合し、片方の"
+                    "ファイルが上書き・誤配送されうる。",
+                    "インスタンスごとに " + key_prop
+                    + " と buffer_dir を分ける。",
+                    src + "（" + key_prop
+                    + " / buffer_dir）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, members[0].label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -8579,6 +9041,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f110_f113_findings(comps))
     f.extend(_f114_f117_findings(comps))
     f.extend(_f118_f123_findings(comps))
+    f.extend(_f124_f132_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

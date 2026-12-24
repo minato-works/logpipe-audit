@@ -7536,3 +7536,240 @@ class Session0230RulesTest(unittest.TestCase):
         for rule in ("V069", "V070", "V071", "V072", "F118",
                      "F119", "F120", "F121", "F122", "F123"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0330RulesTest(unittest.TestCase):
+    """V073-V076 / F124-F132, measured 2026-12-25 on
+    Vector 0.64.0 / Fluent Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def test_v073_mqtt_max_packet_size(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    type: mqtt\n"
+                    "    inputs: [in]\n    host: broker\n"
+                    "    topic: logs/app\n"
+                    "    encoding:\n      codec: json\n"
+                    + extra)
+        self.assertEqual(self._sev(self._vec(cfg("")),
+                                   "V073"), ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    max_packet_size: 100\n")), "V073"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    max_packet_size: 1048576\n")), "V073"), [])
+
+    def test_v074_mqtt_retain_static_topic(self):
+        def cfg(topic, extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    type: mqtt\n"
+                    "    inputs: [in]\n    host: broker\n"
+                    f"    topic: {topic}\n"
+                    "    encoding:\n      codec: json\n"
+                    "    max_packet_size: 1048576\n" + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "logs/app", "    retain: true\n")), "V074"),
+            ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "'logs/{{ host }}'", "    retain: true\n")),
+            "V074"), [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "logs/app", "")), "V074"), [])
+
+    def test_v075_websocket_server_buffering(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n"
+                    "    type: websocket_server\n"
+                    "    inputs: [in]\n"
+                    "    address: 127.0.0.1:8080\n"
+                    "    encoding:\n      codec: json\n"
+                    + extra)
+        self.assertEqual(self._sev(self._vec(cfg("")),
+                                   "V075"), ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    message_buffering:\n"
+            "      max_events: 100\n")), "V075"), [])
+
+    def test_v076_azure_logs_batch(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n"
+                    "    type: azure_logs_ingestion\n"
+                    "    inputs: [in]\n"
+                    "    endpoint: https://example.ingest."
+                    "monitor.azure.com\n"
+                    "    dcr_immutable_id: dcr-x\n"
+                    "    stream_name: Custom-App_CL\n"
+                    "    auth:\n"
+                    "      azure_credential_kind: azure_cli\n"
+                    + extra)
+        self.assertEqual(self._sev(self._vec(cfg("")),
+                                   "V076"), ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    batch:\n      max_bytes: 10485760\n")),
+            "V076"), ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    batch:\n      max_bytes: 900000\n")),
+            "V076"), [])
+
+    def test_f124_gelf_short_message_key(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name gelf\n    Match *\n"
+                    "    Host graylog\n    Port 12201\n"
+                    + extra)
+        self.assertEqual(self._sev(self._fb(cfg("")),
+                                   "F124"), ["high"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Gelf_Host_Key hostname\n")), "F124"),
+            ["high"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Gelf_Short_Message_Key log\n")), "F124"),
+            [])
+
+    def test_f125_gelf_packet_size(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name gelf\n    Match *\n"
+                    "    Host graylog\n    Port 12201\n"
+                    "    Gelf_Short_Message_Key log\n"
+                    + extra)
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Packet_Size 100\n")), "F125"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Packet_Size 1000\n")), "F125"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Mode tcp\n    Packet_Size 100\n")),
+            "F125"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")),
+                                   "F125"), [])
+
+    def test_f126_udp_input_cap(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name udp\n"
+                    "    Listen 127.0.0.1\n    Port 5170\n"
+                    + extra
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg("")),
+                                   "F126"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Size 8\n")), "F126"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Size 64\n    Chunk_Size 64\n")),
+            "F126"), [])
+
+    def test_f127_http_tag_key(self):
+        def cfg(match):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name http\n"
+                    "    Listen 127.0.0.1\n    Port 9880\n"
+                    "    Tag_Key tag\n"
+                    "[OUTPUT]\n    Name stdout\n"
+                    f"    Match {match}\n")
+        self.assertEqual(self._sev(self._fb(cfg("app.*")),
+                                   "F127"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg("*")),
+                                   "F127"), [])
+
+    def test_f128_azure_buffer_key_collision(self):
+        def out(container, extra):
+            return ("[OUTPUT]\n    Name azure_blob\n"
+                    "    Match *\n"
+                    "    Account_Name acct\n"
+                    f"    Container_Name {container}\n"
+                    "    Buffering_Enabled true\n" + extra)
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n")
+        self.assertEqual(self._sev(self._fb(
+            base + out("c1", "") + out("c2", "")), "F128"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + out("c1", "    Azure_Blob_Buffer_Key a\n")
+            + out("c2", "    Azure_Blob_Buffer_Key b\n")),
+            "F128"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + out("c1", "")), "F128"), [])
+
+    def test_f129_delete_on_max_upload_error(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name azure_blob\n"
+                    "    Match *\n    Account_Name acct\n"
+                    "    Container_Name c1\n" + extra)
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Delete_On_Max_Upload_Error true\n")),
+            "F129"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg("")),
+                                   "F129"), [])
+
+    def test_f130_chronicle_legacy_api(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name chronicle\n"
+                    "    Match *\n    Project_Id p\n"
+                    "    Customer_Id c\n    Log_Type t\n"
+                    + extra)
+        self.assertEqual(self._sev(self._fb(cfg("")),
+                                   "F130"), ["info"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Api legacy\n")), "F130"), ["info"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Api chronicle\n")), "F130"), [])
+
+    def test_f131_kusto_chronicle_log_key(self):
+        kusto = ("[SERVICE]\n    Flush 1\n"
+                 "[INPUT]\n    Name dummy\n    Tag app\n"
+                 "[OUTPUT]\n    Name azure_kusto\n"
+                 "    Match *\n    Database_Name db\n"
+                 "    Table_Name tbl\n")
+        self.assertEqual(self._sev(self._fb(kusto), "F131"),
+                         ["low"])
+        chronicle = ("[SERVICE]\n    Flush 1\n"
+                     "[INPUT]\n    Name dummy\n    Tag app\n"
+                     "[OUTPUT]\n    Name chronicle\n"
+                     "    Match *\n    Api chronicle\n")
+        self.assertEqual(self._sev(self._fb(chronicle),
+                                   "F131"), [])
+        self.assertEqual(self._sev(self._fb(
+            chronicle + "    Log_Key log\n"), "F131"),
+            ["low"])
+
+    def test_f132_http_buffer_max_size(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name http\n"
+                    "    Listen 127.0.0.1\n    Port 9880\n"
+                    + extra
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Max_Size 100\n")), "F132"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Max_Size 4M\n")), "F132"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")),
+                                   "F132"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V073", "V074", "V075", "V076", "F124",
+                     "F125", "F126", "F127", "F128", "F129",
+                     "F130", "F131", "F132"):
+            self.assertIn(rule, KNOWN_RULES)
