@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（119件＋G001/G002）
+## ルール（122件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -260,7 +260,18 @@ V044 throttle の key_field（裸の文字列 `key_field: level` はフィール
 V045 reduce の粗い group_by（空・分類項目だけ＋merge_strategies.message
 無しでは窓内の別イベントが1件に畳まれ message は先頭分のみ、数値は合算。
 10件→1件を0.64.0実測。concat 等の保持戦略・識別子キー・明示 discard は
-無指摘）
+無指摘） /
+V046 request.rate_limit_num / rate_limit_duration_secs = 0（validate を
+通過したうえで起動時にレートリミッタの assertion で panic し配送0件、
+0.64.0実測。concurrency・batch・backoff 系の 0 は validate が拒否する
+ためここだけ素通り、medium） /
+V047 request.timeout_secs = 0（validate 通過、全リクエスト即時タイム
+アウトで配送0件・無限リトライ滞留、有限リトライ併用で即時破棄。
+「タイムアウト無効」のつもりの 0 が典型、0.64.0実測、high） /
+V048 fingerprint lines 2以上（checksum フィンガープリントが作れる行数に
+達するまでファイルは一切読まれず、ローテーション・削除で全欠落。
+lines=5 で3行ファイル配送0件・6行で全量を0.64.0実測。10以上 medium、
+他 low。kubernetes_logs の fingerprint_lines は未実測で一段下げ）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -458,7 +469,8 @@ F073 s3 retry_exhausted_action（5.0.7以降。既定 quarantine は隔離保存
 だが delete は枯渇チャンクを恒久削除し削除専用ログも無い。5.2.2実測。
 no_retries/0 併用 high、Retry_Limit 小 medium、他 low。leave 等の不正値
 は --dry-run を通って実起動で初期化失敗し high。有限
-quarantine_dir_limit_size は上限到達後削除に切り替わり low） /
+quarantine_dir_limit_size は上限到達後、新規枯渇分が削除に切り替わり
+low、上限1バイトで初回から削除を実測） /
 F074 throttle フィルタの共有枠（制限はタグ単位でなくインスタンス単位で
 Match 全タグが1枠を奪い合う。5.2.2実測で app.a/app.b 各40件が Match *
 throttle Rate 5 で合計25件・警告なし、タグ別では50件。広域 Match low、

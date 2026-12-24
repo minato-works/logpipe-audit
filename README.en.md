@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (119 + G001/G002)
+## Rules (122 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -350,7 +350,20 @@ V045 reduce with a coarse `group_by` (empty or classification-only, with
 no `merge_strategies.message`: distinct events in the window fold into
 one carrying only the first message, numbers summed; 10 into 1 measured
 on 0.64.0; preserving strategies, identifying keys and explicit
-`discard` are not flagged).
+`discard` are not flagged) /
+V046 `request.rate_limit_num` / `request.rate_limit_duration_secs` = 0
+(passes validate, then panics at startup in the rate limiter assertion
+and delivers nothing, measured on 0.64.0; concurrency/batch/backoff
+zeros are rejected by validate, so only these slip through, medium) /
+V047 `request.timeout_secs = 0` (passes validate; every request times
+out immediately, 0 delivered, endless retry stall, immediate discard
+with a finite retry budget; the classic "0 means no timeout" mistake,
+measured on 0.64.0, high) /
+V048 fingerprint `lines` >= 2 (a file is not read at all until it has
+enough lines for a checksum fingerprint, so rotation/deletion before
+that loses it whole; lines=5 delivered 0 from a 3-line file and all 6
+at 6 lines, measured on 0.64.0; medium at >=10, otherwise low;
+kubernetes_logs `fingerprint_lines` is unmeasured, one notch lower).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -580,8 +593,9 @@ the chunk, `delete` permanently removes it on retry exhaustion with no
 delete-specific log line, measured on 5.2.2; high with
 `no_retries`/0, medium with a small `Retry_Limit`, otherwise low;
 invalid values such as `leave` pass `--dry-run` but fail plugin init at
-startup, high; a finite `quarantine_dir_limit_size` switches back to
-deletion at the limit, low) /
+startup, high; a finite `quarantine_dir_limit_size` switches newly
+exhausted chunks back to deletion at the limit, low; measured deleting
+from the first chunk at a 1-byte limit) /
 F074 throttle filter shared budget (the limit is per filter instance,
 not per tag, so every matched tag competes for one bucket; measured on
 5.2.2: app.a/app.b 40 each behind one `Match *` throttle at Rate 5

@@ -10,6 +10,17 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rules V046–V048: `request.rate_limit_num` /
+  `request.rate_limit_duration_secs` = 0 pass `vector validate` and
+  then panic at startup in the rate limiter (measured), while
+  concurrency/batch/backoff zeros are rejected by validate;
+  `request.timeout_secs = 0` passes validate and times every
+  request out immediately with 0 delivered (measured);
+  fingerprint `lines` >= 2 leaves short files unread until they
+  grow, losing them whole on rotation (measured: 3-line file
+  delivered 0 at lines=5). F073 quarantine-limit wording now
+  measured (a 1-byte limit deletes from the first exhausted
+  chunk, with a warn line).
 - Vector rules V035–V045: dedupe empty/coarse match keys, sample
   ratio-field fallback, route signal coverage and destination typos,
   wildcard-relaxed unmatched input, tag-cardinality drop, Lua emit

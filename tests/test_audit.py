@@ -5386,3 +5386,81 @@ class TestSession0830Rules(unittest.TestCase):
             "    Retry_Limit 5\n")
         self.assertEqual(self._sev(f, "F074"), [])
         self.assertNotEqual(self._sev(f, "F051"), [])
+
+
+class TestSession0930Rules(unittest.TestCase):
+    """V046/V047/V048 + F073 wording, measured 2026-12-24.
+
+    Vector 0.64.0: rate_limit_num=0 / rate_limit_duration_secs=0
+    pass validate then panic at startup; timeout_secs=0 passes
+    validate and delivers 0 (immediate timeout, endless retry);
+    concurrency/batch/backoff zeros are rejected by validate.
+    fingerprinting checksum lines=5: 3-line file -> 0 delivered,
+    6 lines -> 6. Fluent Bit 5.2.2: quarantine_dir_limit_size=1
+    deleted the first exhausted chunk with a warn line.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _sink(self, request_lines):
+        return ("[sources.in]\ntype = \"demo_logs\"\n"
+                "[sinks.out]\ntype = \"http\"\n"
+                "inputs = [\"in\"]\n"
+                "uri = \"http://127.0.0.1:9/\"\n"
+                "encoding.codec = \"json\"\n"
+                "acknowledgements.enabled = true\n"
+                "[sinks.out.request]\n" + request_lines)
+
+    def test_v046_rate_limit_zero_medium(self):
+        f = self._vec(self._sink("rate_limit_num = 0\n"))
+        self.assertEqual(self._sev(f, "V046"), ["medium"])
+        f = self._vec(self._sink("rate_limit_duration_secs = 0\n"))
+        self.assertEqual(self._sev(f, "V046"), ["medium"])
+
+    def test_v046_rate_limit_positive_no_finding(self):
+        f = self._vec(self._sink(
+            "rate_limit_num = 100\nrate_limit_duration_secs = 1\n"))
+        self.assertEqual(self._sev(f, "V046"), [])
+
+    def test_v047_timeout_zero_high(self):
+        f = self._vec(self._sink("timeout_secs = 0\n"))
+        self.assertEqual(self._sev(f, "V047"), ["high"])
+        f = self._vec(self._sink("timeout_secs = 60\n"))
+        self.assertEqual(self._sev(f, "V047"), [])
+
+    def test_v048_fingerprint_lines(self):
+        base = ("[sources.in]\ntype = \"file\"\n"
+                "include = [\"/var/log/app.log\"]\n"
+                "[sources.in.fingerprinting]\n"
+                "strategy = \"checksum\"\nlines = %d\n"
+                "[sinks.out]\ntype = \"console\"\n"
+                "inputs = [\"in\"]\nencoding.codec = \"json\"\n")
+        self.assertEqual(self._sev(self._vec(base % 5), "V048"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(base % 20), "V048"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(base % 1), "V048"), [])
+
+    def test_v048_device_strategy_exempt(self):
+        f = self._vec(
+            "[sources.in]\ntype = \"file\"\n"
+            "include = [\"/var/log/app.log\"]\n"
+            "[sources.in.fingerprinting]\n"
+            "strategy = \"device_and_inode\"\nlines = 5\n"
+            "[sinks.out]\ntype = \"console\"\n"
+            "inputs = [\"in\"]\nencoding.codec = \"json\"\n")
+        self.assertEqual(self._sev(f, "V048"), [])
+
+    def test_f073_quarantine_limit_low(self):
+        from logpipe_audit.audit import audit_fluent_bit
+        f = audit_fluent_bit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "[OUTPUT]\n    Name s3\n    Match *\n"
+            "    bucket b\n    region us-east-1\n"
+            "    quarantine_dir_limit_size 1G\n")
+        self.assertEqual(self._sev(f, "F073"), ["low"])

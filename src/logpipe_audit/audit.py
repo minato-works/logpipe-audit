@@ -187,13 +187,35 @@ OWN_MEASUREMENT_0730 = ("自社実測（2026-12-24、Vector 0.64.0 / "
 # but fails plugin init at real startup.
 OWN_MEASUREMENT_0830 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
                         "実バイナリ再現）")
+# Measured 2026-12-24 (09:30 session). Vector 0.64.0 zero-value
+# matrix: request.concurrency=0, batch.max_events/max_bytes/
+# timeout_secs=0, retry_initial_backoff_secs=0 and
+# retry_max_duration_secs=0 are all rejected by validate (exit
+# 78), but request.rate_limit_num=0 and
+# request.rate_limit_duration_secs=0 pass validate and then
+# panic at startup (tower rate limiter assertion num > 0 /
+# per.as_nanos() > 0), and request.timeout_secs=0 passes
+# validate and makes every request time out immediately
+# (0 delivered, retries forever, shutdown hangs). file source
+# fingerprinting checksum lines=5: a 3-line file delivered 0
+# with a WARN "ignoring file too small to fingerprint"; at 6
+# lines all 6 arrived; lines=1 control delivered 3/3.
+# Fluent Bit 5.2.2 s3 quarantine_dir_limit_size=1: the first
+# retry-exhausted chunk was deleted instead of quarantined
+# ("quarantine limit reached, deleting retry-exhausted chunk"
+# warn), while limit 0 quarantined an 8192B chunk. rate_gate
+# on tail (max_records 10, rate_window 10s, pause ~6s) with
+# rotation + old-file deletion during the pause still
+# delivered 160/160, so F072 is NOT extended to tail.
+OWN_MEASUREMENT_0930 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 FLUENT_RATE_GATE = ("https://docs.fluentbit.io/manual/administration/"
                     "backpressure")
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 46)]
+    [f"V{i:03d}" for i in range(1, 49)]
     + [f"F{i:03d}" for i in range(1, 75)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
@@ -2562,6 +2584,90 @@ def _v017_findings(c: Component, debug_sink: bool,
         VECTOR_APPLIES, c.label)]
 
 
+def _v046_v047_findings(c: Component, debug_sink: bool,
+                        inherited: bool) -> list[Finding]:
+    """Request zero values that pass validate (measured 0.64.0).
+
+    The validate matrix rejected concurrency=0, batch zeros and
+    retry backoff zeros, but rate_limit_num=0 /
+    rate_limit_duration_secs=0 pass validate and panic at
+    startup inside the tower rate limiter, and timeout_secs=0
+    passes validate and times every request out immediately.
+    """
+    downgrade = "info" if (debug_sink or inherited) else None
+    f: list[Finding] = []
+    for key in ("request.rate_limit_num",
+                "request.rate_limit_duration_secs"):
+        raw = c.get(key)
+        if raw is None:
+            continue
+        if _is_placeholder(raw):
+            f.append(Finding(
+                "V046", "info", key + " はプレースホルダ",
+                "実効値不明。0 だと vector validate を通過した"
+                "うえで起動時に panic する（0.64.0 実測）ため、"
+                "展開後の値を確認すること。",
+                "展開後の値が 0 でないか確認する。",
+                VECTOR_REQUEST + "（rate_limit）／"
+                + OWN_MEASUREMENT_0930,
+                VECTOR_APPLIES, c.label))
+            continue
+        if _to_float(raw) == 0:
+            f.append(Finding(
+                "V046", downgrade or "medium",
+                key + " = 0（validate 通過後に起動時 panic）",
+                key + "=0 は vector validate を通過するが、"
+                "実起動でレートリミッタの assertion"
+                "（num > 0 / per.as_nanos() > 0）に触れて "
+                "panic し、プロセスが落ちる（0.64.0 実測、"
+                "配送0件）。CI の validate が緑でも本番で"
+                "起動しない／再起動ループになる。対照的に "
+                "concurrency=0 や batch 系・backoff 系の 0 は "
+                "validate が拒否する（実測）ため、ここだけが"
+                "素通りする。",
+                "0 を外す（既定は rate_limit_num 実質無制限・"
+                "duration 1秒）。制限したい場合は正の値を"
+                "明示する。",
+                VECTOR_REQUEST + "（rate_limit_num / "
+                "rate_limit_duration_secs）／"
+                + OWN_MEASUREMENT_0930,
+                VECTOR_APPLIES, c.label))
+    raw = c.get("request.timeout_secs")
+    if raw is not None:
+        if _is_placeholder(raw):
+            f.append(Finding(
+                "V047", "info",
+                "request.timeout_secs はプレースホルダ",
+                "実効値不明。0 だと全リクエストが即時"
+                "タイムアウトして配送ゼロになる（0.64.0 "
+                "実測）ため、展開後の値を確認すること。",
+                "展開後の値が 0 でないか確認する。",
+                VECTOR_REQUEST + "（timeout_secs）／"
+                + OWN_MEASUREMENT_0930,
+                VECTOR_APPLIES, c.label))
+        elif _to_float(raw) == 0:
+            f.append(Finding(
+                "V047", downgrade or "high",
+                "request.timeout_secs = 0（全リクエスト即時"
+                "タイムアウト）",
+                "request.timeout_secs=0 は vector validate を"
+                "通過するが、全リクエストが即時にタイム"
+                "アウト扱いになる（0.64.0 実測: 即応答する"
+                "ローカル宛でも配送0件、Request timed out "
+                "警告を繰り返しながら既定の実質無限リトライ"
+                "で滞留し、正常終了も完了しなかった）。"
+                "有限の retry_attempts や retry_strategy "
+                "none と併用すれば即時破棄に直結する（V017）。"
+                "「タイムアウト無効」のつもりで 0 を書く"
+                "事故が典型で、正当な用途はない。",
+                "0 を外す（既定60秒）か、宛先の応答時間に"
+                "見合う正の値を設定する。",
+                VECTOR_REQUEST + "（timeout_secs）／"
+                + OWN_MEASUREMENT_0930,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
 # Sink options documented (or measured) as event-field templates.
 # A missing field drops the event, except loki/gcp labels.* where the
 # event is delivered without the label (measured 0.64.0 for loki).
@@ -3843,6 +3949,73 @@ def _audit_vector_components(comps, global_ack: bool,
                     "acknowledgements.enabled = true を有効化する。",
                     OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
             if stype in ("file", "kubernetes_logs"):
+                # V048: checksum fingerprint needs `lines` lines
+                # before a file is read at all (measured 0.64.0:
+                # lines=5, 3-line file -> 0 delivered; 6 lines
+                # -> all 6). kubernetes_logs spells it
+                # fingerprint_lines and cannot be measured
+                # without a cluster, so it is one notch lower.
+                if stype == "file":
+                    fp_raw = c.get("fingerprinting.lines")
+                    fp_strategy = (c.get("fingerprinting.strategy")
+                                   or "checksum").strip().lower()
+                    fp_measured = fp_strategy == "checksum"
+                else:
+                    fp_raw = c.get("fingerprint_lines")
+                    fp_measured = False
+                if fp_raw is not None and (
+                        stype == "kubernetes_logs" or fp_measured):
+                    fp_lines = _to_float(fp_raw)
+                    if _is_placeholder(fp_raw):
+                        f.append(Finding(
+                            "V048", "info",
+                            "fingerprint の lines はプレースホルダ",
+                            "実効値不明。2以上だと行数が足りない"
+                            "ファイルが一切読まれない（0.64.0 "
+                            "実測）ため、展開後の値を確認する"
+                            "こと。",
+                            "展開後の値を確認する。",
+                            VECTOR_FILE_SOURCE
+                            + "（fingerprinting）／"
+                            + OWN_MEASUREMENT_0930,
+                            VECTOR_APPLIES, c.label))
+                    elif fp_lines is not None and fp_lines >= 2:
+                        if stype == "file":
+                            sev = ("medium" if fp_lines >= 10
+                                   else "low")
+                            note = ("0.64.0 実測: lines=5 で"
+                                    "3行ファイルは配送0件"
+                                    "（WARN: ignoring file too "
+                                    "small to fingerprint）、"
+                                    "6行で全量配送。")
+                        else:
+                            sev = ("low" if fp_lines >= 10
+                                   else "info")
+                            note = ("kubernetes_logs の "
+                                    "fingerprint_lines は同機構と"
+                                    "みられるが、クラスタ必須の"
+                                    "ため未実測。")
+                        f.append(Finding(
+                            "V048", sev,
+                            "fingerprint lines が2以上"
+                            "（短いファイルは一切読まれない）",
+                            f"fingerprint lines={fp_lines:g}。"
+                            "checksum フィンガープリントが作れる"
+                            "行数に達するまでファイルは読まれ"
+                            "ず、その前にローテーション・削除"
+                            "されれば全欠落する。低頻度ログや"
+                            "短命ジョブのログほど該当する。"
+                            + note,
+                            "共通ヘッダ対策など意図がある場合"
+                            "を除き lines=1（既定）に戻す。"
+                            "意図的なら短いファイルの欠落を"
+                            "許容する設計として記録して抑制"
+                            "する。",
+                            VECTOR_FILE_SOURCE
+                            + "（fingerprinting / "
+                            "fingerprint_lines）／"
+                            + OWN_MEASUREMENT_0930,
+                            VECTOR_APPLIES, c.label))
                 raw_io = c.get("ignore_older_secs", "ignore_older")
                 io = _to_float(raw_io)
                 if raw_io is not None and (_is_placeholder(raw_io)
@@ -4296,6 +4469,7 @@ def _audit_vector_components(comps, global_ack: bool,
         f.extend(_v017_findings(c, debug_sink, inherited))
         f.extend(_v033_findings(c, comps))
         f.extend(_v034_findings(c, sink_type, debug_sink))
+        f.extend(_v046_v047_findings(c, debug_sink, inherited))
         f.extend(_v018_findings(c, comps, debug_sink, inherited))
         if sink_type in ("elasticsearch", "opensearch"):
             rrp = c.get("request_retry_partial")
@@ -6499,8 +6673,11 @@ def _audit_fluent_components(comps) -> list[Finding]:
     # An invalid value such as leave passes --dry-run but fails
     # plugin init at startup (measured). A finite
     # quarantine_dir_limit_size turns quarantine back into
-    # deletion once the limit is reached (official docs/source;
-    # not measured). Unset alone is not flagged.
+    # deletion for newly exhausted chunks once the limit is
+    # reached (official docs; measured 2026-12-24: limit 1
+    # deleted the first chunk with a warn line, existing
+    # quarantined files are not evicted). Unset alone is not
+    # flagged.
     for c in outputs:
         if (c.get("name") or "").lower() != "s3":
             continue
@@ -6584,7 +6761,10 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "quarantine（既定）でも "
                     "quarantine_dir_limit_size に到達すると、"
                     "新規の枯渇チャンクは隔離されず削除される"
-                    "（公式ドキュメント／ソース。実測は未実施）。"
+                    "（公式ドキュメント明記。5.2.2 実測でも"
+                    "上限1バイトで初回チャンクから削除され、"
+                    "quarantine limit reached の warn が出た。"
+                    "既存の隔離分は追い出されない）。"
                     "「quarantine だから安全」と思っていると、"
                     "長期障害の後半で静かに削除へ切り替わる。"
                     "store_dir が /tmp 配下（既定 "
