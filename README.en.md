@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (141 + G001/G002)
+## Rules (144 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -679,7 +679,18 @@ F086 multiline parser `Flush_Timeout` huge (the last group is
 held, not delivered even on shutdown flush, and permanently
 lost after SIGKILL + restart; >=60s low, >=300s medium;
 audits classic `[MULTILINE_PARSER]`, YAML `multiline_parsers:`,
-and `Parsers_File` targets; measured on 5.2.2).
+and `Parsers_File` targets; measured on 5.2.2) /
+F087 parser `Time_Key` / `Types` naming a field the regex never
+captures (a `Time_Key` typo silently keeps collection time on every
+record, medium; an absent `Types` field is a silent no-op, low;
+measured on 5.2.2) /
+F088 parser `Types` integer/float conversion failure (silently
+becomes 0 / 0.0, indistinguishable from a real zero, low; bool
+failure warns and keeps the string, so it is not flagged; measured
+on 5.2.2) /
+F089 parser `Skip_Empty_Values` (defaults On, so empty captures
+vanish and "empty" vs "absent" is indistinguishable; unset info,
+explicit On low, Off clean; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

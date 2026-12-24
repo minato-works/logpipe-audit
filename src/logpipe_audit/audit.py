@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 56)]
-    + [f"F{i:03d}" for i in range(1, 87)]
+    + [f"F{i:03d}" for i in range(1, 90)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -2243,7 +2243,7 @@ def _v008_finding(component: str = "") -> Finding:
 # reduce: an idle group flushes when expire_after_ms (default 30000)
 # elapses, but a group that keeps receiving events never expires.
 # Only max_events / end_every_period_ms bound a hot group. Measured
-# 2026-12-22 on Vector 0.64.0 (docs/pipewatch-session-20261222-1430.md):
+# 2026-12-22 on Vector 0.64.0 (docs/logpipe-audit-session-20261222-1430.md):
 # default idle flush at 30.3s; hot group (1 event/s, expire 2s) did not
 # flush for 8s; pending group lost on SIGKILL, flushed on SIGTERM;
 # ends_when never true still flushed on expiry.
@@ -5030,6 +5030,191 @@ def _f086_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 18:30 session rules (F087-F089) ---
+# Measured on Fluent Bit 5.2.2 (tail + custom regex [PARSER]
+# via Parsers_File, parser filter, file output):
+# - Time_Key naming a capture the Regex does not produce
+#   (Time_Key time vs capture ts): no warning at all, the
+#   record timestamp silently stays collection time and ts
+#   remains a plain string; with the correct Time_Key the
+#   2020 log timestamp was promoted as expected.
+# - Types naming a field absent from the captures: silent
+#   no-op, no warning.
+# - Types integer/float conversion failure (code=abc,
+#   ratio=abc): silently becomes 0 / 0.0 with no warning,
+#   indistinguishable from a real zero. bool failure is
+#   different: it warns ("cast error. save as string") and
+#   keeps the string, so bool-only Types is not flagged.
+# - Skip_Empty_Values defaults to On (official docs): an
+#   empty capture (user=) is removed from the record, so
+#   "empty" and "absent" become indistinguishable; Off
+#   keeps "". Time_Keep also defaults Off (the time field
+#   is removed after promotion) but that is the documented
+#   promotion path, so it is not ruled on its own.
+OWN_MEASUREMENT_1830 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_CONFIGURING_PARSER = (
+    "https://docs.fluentbit.io/manual/data-pipeline/parsers/"
+    "configuring-parser")
+
+
+def _parser_captures(regex):
+    return set(re.findall(r"\(\?<([A-Za-z_][\w]*)>", regex)) | \
+        set(re.findall(r"\(\?P<([A-Za-z_][\w]*)>", regex))
+
+
+def _types_entries(raw):
+    entries = []
+    for tok in re.split(r"[\s,]+", str(raw).strip()):
+        if ":" in tok:
+            field, _, typ = tok.partition(":")
+            if field:
+                entries.append((field.strip(chr(34) + chr(39)),
+                                typ.strip(chr(34) + chr(39)).lower()))
+    return entries
+
+
+def _f087_f089_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "parser":
+            continue
+        fmt = (c.get("format") or "").strip().lower()
+        regex = c.get("regex") or ""
+        captures = None
+        if regex and not _is_placeholder(regex) and \
+                fmt in ("", "regex"):
+            captures = _parser_captures(regex)
+        types_raw = c.get("types")
+        # F087: Time_Key / Types referencing a field the
+        # regex never captures -- statically decidable, and
+        # the binary stays silent (measured).
+        if captures is not None:
+            time_key = (c.get("time_key") or "").strip().strip(chr(34) + chr(39))
+            decode = c.get("decode_field_as") or ""
+            if time_key and not _is_placeholder(time_key) and \
+                    time_key not in captures and \
+                    time_key not in decode.split():
+                f.append(Finding(
+                    "F087", "medium",
+                    "パーサ Time_Key が Regex のキャプチャに無い",
+                    f"Time_Key={time_key} だが Regex の名前付き"
+                    f"キャプチャは {sorted(captures) or 'なし'}。"
+                    "一致するフィールドが無いため時刻は一切抽出"
+                    "されず、警告なしに収集時刻が使われ続ける"
+                    "（5.2.2 実測: Time_Key の綴り違いで2020年の"
+                    "ログ時刻が現在時刻に化けた）。見た目は正常"
+                    "なまま全レコードの時刻がずれる。",
+                    "Time_Key を Regex のキャプチャ名に合わせる"
+                    "（またはキャプチャ名を Time_Key に合わせる）。",
+                    FLUENT_CONFIGURING_PARSER + "（time_key）／"
+                    + OWN_MEASUREMENT_1830,
+                    FLUENT_APPLIES, c.label))
+            if types_raw and not _is_placeholder(types_raw):
+                absent = [fld for fld, _ in _types_entries(types_raw)
+                          if fld not in captures]
+                if absent:
+                    f.append(Finding(
+                        "F087", "low",
+                        "パーサ Types の対象フィールドが"
+                        "キャプチャに無い",
+                        f"Types の {', '.join(absent)} は Regex の"
+                        "名前付きキャプチャに無く、型変換は警告"
+                        "なしに何もしない（5.2.2 実測）。下流は"
+                        "文字列のまま受け取るか、フィールド自体"
+                        "が欠落する。",
+                        "Types のフィールド名をキャプチャ名に"
+                        "合わせるか、不要なら Types から外す。",
+                        FLUENT_CONFIGURING_PARSER + "（types）／"
+                        + OWN_MEASUREMENT_1830,
+                        FLUENT_APPLIES, c.label))
+        # F088: Types integer/float conversion failure is
+        # silently 0 / 0.0 (measured); bool warns instead.
+        if types_raw:
+            if _is_placeholder(types_raw):
+                f.append(Finding(
+                    "F088", "info",
+                    "パーサ Types はプレースホルダ",
+                    "Types はプレースホルダで実効値不明。"
+                    "integer/float 変換に展開される場合、変換"
+                    "不能値は警告なしに 0 になる（5.2.2 実測）。"
+                    "展開後の値を確認すること。",
+                    "展開後の Types と、変換不能値が来た場合の"
+                    "扱い（0 化）を確認する。",
+                    FLUENT_CONFIGURING_PARSER + "（types）／"
+                    + OWN_MEASUREMENT_1830,
+                    FLUENT_APPLIES, c.label))
+            else:
+                numeric = [f"{fld}:{typ}"
+                           for fld, typ in _types_entries(types_raw)
+                           if typ in ("integer", "float")]
+                if numeric:
+                    f.append(Finding(
+                        "F088", "low",
+                        "パーサ Types の数値変換失敗は警告なしに"
+                        "0になる",
+                        f"Types {', '.join(numeric)}: 変換不能な"
+                        "値（例 code=abc、nginx の '-' 等）は"
+                        "警告なしに 0 / 0.0 になり、本物の 0 と"
+                        "区別できない（5.2.2 実測。bool 変換失敗"
+                        "は警告して文字列を保持する点が異なる）。"
+                        "集計・課金・アラート閾値が静かに狂う。",
+                        "変換不能値が来うるフィールドは Types を"
+                        "外して文字列で受け、下流で検証するか、"
+                        "0 化を仕様として明記する。",
+                        FLUENT_CONFIGURING_PARSER + "（types）／"
+                        + OWN_MEASUREMENT_1830,
+                        FLUENT_APPLIES, c.label))
+        # F089: Skip_Empty_Values defaults On; empty captures
+        # vanish from the record (measured).
+        skip = c.get("skip_empty_values")
+        if skip is None:
+            f.append(Finding(
+                "F089", "info",
+                "パーサ Skip_Empty_Values 未指定（既定 On で"
+                "空フィールドが消える）",
+                "Skip_Empty_Values の既定は On（公式）で、空の"
+                "キャプチャ（user= 等）はレコードから除去され、"
+                "「空」と「欠落」が区別できなくなる（5.2.2 "
+                "実測。Off では空文字列が残る）。下流のスキーマ"
+                "や grep Regex がフィールド存在を前提にすると"
+                "静かに外れる。",
+                "空と欠落を区別したいなら Skip_Empty_Values "
+                "Off を明示する。区別不要なら On を明示して"
+                "意図を残す。",
+                FLUENT_CONFIGURING_PARSER
+                + "（skip_empty_values）／" + OWN_MEASUREMENT_1830,
+                FLUENT_APPLIES, c.label))
+        elif _is_placeholder(skip):
+            f.append(Finding(
+                "F089", "info",
+                "パーサ Skip_Empty_Values はプレースホルダ",
+                "Skip_Empty_Values はプレースホルダで実効値"
+                "不明。On に展開されると空キャプチャがレコード"
+                "から消える（既定も On、5.2.2 実測）。",
+                "展開後の値を確認し、空と欠落の区別が要るなら"
+                "Off にする。",
+                FLUENT_CONFIGURING_PARSER
+                + "（skip_empty_values）／" + OWN_MEASUREMENT_1830,
+                FLUENT_APPLIES, c.label))
+        elif _truthy(skip):
+            f.append(Finding(
+                "F089", "low",
+                "パーサ Skip_Empty_Values On（空フィールドが"
+                "消える）",
+                "Skip_Empty_Values On では空のキャプチャ"
+                "（user= 等）がレコードから除去され、「空」と"
+                "「欠落」が区別できなくなる（5.2.2 実測）。"
+                "意図的なら問題ないが、下流がフィールド存在を"
+                "前提にすると静かに外れる。",
+                "空と欠落を区別したいなら Off にする。"
+                "意図的なら抑制設定に理由を残す。",
+                FLUENT_CONFIGURING_PARSER
+                + "（skip_empty_values）／" + OWN_MEASUREMENT_1830,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -6139,6 +6324,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f082_f083_findings(comps))
     f.extend(_f084_f085_findings(comps))
     f.extend(_f086_findings(comps))
+    f.extend(_f087_f089_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -9444,7 +9630,7 @@ _FLUENT_OPERATOR_CRD = re.compile(
 
 def _unknown_kind_finding(text: str) -> Finding:
     # A Fluent Operator CRD is a recognized Fluent Bit configuration
-    # shape that Pipewatch does not parse yet. Reporting it as a mere
+    # shape that logpipe-audit does not parse yet. Reporting it as a mere
     # info G001 would let CI pass on a completely unaudited config --
     # the false-assurance failure G002 exists to prevent.
     if _FLUENT_OPERATOR_CRD.search(text):
@@ -9455,11 +9641,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "Pipewatch 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
     return Finding("G001", "info", "設定種別を判定できない",
                    "Vector / Fluent Bit の特徴が見つからなかった。",
                    "--kind vector|fluent-bit で明示する。",
-                   "Pipewatch 本体の判定ロジック", "—")
+                   "logpipe-audit 本体の判定ロジック", "—")
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:

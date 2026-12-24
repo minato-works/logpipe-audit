@@ -6242,3 +6242,94 @@ class Session1730RulesTest(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F084", "F085", "F086"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session1830RulesTest(unittest.TestCase):
+    """F087-F089 parser-definition rules, measured 2026-12-24
+    on Fluent Bit 5.2.2. See _f087_f089_findings: Time_Key /
+    Types naming a field the regex never captures is silent,
+    Types integer/float failure becomes 0 without a warning
+    (bool warns), Skip_Empty_Values defaults On."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    BASE = ("[PARSER]\n    Name testp\n    Format regex\n"
+            "    Regex ^(?<ts>[0-9-]+ [0-9:]+) (?<level>\\w+) "
+            "user=(?<user>\\S*) code=(?<code>\\S+)$\n%s")
+
+    def test_f087_time_key_mismatch(self):
+        self.assertEqual(
+            self._sev(self._fb(self.BASE % (
+                "    Time_Key time\n"
+                "    Time_Format %Y-%m-%d %H:%M:%S\n"
+                "    Skip_Empty_Values Off\n")), "F087"),
+            ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(self.BASE % (
+                "    Time_Key ts\n"
+                "    Time_Format %Y-%m-%d %H:%M:%S\n"
+                "    Skip_Empty_Values Off\n")), "F087"), [])
+        # json format: fields not statically known, no F087
+        self.assertEqual(
+            self._sev(self._fb(
+                "[PARSER]\n    Name j\n    Format json\n"
+                "    Time_Key time\n"
+                "    Skip_Empty_Values Off\n"), "F087"), [])
+
+    def test_f087_types_absent_and_f088_numeric(self):
+        findings = self._fb(self.BASE % (
+            "    Types nosuch:integer code:integer\n"
+            "    Skip_Empty_Values Off\n"))
+        self.assertEqual(self._sev(findings, "F087"), ["low"])
+        self.assertEqual(self._sev(findings, "F088"), ["low"])
+        # bool-only Types warns on failure in the binary: clean
+        findings = self._fb(self.BASE % (
+            "    Types code:bool\n    Skip_Empty_Values Off\n"))
+        self.assertEqual(self._sev(findings, "F088"), [])
+        self.assertEqual(self._sev(findings, "F087"), [])
+        # placeholder Types downgrades to info
+        findings = self._fb(self.BASE % (
+            "    Types ${TYPES}\n    Skip_Empty_Values Off\n"))
+        self.assertEqual(self._sev(findings, "F088"), ["info"])
+
+    def test_f089_skip_empty_values(self):
+        self.assertEqual(
+            self._sev(self._fb(self.BASE % ""), "F089"), ["info"])
+        self.assertEqual(
+            self._sev(self._fb(self.BASE % (
+                "    Skip_Empty_Values On\n")), "F089"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(self.BASE % (
+                "    Skip_Empty_Values Off\n")), "F089"), [])
+        self.assertEqual(
+            self._sev(self._fb(self.BASE % (
+                "    Skip_Empty_Values ${SEV}\n")), "F089"),
+            ["info"])
+
+    def test_f089_yaml_parsers(self):
+        findings = self._fb(
+            "parsers:\n"
+            "  - name: testp\n"
+            "    format: regex\n"
+            "    regex: \"^(?<ts>\\\\S+) (?<msg>.*)$\"\n"
+            "    time_key: time\n"
+            "pipeline:\n"
+            "  inputs:\n"
+            "    - name: tail\n"
+            "      path: /x.log\n"
+            "      tag: app\n"
+            "  outputs:\n"
+            "    - name: stdout\n"
+            "      match: \"*\"\n")
+        self.assertEqual(self._sev(findings, "F087"), ["medium"])
+        self.assertEqual(self._sev(findings, "F089"), ["info"])
+
+    def test_known_rules_cover_f087_f088_f089(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F087", "F088", "F089"):
+            self.assertIn(rule, KNOWN_RULES)

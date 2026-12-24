@@ -10,6 +10,19 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rules F087-F089 (measured on the real
+  Fluent Bit 5.2.2 binary; 144 rules total): F087 parser
+  `Time_Key` / `Types` naming a field the regex never
+  captures -- a `Time_Key` typo silently keeps collection
+  time on every record (medium), an absent `Types` field
+  is a silent no-op (low). F088 parser `Types`
+  integer/float conversion failure silently becomes
+  0 / 0.0, indistinguishable from a real zero (low; bool
+  failure warns and keeps the string, so it is not
+  flagged). F089 parser `Skip_Empty_Values` defaults On,
+  so empty captures vanish and "empty" vs "absent" is
+  indistinguishable (unset info, explicit On low, Off
+  clean).
 - Fluent Bit rule F086 (measured on the real Fluent Bit
   5.2.2 binary; 141 rules total): multiline parser
   `Flush_Timeout` huge holds the last group of every
