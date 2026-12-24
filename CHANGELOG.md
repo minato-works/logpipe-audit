@@ -10,6 +10,19 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rules F084-F085 (measured on the real
+  Fluent Bit 5.2.2 binary; 140 rules total): F084
+  multiline filter `flush_ms` huge holds each group's
+  tail record in memory until the timeout (only the
+  shutdown flush delivered it in measurement), so a
+  crash loses it permanently once the input offset has
+  advanced (>=60s low, >=300s medium; `flush_ms 0` and
+  a misplaced parser key `flush_timeout` on the filter
+  fail at startup, low). F085 tail `Docker_Mode_Flush`
+  huge holds split Docker records the same way;
+  measured permanent loss after SIGKILL + restart with
+  the same tail DB (>=60s low, >=300s medium; 0 and
+  the 4s default deliver and are not flagged).
 - Vector rules V053-V055 and Fluent Bit rules F082-F083
   (measured on the real binaries, Vector 0.64.0 / Fluent
   Bit 5.2.2; 138 rules total): V053 elasticsearch/

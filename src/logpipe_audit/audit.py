@@ -4768,6 +4768,163 @@ def _f082_f083_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 16:30 session rules (F084/F085) ---
+# Measured on Fluent Bit 5.2.2 (tail input, file output): a
+# Docker JSON partial record (no trailing newline in "log")
+# with Docker_Mode_Flush 300 was still undelivered after 9s
+# and arrived only on SIGTERM shutdown flush; with 2, with 0
+# and unset (documented default 4s) it was delivered within
+# the wait, so 0 is not "never flush". After SIGKILL +
+# restart with the same tail DB the held partial never
+# arrived (the DB offset had already advanced past it), i.e.
+# the delay becomes permanent loss on crash. The multiline
+# filter behaves the same via flush_ms: a docker partial
+# with flush_ms=3600000 was held until shutdown, while
+# flush_ms=2000 delivered; flush_ms=0 is rejected at filter
+# init ("flush timeout '0' is too low"), and putting the
+# parser key flush_timeout on the filter is an unknown
+# property that fails filter initialization. Both are loud
+# startup failures, reported low like F083's Rotate_Wait 0.
+OWN_MEASUREMENT_1630 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+
+
+def _f084_f085_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").lower()
+        # F084: multiline filter flush_ms far above the
+        # continuation-arrival interval holds the tail
+        # record of every group in memory; a crash loses
+        # it while the input offset has already advanced.
+        if c.kind == "filter" and name == "multiline":
+            raw_ft = c.get("flush_timeout")
+            if raw_ft is not None:
+                f.append(Finding(
+                    "F084", "low",
+                    "multiline フィルタに flush_timeout は"
+                    "書けない（起動時エラー）",
+                    "flush_timeout は multiline パーサ側のキーで、"
+                    "フィルタ側のキーは flush_ms。フィルタに "
+                    "flush_timeout を書くと unknown property "
+                    "としてフィルタ初期化に失敗し、Fluent Bit "
+                    "が起動しない（5.2.2 実測）。欠落ではなく"
+                    "全停止の形で表面化する。",
+                    "フィルタ側は flush_ms（ミリ秒）に書き換える。"
+                    "パーサ側の Flush_Timeout と単位・置き場所を"
+                    "取り違えていないか確認する。",
+                    FLUENT_MULTILINE + "（flush_ms）／"
+                    + OWN_MEASUREMENT_1630,
+                    FLUENT_APPLIES, c.label))
+            raw = c.get("flush_ms")
+            if raw is not None:
+                if _is_placeholder(raw):
+                    f.append(Finding(
+                        "F084", "info",
+                        "multiline フィルタ flush_ms は"
+                        "プレースホルダ",
+                        "flush_ms はプレースホルダで実効値不明。"
+                        "極大値に展開されると各グループの末尾"
+                        "レコードが長時間メモリに滞留し、"
+                        "クラッシュ時に永久欠落する"
+                        "（5.2.2 実測）。展開後の値を確認する"
+                        "こと。",
+                        "展開後の flush_ms が継続行の到着間隔に"
+                        "見合う値（通常は数秒）か確認する。",
+                        FLUENT_MULTILINE + "（flush_ms）／"
+                        + OWN_MEASUREMENT_1630,
+                        FLUENT_APPLIES, c.label))
+                else:
+                    ms = _to_float(str(raw).strip().strip("\"'"))
+                    if ms is not None and ms <= 0:
+                        f.append(Finding(
+                            "F084", "low",
+                            "multiline フィルタ flush_ms 0 は"
+                            "起動時エラーになる",
+                            f"flush_ms={raw} は 5.2.2 で "
+                            "flush timeout '0' is too low "
+                            "としてフィルタ初期化に失敗し、"
+                            "Fluent Bit が起動しない（実測）。"
+                            "「flush しない」設定にはならない。",
+                            "flush_ms を継続行の到着間隔に見合う"
+                            "正の値（通常は数千ms）にする。",
+                            FLUENT_MULTILINE + "（flush_ms）／"
+                            + OWN_MEASUREMENT_1630,
+                            FLUENT_APPLIES, c.label))
+                    elif ms is not None and ms >= 60000:
+                        f.append(Finding(
+                            "F084",
+                            "medium" if ms >= 300000 else "low",
+                            "multiline フィルタ flush_ms が極大で"
+                            "末尾レコードが滞留する",
+                            f"flush_ms={raw}（{ms / 1000:g}秒）。"
+                            "後続の開始行が来ないグループの末尾"
+                            "レコードは flush_ms 経過まで配送"
+                            "されずメモリに滞留する（5.2.2 実測: "
+                            "docker partial は flush_ms=3600000 "
+                            "で終了時 flush まで未配送、2000 "
+                            "では配送）。滞留中にクラッシュ/"
+                            "強制終了すると、入力側 offset は"
+                            "進んでいるため再起動しても戻らず"
+                            "永久欠落になる。アラート遅延の原因"
+                            "にもなる。",
+                            "flush_ms を継続行の最大到着間隔より"
+                            "少し長い程度（通常は数秒）に戻す。"
+                            "長い間隔が正当なら、滞留中の末尾が"
+                            "クラッシュで消えることを明記する。",
+                            FLUENT_MULTILINE + "（flush_ms）／"
+                            + OWN_MEASUREMENT_1630,
+                            FLUENT_APPLIES, c.label))
+        # F085: tail Docker_Mode_Flush far above the 4s
+        # default holds split (partial) Docker records;
+        # measured permanent loss after SIGKILL + restart.
+        if c.kind == "input" and name == "tail" and \
+                _truthy(c.get("docker_mode") or ""):
+            raw = c.get("docker_mode_flush")
+            if raw is not None:
+                if _is_placeholder(raw):
+                    f.append(Finding(
+                        "F085", "info",
+                        "Docker_Mode_Flush はプレースホルダ",
+                        "Docker_Mode_Flush はプレースホルダで"
+                        "実効値不明。極大値に展開されると "
+                        "Docker に分割された未完結レコードが"
+                        "長時間滞留し、クラッシュ時に永久"
+                        "欠落する（5.2.2 実測）。展開後の値を"
+                        "確認すること。",
+                        "展開後の Docker_Mode_Flush が既定4秒"
+                        "前後か確認する。",
+                        FLUENT_TAIL + "（Docker_Mode_Flush）／"
+                        + OWN_MEASUREMENT_1630,
+                        FLUENT_APPLIES, c.label))
+                else:
+                    secs = _parse_duration_secs(raw)
+                    if secs is not None and secs >= 60:
+                        f.append(Finding(
+                            "F085",
+                            "medium" if secs >= 300 else "low",
+                            "Docker_Mode_Flush が極大で分割"
+                            "レコードが滞留する",
+                            f"Docker_Mode_Flush={raw}（既定4秒）。"
+                            "改行で終わらない分割レコードはこの"
+                            "時間だけ配送されず滞留する（5.2.2 "
+                            "実測: 300では9秒待っても未配送で"
+                            "終了時 flush でのみ配送、2/0/未設定"
+                            "では配送）。滞留中に SIGKILL され"
+                            "再起動すると、tail DB の offset は"
+                            "進んでいるためそのレコードは二度と"
+                            "届かない（実測）。",
+                            "Docker_Mode_Flush を既定4秒前後に"
+                            "戻す。分割間隔が長い正当な理由が"
+                            "あるなら、滞留分のクラッシュ欠落を"
+                            "明記するか multiline.parser docker "
+                            "方式への移行を検討する。",
+                            FLUENT_TAIL + "（Docker_Mode_Flush）／"
+                            + OWN_MEASUREMENT_1630,
+                            FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -5875,6 +6032,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）", c.label))
     f.extend(_f078_f081_findings(comps))
     f.extend(_f082_f083_findings(comps))
+    f.extend(_f084_f085_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（138件＋G001/G002）
+## ルール（140件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -524,7 +524,10 @@ medium（Match を絞れば low）、add は合成レコード混入 low。5.2.2
 F082 read_newly_discovered_files_from_head Off（実行中発見ファイルの
 生成〜発見間の行が消える、medium。既定/On は先頭から読む。5.2.2実測） /
 F083 Rotate_Wait が既定5秒未満（ローテーション後の遅延flushを
-取りこぼす、1以下 medium・5未満 low。0は起動時エラー。5.2.2実測）
+取りこぼす、1以下 medium・5未満 low。0は起動時エラー。5.2.2実測） /
+F084 multiline フィルタ flush_ms 極大（末尾レコードが滞留し
+クラッシュで永久欠落、60秒以上 low・300秒以上 medium。flush_ms 0 と
+フィルタへの flush_timeout 誤配置は起動時エラー low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (138 + G001/G002)
+## Rules (140 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -665,7 +665,16 @@ between creation and discovery of a new file vanish, medium;
 default/On reads from the head; measured on 5.2.2) /
 F083 `Rotate_Wait` below the 5s default (late flushes after
 rotation are lost; <=1 medium, <5 low; 0 fails at startup;
-measured on 5.2.2).
+measured on 5.2.2) /
+F084 multiline filter `flush_ms` huge (the tail record of each
+group is held in memory and permanently lost on crash; >=60s
+low, >=300s medium; `flush_ms 0` and a misplaced parser key
+`flush_timeout` on the filter fail at startup, low; measured
+on 5.2.2) /
+F085 `Docker_Mode_Flush` huge (split records are held and
+permanently lost after SIGKILL + restart; >=60s low, >=300s
+medium; 0 and the 4s default are not flagged; measured on
+5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

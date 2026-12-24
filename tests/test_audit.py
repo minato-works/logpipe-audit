@@ -6065,3 +6065,71 @@ class Session1530RulesTest(unittest.TestCase):
                       "F083"), [])
         self.assertEqual(
             self._sev(self._fb(base % ""), "F083"), [])
+
+class Session1630RulesTest(unittest.TestCase):
+    """F084/F085, measured 2026-12-24 on Fluent Bit 5.2.2.
+    See the measurement comment above _f084_f085_findings.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_f084_multiline_flush_ms(self):
+        base = ("[INPUT]\n    Name tail\n"
+                "    Path /var/log/*.log\n    DB /tmp/t.db\n"
+                "[FILTER]\n    Name multiline\n    Match *\n"
+                "    multiline.key_content log\n"
+                "    multiline.parser docker\n%s"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            self._sev(self._fb(base % "    flush_ms 3600000\n"),
+                      "F084"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    flush_ms 60000\n"),
+                      "F084"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    flush_ms 0\n"),
+                      "F084"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    flush_timeout 5000\n"),
+                "F084"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    flush_ms 5000\n"),
+                      "F084"), [])
+        self.assertEqual(self._sev(self._fb(base % ""), "F084"),
+                         [])
+
+    def test_f085_docker_mode_flush(self):
+        base = ("[INPUT]\n    Name tail\n"
+                "    Path /var/log/*.log\n    DB /tmp/t.db\n"
+                "    Docker_Mode On\n%s"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    Docker_Mode_Flush 300\n"),
+                "F085"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    Docker_Mode_Flush 60\n"),
+                "F085"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    Docker_Mode_Flush 0\n"),
+                "F085"), [])
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    Docker_Mode_Flush 4\n"),
+                "F085"), [])
+        self.assertEqual(self._sev(self._fb(base % ""), "F085"),
+                         [])
+        off = base.replace("Docker_Mode On", "Docker_Mode Off")
+        self.assertEqual(
+            self._sev(self._fb(
+                off % "    Docker_Mode_Flush 300\n"),
+                "F085"), [])
+
