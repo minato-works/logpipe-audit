@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（178件＋G001/G002）
+## ルール（185件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -330,7 +330,14 @@ Datadog 側で切り捨てられ得る、low。max_payload_bytes 上限超は
 medium。公式スキーマ明記） /
 V065 aws_cloudwatch_logs の batch が PutLogEvents 上限超
 （max_bytes 1,048,576 / max_events 10,000、medium。validate は
-警告なく通過、0.64.0実測）
+警告なく通過、0.64.0実測） /
+V066 route / exclusive_route 分岐の condition が定数 false
+（分岐先に何も届かない、medium。0.64.0実測） /
+V067 remap が del(.) / . = {} でイベント全体を空にする
+（{} が配送される、high。0.64.0実測） /
+V068 azure_blob のキー衝突（blob_append_uuid 無効＋粗い
+blob_time_format は上書き、append＋粗い粒度は 50,000 ブロック
+上限。公式＋0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -423,7 +430,7 @@ Fluentd 宛だと全損、公式明記＋5.2.2 ワイヤ形式実測。宛先不
 medium） /
 F043 forward 出力の require_ack_response 未有効（既定 false で配送確認
 なし。true では ack 不達が flush 失敗として再試行される、5.2.2 実測、low） /
-F044 s3 static_file_path 有効＋$UUID/$INDEX なし（自動 UUID 付加を
+F044 s3 / gcs static_file_path 有効＋$UUID/$INDEX なし（自動 UUID 付加を
 無効化するため、同じ時刻粒度バケット内の後続アップロードが同一キーを
 上書きする。日粒度 high、分粒度 medium、秒粒度 low。公式明記＋
 5.2.2 --dry-run 実測） /
@@ -434,7 +441,7 @@ F046 parser フィルタで消えるフィールド（Reserve_Data 無効時の
 kubernetes、Preserve_Key 無効時の Key_Name）を後段 grep Regex /
 2段目 parser が参照（欠落で全件落ちる。来歴が証明できる場合のみ、
 5.2.2 実測、medium）
-F047 es の drop_unrecoverable_records 有効（bulk 部分失敗の item
+F047 es / opensearch の drop_unrecoverable_records 有効（bulk 部分失敗の item
 4xx レコードだけ恒久破棄され chunk は成功扱い。モック _bulk で
 1回送信後に破棄・リトライなしを 5.2.2 実測、medium。opensearch
 は未実測のため対象外）
@@ -630,7 +637,16 @@ F111 counter / flowcounter output（数えるだけで配送しない、info。
 F112 format template で参照外フィールドが落ちる（欠落キーは
 {key} リテラルのまま出力、low。5.2.2実測） /
 F113 kinesis log_key / data_keys で送信フィールドが絞られる
-（low。公式明記）
+（low。公式明記） /
+F114 loki tenant_id_key の失敗テナント分破棄
+（tenant_id_key_error_handling 既定 partial_success、medium。
+公式明記） /
+F115 tail exclude_path が path を包含（対象ファイルが
+収集されない、high。5.2.2実測） /
+F116 syslog UDP の buffer_max_size はメッセージ上限を
+上げない（buffer_chunk_size のみ、既定32,768、low。公式明記） /
+F117 http body_key で他フィールドが落ちる
+（headers_key 併記時、low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

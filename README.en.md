@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (178 + G001/G002)
+## Rules (185 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -432,7 +432,15 @@ logs can be truncated by the Datadog intake, low;
 `max_payload_bytes` over the API limit is medium; official schema) /
 V065 `aws_cloudwatch_logs` batch over the PutLogEvents limits
 (`max_bytes` 1,048,576 / `max_events` 10,000, medium; validate
-passes silently, measured on 0.64.0).
+passes silently, measured on 0.64.0) /
+V066 route / exclusive_route branch condition is constant
+`false` (branch receives nothing, medium; measured on 0.64.0) /
+V067 remap wipes the whole event with `del(.)` / `. = {}`
+(`{}` is delivered, high; measured on 0.64.0) /
+V068 azure_blob key collisions (`blob_append_uuid` off with a
+coarse `blob_time_format` overwrites; append with coarse
+granularity hits the 50,000-block cap; official docs +
+measured on 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -539,7 +547,7 @@ discard every record, per official docs plus wire-format measurement on
 F043 forward output `require_ack_response` not enabled (default false,
 no delivery confirmation; with true a missing ack fails the flush and
 retries, measured 5.2.2, low) /
-F044 s3 `static_file_path` enabled with no `$UUID`/`$INDEX` (disables the automatic UUID suffix, so a later upload in the same time-granularity bucket overwrites the same key; day granularity high, minute medium, second low; official docs plus 5.2.2 --dry-run measurement) /
+F044 s3 / gcs `static_file_path` enabled with no `$UUID`/`$INDEX` (disables the automatic UUID suffix, so a later upload in the same time-granularity bucket overwrites the same key; day granularity high, minute medium, second low; official docs plus 5.2.2 --dry-run measurement) /
 F045 systemd input `systemd_filter_type and` with different values
 for the same single-valued key (e.g. `_SYSTEMD_UNIT` can never match
 both, so collection is always zero; the default-or multi-unit
@@ -798,7 +806,17 @@ nothing, info; no retry findings; measured on 5.2.2) /
 F112 `format template` drops unreferenced fields (a missing key
 stays literal `{key}` in the output, low; measured on 5.2.2) /
 F113 kinesis `log_key` / `data_keys` whitelist the sent fields
-(low; official docs).
+(low; official docs) /
+F114 loki `tenant_id_key` drops failed tenants' records
+(`tenant_id_key_error_handling` defaults to `partial_success`,
+medium; official docs) /
+F115 tail `exclude_path` covers `path` (no files collected,
+high; measured on 5.2.2) /
+F116 syslog UDP `buffer_max_size` does not raise the message
+cap (only `buffer_chunk_size`, default 32,768, low; official
+docs) /
+F117 http `body_key` drops other fields (with `headers_key`,
+low; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

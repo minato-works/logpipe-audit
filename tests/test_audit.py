@@ -3944,10 +3944,12 @@ class TestRemoveAfterAndEsDrop20261223(unittest.TestCase):
         self.assertFalse([x for x in f if x.rule == "F047"])
         f = self._fb_es("")
         self.assertFalse([x for x in f if x.rule == "F047"])
-        # opensearch behaviour not measured: not flagged
+        # opensearch: key accepted (--dry-run measured 2026-12-25)
+        # and official docs describe the same behaviour: flagged
         f = self._fb_es("    drop_unrecoverable_records On\n",
                         name="opensearch")
-        self.assertFalse([x for x in f if x.rule == "F047"])
+        self.assertEqual(
+            [x.severity for x in f if x.rule == "F047"], ["medium"])
 
     def test_match_and_match_regex_are_or(self):
         # Measured 5.2.2: disjoint Match + Match_Regex both deliver.
@@ -7143,4 +7145,209 @@ class Session0030RulesTest(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V060", "V061", "V062", "V063", "V064",
                      "V065", "F110", "F111", "F112", "F113"):
+            self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0130RulesTest(unittest.TestCase):
+    """V066-V068 / F114-F117 + F044 gcs / F047 opensearch /
+    V018 fallback_index / routes-metrics duplicate fix,
+    measured 2026-12-25 on Vector 0.64.0 / Fluent Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def test_v066_route_false_branch(self):
+        cfg = ("sources:\n  in:\n    type: stdin\n"
+               "transforms:\n  r:\n    type: route\n"
+               "    inputs: [in]\n    route:\n"
+               "      errors: 'false'\n"
+               "      warn:\n        type: vrl\n"
+               "        source: 'false'\n"
+               "sinks:\n  o:\n    type: console\n"
+               "    inputs: [r.errors]\n    encoding:\n"
+               "      codec: json\n  o2:\n    type: console\n"
+               "    inputs: [r._unmatched]\n    encoding:\n"
+               "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg), "V066"),
+                         ["medium", "medium"])
+        ok = cfg.replace("'false'", "'.level == \"error\"'")
+        self.assertEqual(self._sev(self._vec(ok), "V066"), [])
+
+    def test_v066_exclusive_route_and_no_g002(self):
+        cfg = ("sources:\n  in:\n    type: stdin\n"
+               "transforms:\n  r:\n    type: exclusive_route\n"
+               "    inputs: [in]\n    routes:\n"
+               "      - name: errors\n"
+               "        condition: 'false'\n"
+               "      - name: rest\n"
+               "        condition: 'true'\n"
+               "sinks:\n  o:\n    type: console\n"
+               "    inputs: [r.errors]\n    encoding:\n"
+               "      codec: json\n  o2:\n    type: console\n"
+               "    inputs: [r.rest]\n    encoding:\n"
+               "      codec: json\n")
+        findings = self._vec(cfg)
+        self.assertEqual(self._sev(findings, "V066"), ["medium"])
+        # repeated list-item keys are not duplicate definitions
+        self.assertEqual(self._sev(findings, "G002"), [])
+        ok = cfg.replace("condition: 'false'",
+                         "condition: '.level == \"error\"'")
+        findings = self._vec(ok)
+        self.assertEqual(self._sev(findings, "V066"), [])
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_metrics_list_no_g002(self):
+        cfg = ("sources:\n  in:\n    type: stdin\n"
+               "transforms:\n  t:\n    type: log_to_metric\n"
+               "    inputs: [in]\n    metrics:\n"
+               "      - type: counter\n        field: count\n"
+               "        name: a\n"
+               "      - type: counter\n        field: count\n"
+               "        name: b\n"
+               "sinks:\n  o:\n    type: console\n"
+               "    inputs: [t]\n    encoding:\n"
+               "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg), "G002"), [])
+
+    def test_v067_remap_wipe(self):
+        def cfg(src):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "transforms:\n  t:\n    type: remap\n"
+                    "    inputs: [in]\n    source: '" + src + "'\n"
+                    "sinks:\n  o:\n    type: console\n"
+                    "    inputs: [t]\n    encoding:\n"
+                    "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg("del(.)")),
+                                   "V067"), ["high"])
+        self.assertEqual(self._sev(self._vec(cfg(". = {}")),
+                                   "V067"), ["high"])
+        self.assertEqual(self._sev(
+            self._vec(cfg("del(.message)")), "V067"), [])
+        # wipe then rebuild is a deliberate replace
+        cfg2 = ("sources:\n  in:\n    type: stdin\n"
+                "transforms:\n  t:\n    type: remap\n"
+                "    inputs: [in]\n    source: |\n"
+                "      del(.)\n      .message = \"x\"\n"
+                "sinks:\n  o:\n    type: console\n"
+                "    inputs: [t]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg2), "V067"), [])
+
+    def test_v068_azure_blob(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    type: azure_blob\n"
+                    "    inputs: [in]\n"
+                    "    container_name: c\n" + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    blob_append_uuid: false\n"
+            "    blob_time_format: '%F'\n")), "V068"), ["high"])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V068"),
+                         [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    blob_type: append\n"
+            "    blob_time_format: '%F'\n")), "V068"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    blob_type: append\n")), "V068"), [])
+
+    def test_v018_fallback_index_suppresses(self):
+        base = ("sources:\n  in:\n    type: stdin\n"
+                "sinks:\n  o:\n    type: elasticsearch\n"
+                "    inputs: [in]\n"
+                "    endpoints: [\"http://127.0.0.1:9200\"]\n"
+                "    bulk:\n"
+                "      index: \"logs-{{ tenant }}\"\n")
+        self.assertNotEqual(self._sev(self._vec(base), "V018"),
+                            [])
+        self.assertEqual(self._sev(self._vec(
+            base + "      fallback_index: logs-fallback\n"),
+            "V018"), [])
+
+    def test_f114_loki_tenant(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name loki\n    Match *\n"
+                "    Host example.com\n    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Tenant_Id_Key tenant\n"), "F114"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Tenant_Id_Key tenant\n"
+            "    Tenant_Id_Key_Error_Handling partial_error\n"),
+            "F114"), [])
+        self.assertEqual(self._sev(self._fb(base), "F114"), [])
+
+    def test_f115_tail_exclude_superset(self):
+        def cfg(exclude):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name tail\n"
+                    "    Path /var/log/containers/*.log\n"
+                    + exclude
+                    + "    DB /tmp/tail.db\n"
+                    "    storage.type filesystem\n"
+                    "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Exclude_Path /var/log/containers/*\n")),
+            "F115"), ["high"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Exclude_Path /var/log/containers/fluent-bit*\n")),
+            "F115"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F115"),
+                         [])
+
+    def test_f116_syslog_udp_buffer(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name syslog\n"
+                    "    Mode udp\n" + extra
+                    + "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(self._fb(
+            cfg("    Buffer_Max_Size 1M\n")), "F116"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Max_Size 1M\n"
+            "    Buffer_Chunk_Size 1M\n")), "F116"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F116"),
+                         [])
+
+    def test_f117_http_body_key(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Host example.com\n    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Body_Key $log\n"
+            "    Headers_Key $hdrs\n"), "F117"), ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F117"), [])
+
+    def test_f044_gcs_and_f047_opensearch(self):
+        gcs = ("[SERVICE]\n    Flush 1\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[OUTPUT]\n    Name gcs\n    Match *\n"
+               "    Bucket b\n"
+               "    Gcs_Key_Format /$TAG/%Y/%m/%d/logs.gz\n"
+               "    Static_File_Path On\n    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(gcs), "F044"),
+                         ["high"])
+        os_cfg = ("[SERVICE]\n    Flush 1\n"
+                  "[INPUT]\n    Name dummy\n    Tag app\n"
+                  "[OUTPUT]\n    Name opensearch\n    Match *\n"
+                  "    Host example.com\n    Index logs\n"
+                  "    Drop_Unrecoverable_Records On\n"
+                  "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(os_cfg), "F047"),
+                         ["medium"])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V066", "V067", "V068", "F114", "F115",
+                     "F116", "F117"):
             self.assertIn(rule, KNOWN_RULES)

@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 66)]
-    + [f"F{i:03d}" for i in range(1, 114)]
+    [f"V{i:03d}" for i in range(1, 69)]
+    + [f"F{i:03d}" for i in range(1, 118)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1043,6 +1043,13 @@ def _vector_components_fallback(text: str):
                         record(current, "routes.names",
                                (prev + "," if prev else "")
                                + _strip_quotes(m.group(1).strip()))
+                    m = re.match(r"condition\s*:\s*(.+)$", item)
+                    if m:
+                        prev = current.props.get(
+                            "routes.conditions", "")
+                        record(current, "routes.conditions",
+                               (prev + "\x1f" if prev else "")
+                               + _strip_quotes(m.group(1).strip()))
                 elif parent == "buffer" or parent.endswith(".buffer"):
                     # Buffer topology stage. Repeated keys across
                     # stages are not duplicates; keys are indexed
@@ -1164,10 +1171,17 @@ def _vector_components_fallback(text: str):
             # two `buffer:` blocks) is also a duplicate entry Vector
             # rejects at load time (measured 0.64.0); last-wins merging
             # here would audit a config that never runs.
-            if full in current.props or (
+            list_parent = parent.split(".")[0] in ("routes", "metrics")
+            if not list_parent and (full in current.props or (
                     value == "" and any(k.startswith(full + ".")
-                                        for k in current.props)):
+                                        for k in current.props))):
                 current.props["_duplicate_key"] = "true"
+            if full in ("routes.condition",
+                        "routes.condition.source") and value:
+                prev = current.props.get("routes.conditions", "")
+                record(current, "routes.conditions",
+                       (prev + "\x1f" if prev else "")
+                       + _strip_quotes(value))
             if alias_name is not None:
                 # Mapping alias as a value: `buffer: *buf`.
                 if alias_name in anchors:
@@ -2867,7 +2881,10 @@ def _v018_findings(c: Component, comps, debug_sink: bool,
     conditional assignment / payload-parsed fields are lower, and a
     field nothing assigns from a known source is high."""
     refs = {}  # field -> (drop_bool, [prop keys], uri_authority_bool)
+    has_fallback_index = bool(c.get("bulk.fallback_index"))
     for key, value in c.props.items():
+        if has_fallback_index and key == "bulk.index":
+            continue  # fallback_index receives unresolvable events
         if "{{" not in str(value):
             continue
         degrade = key.startswith(_TEMPLATE_DEGRADE_PREFIXES)
@@ -5967,6 +5984,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v056_v057_findings(comps))
     f.extend(_v058_v059_findings(comps))
     f.extend(_v060_v065_findings(comps))
+    f.extend(_v066_v068_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -7803,6 +7821,362 @@ def _f110_f113_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 01:30 session rules (V066-V068, F114-F117) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V066: route branch condition 'false' validates, exits 0, the
+#   branch sink receives nothing ('true' control delivered both).
+#   exclusive_route first branch 'false' likewise. Parser fix in
+#   the same session: repeated keys under routes:/metrics: list
+#   items were misread as duplicate definitions (G002 high false
+#   positive on a normal two-route exclusive_route).
+# - V067: remap source 'del(.)' delivers {} per event, exit 0.
+#   '. = {}' also validates.
+# - V068: azure_blob schema: blob_type block (default) has
+#   blob_append_uuid default true / blob_time_format default %s;
+#   append type appends batches to one blob keyed by prefix+time.
+#   validate passes blob_append_uuid=false + blob_time_format %F
+#   and append + %F. Official docs: append blobs cap at 50,000
+#   blocks, one block per flush.
+# - F114: loki tenant_id_key_error_handling default
+#   partial_success (official): failed tenants' records are
+#   dropped and the chunk counts as success. --dry-run passes
+#   both partial_success (implicit) and partial_error.
+# - F115: tail exclude_path superset of path delivered 0 files;
+#   no-exclude and unrelated-exclude controls delivered both
+#   lines. Conservative glob-superset shapes only.
+# - F116: syslog UDP buffer size is buffer_chunk_size only
+#   (default 32,768, official); buffer_max_size alone does not
+#   raise the UDP message cap. --dry-run passes the trap shape.
+# - F117: http body_key $log + headers_key $hdrs delivered body
+#   "hello" only; level/host dropped, HTTP 200. Without body_key
+#   the whole record was delivered. body_key without headers_key
+#   fails init (loud), so only the pair is flagged.
+# Extensions: F044 now covers gcs static_file_path (official gcs
+# page, --dry-run passes), F047 covers opensearch
+# drop_unrecoverable_records (--dry-run passes), V018 no longer
+# flags bulk.index templates when bulk.fallback_index is set
+# (validate accepts that spelling; top-level fallback_index is
+# rejected). Rejected: http body_key alone (init failure, loud),
+# csv_column_names is a boolean in 5.2.2, not a field whitelist.
+OWN_MEASUREMENT_0130 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_AZURE_BLOB = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/azure_blob/")
+FLUENT_LOKI = ("https://docs.fluentbit.io/manual/data-pipeline/"
+               "outputs/loki")
+FLUENT_TAIL = ("https://docs.fluentbit.io/manual/data-pipeline/"
+               "inputs/tail")
+FLUENT_SYSLOG_IN = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/inputs/syslog")
+FLUENT_HTTP_OUT = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/http")
+
+
+def _v066_v068_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "transform" and ctype == "route":
+            for key, val in sorted(c.props.items()):
+                if not key.startswith("route."):
+                    continue
+                branch = key[len("route."):]
+                cond = None
+                if "." not in branch:
+                    cond = val
+                elif branch.endswith(".source"):
+                    branch = branch[:-len(".source")]
+                    cond = val
+                if cond is not None and str(cond).strip().strip(
+                        "\"'").strip() == "false":
+                    f.append(Finding(
+                        "V066", "medium",
+                        "route 分岐 " + branch
+                        + " の condition が定数 false"
+                        "（分岐先に何も届かない）",
+                        "route の分岐 condition がリテラル false "
+                        "だと、その分岐出力には1件も流れず、"
+                        "接続先 sink は空のまま正常稼働に見える"
+                        "（0.64.0 実測: validate 通過、終了"
+                        "コード0、分岐先配送0件。true の対照では"
+                        "配送）。全イベントは _unmatched 側へ"
+                        "回るため、破棄ではなく宛先の取り違え"
+                        "として静かに残る。一時停止のつもりで"
+                        "残した設定や条件書き換えミスが典型。",
+                        "意図した無効化なら分岐と接続先を削除"
+                        "して明示し、そうでなければ condition "
+                        "を実条件に直す。",
+                        VECTOR_ROUTE + "／" + OWN_MEASUREMENT_0130,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "exclusive_route":
+            conds = []
+            raw = c.get("routes.conditions")
+            if raw:
+                conds = raw.split("\x1f")
+            elif c.get("routes"):
+                conds = re.findall(
+                    r"'condition':\s*'([^']*)'", c.props["routes"])
+            names = (c.props.get("routes.names", "").split(",")
+                     if c.get("routes.names") else [])
+            for i, cond in enumerate(conds):
+                if str(cond).strip().strip("\"'").strip() == "false":
+                    branch = names[i] if i < len(names) and names[i] \
+                        else str(i)
+                    f.append(Finding(
+                        "V066", "medium",
+                        "exclusive_route 分岐 " + branch
+                        + " の condition が定数 false"
+                        "（分岐先に何も届かない）",
+                        "exclusive_route の分岐 condition が"
+                        "リテラル false だと、その分岐には1件も"
+                        "流れず接続先 sink は空のままになる"
+                        "（0.64.0 実測: validate 通過、終了"
+                        "コード0、分岐先配送0件）。後続分岐が"
+                        "受けるため全損ではないが、宛先別に"
+                        "分けたはずの経路が死んでいることに"
+                        "気づきにくい。",
+                        "意図した無効化なら分岐を削除して明示"
+                        "し、そうでなければ condition を実条件"
+                        "に直す。",
+                        VECTOR_ROUTE + "／" + OWN_MEASUREMENT_0130,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "remap":
+            src = c.get("source") or ""
+            lines = [ln.strip().rstrip(";") for ln in
+                     str(src).splitlines() if ln.strip()
+                     and not ln.strip().startswith("#")]
+            wipe = [ln for ln in lines
+                    if re.fullmatch(r"del\(\s*\.\s*\)", ln)
+                    or re.fullmatch(r"\.\s*=\s*\{\s*\}", ln)]
+            # Only when nothing after the wipe rebuilds fields:
+            # a later assignment makes it a deliberate rebuild.
+            if wipe:
+                last_wipe = max(lines.index(ln) for ln in wipe)
+                rebuilds = any(
+                    re.match(r"\.[A-Za-z_@]", ln)
+                    for ln in lines[last_wipe + 1:])
+                if not rebuilds:
+                    f.append(Finding(
+                        "V067", "high",
+                        "remap がイベント全体を空にする"
+                        "（del(.) / . = {}）",
+                        "remap source の " + wipe[-1] + " は"
+                        "イベントの全フィールドを消し、後段で"
+                        "再構築もされていない。0.64.0 実測では"
+                        "validate 通過・終了コード0で、配送"
+                        "されるのは {} の空イベントだけだった。"
+                        "配送件数は正常に見えるため、件数監視"
+                        "では気づけない。本文だけ消すつもりの"
+                        "del(.message) との書き間違いが典型。",
+                        "特定フィールドだけ消すなら del(.field) "
+                        "に直す。全体置換が意図なら置換後の"
+                        "フィールド代入を明示する。",
+                        "https://vector.dev/docs/reference/"
+                        "configuration/transforms/remap/／"
+                        + OWN_MEASUREMENT_0130,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "azure_blob":
+            blob_type = (c.get("blob_type") or "block").strip() \
+                .strip("\"'").lower()
+            fmt = c.get("blob_time_format")
+            fmt_eff = "%s" if fmt is None else str(fmt).strip() \
+                .strip("\"'")
+            prefix = c.get("blob_prefix") or "blob/%F/"
+            gran = _key_time_granularity(prefix + fmt_eff)
+            if blob_type == "append":
+                if gran == "coarse":
+                    f.append(Finding(
+                        "V068", "medium",
+                        "azure_blob append の blob_time_format が"
+                        "粗く 50,000 ブロック上限に当たる",
+                        "blob_type: append は blob_prefix＋"
+                        "blob_time_format で決まる同一 blob へ"
+                        "バッチごとに1ブロック追記する。append "
+                        "blob の上限は 50,000 ブロック（公式）"
+                        "で、時刻粒度が日以下／時刻なしだと"
+                        "同一 blob への追記が続き、上限到達後は"
+                        "キー切替まで書き込みが拒否され続ける。"
+                        "日粒度では約2.3MiB/s の流量で到達する"
+                        "計算になる。validate は警告なく通る"
+                        "（0.64.0 実測）。",
+                        "blob_time_format を時間粒度（既定相当）"
+                        "以上に細かくするか、流量に対して"
+                        "50,000 ブロック／期間に収まることを"
+                        "確認する。",
+                        VECTOR_AZURE_BLOB + "（blob_type: append / "
+                        "50,000 blocks）／" + OWN_MEASUREMENT_0130,
+                        VECTOR_APPLIES, c.label))
+            else:
+                uuid_v = c.get("blob_append_uuid")
+                if uuid_v is not None and not _truthy(uuid_v):
+                    templated = "{{" in (prefix + fmt_eff)
+                    if _is_placeholder(uuid_v) or \
+                            _is_placeholder(fmt):
+                        sev = "info"
+                    elif templated:
+                        sev = "medium"
+                    elif gran == "coarse":
+                        sev = "high"
+                    elif gran == "minute":
+                        sev = "medium"
+                    else:
+                        sev = "low"
+                    f.append(Finding(
+                        "V068", sev,
+                        "azure_blob blob_append_uuid 無効で"
+                        "blob キーが衝突し上書きされる",
+                        "blob_type: block（既定）では "
+                        "blob_append_uuid の既定は true、"
+                        "blob_time_format の既定は %s（0.64.0 "
+                        "generate-schema で確認）。false では"
+                        "キーは blob_prefix＋blob_time_format "
+                        "だけで決まるため、同じ粒度バケット内"
+                        "の後続バッチが同一 blob を上書きし、"
+                        "前バッチが無言で消える。日粒度でも "
+                        "validate は通る（実測）。aws_s3 / "
+                        "gcp_cloud_storage の V026 と同型。",
+                        "blob_append_uuid を true（既定）に"
+                        "戻す。決定的キーが必須ならバッチごと"
+                        "に一意になる要素を入れ、抑制設定で"
+                        "明示する。",
+                        VECTOR_AZURE_BLOB + "（blob_append_uuid / "
+                        "blob_time_format）／"
+                        + OWN_MEASUREMENT_0130,
+                        VECTOR_APPLIES, c.label))
+    return f
+
+
+def _glob_superset(exclude: str, path: str) -> bool:
+    """Conservative: True only for provable superset shapes --
+    identical patterns, or exclude is a literal-prefix '/*' / '*'
+    covering path's literal prefix, or exclude '*'. Partial
+    overlaps (the normal self-exclusion use) return False."""
+    e, p = exclude.strip().strip("\"'"), path.strip().strip("\"'")
+    if not e or not p or _is_placeholder(e) or _is_placeholder(p):
+        return False
+    if e == p or e == "*":
+        return True
+    p_lit = p.split("*")[0]
+    if e.endswith("/*") and p_lit.startswith(e[:-1]):
+        return True
+    if e.endswith("*") and "*" not in e[:-1] and \
+            p_lit.startswith(e[:-1]):
+        return True
+    return False
+
+
+def _f114_f117_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "output" and name == "loki":
+            tenant_key = c.get("tenant_id_key")
+            handling = (c.get("tenant_id_key_error_handling")
+                        or "").strip().lower()
+            if tenant_key and handling != "partial_error":
+                f.append(Finding(
+                    "F114", "info" if _is_placeholder(tenant_key)
+                    else "medium",
+                    "loki tenant_id_key の失敗テナント分が"
+                    "破棄される（partial_success 既定）",
+                    "tenant_id_key_error_handling の既定は "
+                    "partial_success で、公式定義は「成功と"
+                    "失敗が混在したら成功扱いとし、失敗した"
+                    "テナントのレコードは破棄する」。一部"
+                    "テナントへの送信が失敗しても chunk 全体"
+                    "が成功として完了し、再送されない。"
+                    "tenant_id_key を使う構成では、テナント"
+                    "単位の障害がそのテナントのログだけを"
+                    "静かに欠けさせる。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "破棄より重複を許容できるなら "
+                    "tenant_id_key_error_handling: "
+                    "partial_error にする（成功テナント側に"
+                    "重複が出うる）。partial_success を維持"
+                    "するならテナント別 dropped メトリクス"
+                    "を監視し、抑制設定に理由を残す。",
+                    FLUENT_LOKI + "（tenant_id_key / "
+                    "tenant_id_key_error_handling）／"
+                    + OWN_MEASUREMENT_0130,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "tail":
+            paths = [x.strip() for x in
+                     str(c.get("path") or "").split(",") if x.strip()]
+            excludes = [x.strip() for x in
+                        str(c.get("exclude_path") or "").split(",")
+                        if x.strip()]
+            hit = [(e, p) for e in excludes for p in paths
+                   if _glob_superset(e, p)]
+            if hit and len(hit) >= len(paths):
+                f.append(Finding(
+                    "F115", "high",
+                    "tail exclude_path が path を包含し"
+                    "対象ファイルが収集されない",
+                    "exclude_path " + hit[0][0] + " は path "
+                    + hit[0][1] + " の対象を全て含むため、"
+                    "一致するファイルは1つも監視されない"
+                    "（5.2.2 実測: 包含形では配送0件、"
+                    "exclude なし／無関係な exclude の対照"
+                    "では全行配送）。自己除外（fluent-bit* "
+                    "等）のつもりで広げすぎた形が典型で、"
+                    "エラーなくゼロ件になる。",
+                    "exclude_path を自己ログ等の狭いパターン"
+                    "に絞るか、path 側を対象ファイルに"
+                    "限定する。",
+                    FLUENT_TAIL + "（path / exclude_path）／"
+                    + OWN_MEASUREMENT_0130,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "syslog":
+            mode = (c.get("mode") or "unix_udp").strip().lower()
+            if mode in ("udp", "unix_udp") and \
+                    c.get("buffer_max_size") is not None and \
+                    c.get("buffer_chunk_size") is None:
+                f.append(Finding(
+                    "F116", "low",
+                    "syslog UDP の buffer_max_size は"
+                    "メッセージ上限を上げない",
+                    "syslog 入力の UDP 系（mode=" + mode
+                    + "）では、受信バッファ＝最大メッセージ"
+                    "サイズは buffer_chunk_size（既定 "
+                    "32,768 バイト）だけで決まり、"
+                    "buffer_max_size を大きくしても効かない"
+                    "（公式明記）。32KB 超の syslog メッセージ"
+                    "（大きな JSON・スタックトレース）は"
+                    "送信側に通知なく切り捨て／破棄される。"
+                    "buffer_max_size だけ設定した形は"
+                    "--dry-run を通る（5.2.2 実測）。",
+                    "上限を上げるなら buffer_chunk_size を"
+                    "設定する。あわせて receive_buffer_size "
+                    "（OS 受信バッファ）も流量に見合うか"
+                    "確認する。",
+                    FLUENT_SYSLOG_IN + "（buffer_chunk_size / "
+                    "buffer_max_size）／" + OWN_MEASUREMENT_0130,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "http":
+            body_key = c.get("body_key")
+            if body_key and c.get("headers_key"):
+                f.append(Finding(
+                    "F117", "low",
+                    "http body_key で他フィールドが落ちる",
+                    f"body_key {body_key} を付けると、その値"
+                    "だけがリクエスト本文になり、level / "
+                    "host / trace_id 等の他フィールドは"
+                    "送られない（5.2.2 実測: {log, level, "
+                    "host} が本文 log値のみで配送、HTTP "
+                    "200。body_key なしの対照ではレコード"
+                    "全体が配送）。headers_key 併記が必須"
+                    "（単独では初期化失敗）なため、意図的な"
+                    "生ログ転送も多いが、構造化フィールドを"
+                    "後から追加しても届かない。",
+                    "他フィールドも要るなら body_key を外す"
+                    "（format json で全体送信）。生ログ転送"
+                    "が意図なら抑制設定に理由を残す。",
+                    FLUENT_HTTP_OUT + "（body_key / "
+                    "headers_key）／" + OWN_MEASUREMENT_0130,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -7830,6 +8204,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f101_f104_findings(comps))
     f.extend(_f105_f109_findings(comps))
     f.extend(_f110_f113_findings(comps))
+    f.extend(_f114_f117_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -8756,11 +9131,12 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_FORWARD + "／"
                     + OWN_MEASUREMENT_FB_FORWARD,
                     FLUENT_APPLIES, c.label))
-        if out_name == "s3":
+        if out_name in ("s3", "gcs"):
             static_v = c.get("static_file_path")
             if static_v is not None and _truthy(static_v):
-                key_fmt = c.get("s3_key_format") or \
-                    "/fluent-bit-logs/$TAG/%Y/%m/%d/%H/%M/%S"
+                key_fmt = (c.get("s3_key_format")
+                           or c.get("gcs_key_format")
+                           or "/fluent-bit-logs/$TAG/%Y/%m/%d/%H/%M/%S")
                 if "$UUID" not in key_fmt and \
                         "$INDEX" not in key_fmt:
                     gran = _key_time_granularity(key_fmt)
@@ -8775,10 +9151,10 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         sev = "low"
                     f.append(Finding(
                         "F044", sev,
-                        "s3 static_file_path 有効で同一キーが"
+                        out_name + " static_file_path 有効で同一キーが"
                         "上書きされる",
                         "static_file_path（既定 false）は、"
-                        "s3_key_format に $UUID が無いときに自動"
+                        "キー形式に $UUID が無いときに自動"
                         "付加される UUID を無効化する。公式はこの"
                         "自動付加を「後続アップロードが前回を決して"
                         "上書きしない」ための仕組みとし、分粒度キー"
@@ -8793,13 +9169,16 @@ def _audit_fluent_components(comps) -> list[Finding]:
                            "アップロードに限られ low とした。"
                            if gran == "second" else ""),
                         "static_file_path を外す（既定 false）か、"
-                        "s3_key_format に $UUID（または $INDEX）を"
+                        "キー形式に $UUID（または $INDEX）を"
                         "入れる。決定的キーが必須なら上書きが意図"
                         "どおりか抑制設定で明示する。",
-                        FLUENT_S3 + "（static_file_path / "
-                        "s3_key_format）／" + OWN_MEASUREMENT_OBJKEY,
+                        (FLUENT_S3 if out_name == "s3" else
+                         "https://docs.fluentbit.io/manual/"
+                         "data-pipeline/outputs/gcs")
+                        + "（static_file_path / key_format）／"
+                        + OWN_MEASUREMENT_OBJKEY,
                         FLUENT_APPLIES, c.label))
-        if out_name == "es":
+        if out_name in ("es", "opensearch", "elasticsearch"):
             drop_unrec = c.get("drop_unrecoverable_records")
             if drop_unrec is not None and (_truthy(drop_unrec)
                                            or _is_placeholder(
@@ -8807,7 +9186,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 f.append(Finding(
                     "F047", "info" if _is_placeholder(drop_unrec)
                     else "medium",
-                    "es drop_unrecoverable_records 有効"
+                    out_name + " drop_unrecoverable_records 有効"
                     "（部分失敗レコードを恒久破棄）",
                     "drop_unrecoverable_records（既定 off、"
                     "5.1.3+）が有効だと、_bulk が HTTP 200 の"
@@ -8821,8 +9200,9 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "（error ログ1行、リトライなし）、無効・"
                     "未設定では Retry_Limit まで再送された。"
                     "poison-pill 対策として意図的な場合も"
-                    "あるため medium とした。opensearch "
-                    "出力での受理・挙動は未実測のため対象外。",
+                    "あるため medium とした。opensearch 出力でも"
+                    "同キーは受理される（5.2.2 --dry-run 実測、"
+                    "公式も同仕様を明記）。",
                     "破棄してよいレコードだけが対象か、error "
                     "ログ／dropped records メトリクスを監視"
                     "しているか確認する。意図的なら理由を記録"
