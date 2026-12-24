@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（240件＋G001/G002）
+## ルール（252件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -393,6 +393,16 @@ V093 opentelemetry source max_concurrent_requests が小さい
 （超過リクエスト拒否、low〜high。公式） /
 V094 fluent/logstash connection_limit が小さい（同時接続
 頭打ち、low〜high。公式） /
+V095 datadog_agent 受け付けるデータ型がゼロ（入口で全破棄、high。
+公式＋validate） /
+V096 prometheus_scrape endpoints 空（対象ゼロ、high。validate） /
+V097 host_metrics collectors 空（収集ゼロ、medium。validate） /
+V098 opentelemetry batch.max_bytes が小さい（大きい単一イベント
+拒否、low〜high。公式＋validate） /
+V099 loki remove_structured_metadata_fields（本文から削除、low。
+公式） /
+V100 splunk_hec_logs/humio_logs timestamp_key 空（時刻なし、low。
+公式＋実配送） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -758,7 +768,14 @@ F144 splunk splunk_send_raw（未知キーでバッチ拒否、medium。
 公式＋dry-run） /
 F145 cloudwatch_logs log_key（他フィールド落下、low。公式） /
 F146 rewrite_tag emitter_mem_buf_limit が小さい（再書き込み
-停止で行き先喪失、low〜high。公式＋dry-run）
+停止で行き先喪失、low〜high。公式＋dry-run） /
+F147 入力 routable=false（全レコード破棄、high。公式＋実測） /
+F148 blob upload_failure_action=delete（失敗時に原本削除、high。
+公式＋dry-run） /
+F149 log_to_metrics discard_logs（全ログ破棄、medium。公式） /
+F150 kmsg prio_level が低い（通常ログ破棄、low〜high。公式） /
+F151 head buf_size が小さい（既定256バイト、low〜medium。公式） /
+F152 forward tag 固定（下流 match 不一致で破棄、low。公式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

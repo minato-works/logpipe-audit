@@ -6553,6 +6553,74 @@ class Session2030RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(cfg(
             "    Time_Format ${TF}\n")), "F094"), ["info"])
 
+    def test_f147_routable_false(self):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n    Routable false\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(findings, "F147"),
+                         ["high"])
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(findings, "F147"), [])
+
+    def test_f148_blob_upload_failure_delete(self):
+        base = ("[OUTPUT]\n    Name stdout\n    Match *\n")
+        _, findings = audit(
+            "[INPUT]\n    Name blob\n    Path /tmp/*.log\n"
+            "    Upload_Failure_Action delete\n" + base)
+        self.assertEqual(self._sev(findings, "F148"),
+                         ["high"])
+        _, findings = audit(
+            "[INPUT]\n    Name blob\n    Path /tmp/*.log\n"
+            "    Upload_Failure_Action add_suffix\n" + base)
+        self.assertEqual(self._sev(findings, "F148"), [])
+
+    def test_f149_log_to_metrics_discard_logs(self):
+        base = ("[FILTER]\n    Name log_to_metrics\n"
+                "    Match *\n    Metric_Name m\n")
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(
+            base + "    Discard_Logs true\n" + out),
+            "F149"), ["medium"])
+        self.assertEqual(self._sev(self._fb(base + out),
+                                   "F149"), [])
+
+    def test_f150_kmsg_prio_level(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name kmsg\n    Prio_Level 2\n"
+            + out)
+        self.assertEqual(self._sev(findings, "F150"),
+                         ["high"])
+        _, findings = audit(
+            "[INPUT]\n    Name kmsg\n    Prio_Level 8\n"
+            + out)
+        self.assertEqual(self._sev(findings, "F150"), [])
+
+    def test_f151_head_buf_size(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name head\n    File /tmp/x.log\n"
+            + out)
+        self.assertEqual(self._sev(findings, "F151"),
+                         ["low"])
+        _, findings = audit(
+            "[INPUT]\n    Name head\n    File /tmp/x.log\n"
+            "    Buf_Size 64K\n" + out)
+        self.assertEqual(self._sev(findings, "F151"), [])
+
+    def test_f152_forward_tag_fixed(self):
+        base = ("[OUTPUT]\n    Name forward\n    Match *\n"
+                "    Host 127.0.0.1\n    Port 24224\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Tag fixed.tag\n"),
+            "F152"), ["low"])
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F152"), [])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V056", "V057", "F093", "F094"):
@@ -8253,8 +8321,75 @@ class Session0630RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(base + out),
                                    "F146"), [])
 
+    def test_v095_datadog_agent_empty_types(self):
+        base = "    type: datadog_agent\n"
+        self.assertEqual(self._sev(self._src(
+            base + "    enabled_data_types: []\n"),
+            "V095"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    enabled_data_types: [logs]\n"
+            "    disable_logs: true\n"),
+            "V095"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    enabled_data_types: [logs]\n"),
+            "V095"), [])
+
+    def test_v096_prometheus_scrape_empty_endpoints(self):
+        base = "    type: prometheus_scrape\n"
+        self.assertEqual(self._sev(self._src(
+            base + "    endpoints: []\n"),
+            "V096"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    endpoints: [http://x/metrics]\n"),
+            "V096"), [])
+
+    def test_v097_host_metrics_empty_collectors(self):
+        base = "    type: host_metrics\n"
+        self.assertEqual(self._sev(self._src(
+            base + "    collectors: []\n"),
+            "V097"), ["medium"])
+        self.assertEqual(self._sev(self._src(base),
+                                   "V097"), [])
+
+    def _sink_yaml(self, body):
+        return self._vec(
+            "sources:\n  s:\n    type: demo_logs\n"
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def test_v098_otel_batch_max_bytes_small(self):
+        base = ("    type: opentelemetry\n"
+                "    endpoint: http://127.0.0.1:4317\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    batch: {max_bytes: 10}\n"),
+            "V098"), ["high"])
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V098"), [])
+
+    def test_v099_loki_remove_structured_metadata(self):
+        base = ("    type: loki\n"
+                "    endpoint: http://127.0.0.1:3100\n"
+                "    labels: {job: x}\n"
+                "    structured_metadata: {level: \"{{ .level }}\"}\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    remove_structured_metadata_fields: true\n"),
+            "V099"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V099"), [])
+
+    def test_v100_timestamp_key_empty(self):
+        base = ("    type: splunk_hec_logs\n"
+                "    endpoint: http://127.0.0.1:8088\n"
+                "    default_token: t\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    timestamp_key: \"\"\n"),
+            "V100"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V100"), [])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("V089", "V090", "V091", "V092", "V093",
-                     "V094", "F143", "F144", "F145", "F146"):
+        for rule in ("V095", "V096", "V097", "V098", "V099",
+                     "V100", "F147", "F148", "F149", "F150",
+                     "F151", "F152"):
             self.assertIn(rule, KNOWN_RULES)

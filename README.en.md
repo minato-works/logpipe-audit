@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (240 + G001/G002)
+## Rules (252 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -503,7 +503,19 @@ truncated, low-high; official docs) /
 V093 small opentelemetry source `max_concurrent_requests`
 (excess requests rejected, low-high; official docs) /
 V094 small fluent/logstash `connection_limit` (simultaneous
-connections capped, low-high; official docs).
+connections capped, low-high; official docs) /
+V095 datadog_agent accepts zero data types (all dropped at
+ingress, high; official docs + validate) /
+V096 empty prometheus_scrape `endpoints` (no targets, high;
+validate) /
+V097 empty host_metrics `collectors` (nothing collected,
+medium; validate) /
+V098 small opentelemetry `batch.max_bytes` (large single
+events rejected, low-high; official docs + validate) /
+V099 loki `remove_structured_metadata_fields` (fields removed
+from body, low; official docs) /
+V100 empty splunk_hec_logs/humio_logs `timestamp_key` (no
+timestamp, low; official docs + live capture).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -951,7 +963,19 @@ F145 cloudwatch_logs `log_key` (other fields dropped, low;
 official docs) /
 F146 small rewrite_tag `emitter_mem_buf_limit` (re-emit
 stalls and records lose their destination, low-high; official
-docs + dry-run).
+docs + dry-run) /
+F147 input `routable=false` (all records discarded, high;
+official docs + measured) /
+F148 blob `upload_failure_action=delete` (original deleted on
+failure, high; official docs + dry-run) /
+F149 log_to_metrics `discard_logs` (all logs discarded,
+medium; official docs) /
+F150 low kmsg `prio_level` (normal logs dropped, low-high;
+official docs) /
+F151 small head `buf_size` (default 256 bytes, low-medium;
+official docs) /
+F152 fixed forward `tag` (downstream match misses dropped,
+low; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

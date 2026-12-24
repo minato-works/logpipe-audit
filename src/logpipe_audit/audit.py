@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 95)]
-    + [f"F{i:03d}" for i in range(1, 147)]
+    [f"V{i:03d}" for i in range(1, 101)]
+    + [f"F{i:03d}" for i in range(1, 153)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5994,6 +5994,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v077_v082_findings(comps))
     f.extend(_v083_v088_findings(comps))
     f.extend(_v089_v094_findings(comps))
+    f.extend(_v095_v100_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -10108,6 +10109,362 @@ def _f143_f146_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 07:30 session rules (F147-F152) ---
+# Measured on Fluent Bit 5.2.2:
+# - F147: dummy input Routable false passes --dry-run and at
+#   runtime produced 0 stdout records in 4s, while Routable
+#   true produced 4; help: false means data is discarded.
+# - F148: blob input Upload_Failure_Action delete passes
+#   --dry-run; help lists delete/emit_log/add_suffix.
+# - F149: log_to_metrics Discard_Logs true passes --dry-run;
+#   help: all logs discarded whether metrics emitted or not.
+# - F150: kmsg Prio_Level 2 passes --dry-run; help: kernel
+#   log dropped if priority > prio_level, default 8.
+# - F151: head input passes --dry-run; help Buf_Size
+#   default 256 bytes.
+# - F152: forward output Tag fixed.tag passes --dry-run;
+#   help: custom Tag for outgoing records.
+OWN_MEASUREMENT_0730 = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_INPUTS = ("https://docs.fluentbit.io/manual/pipeline/"
+                 "inputs/")
+FLUENT_BLOB = ("https://docs.fluentbit.io/manual/data-pipeline/"
+               "inputs/blob")
+FLUENT_LOG_TO_METRICS = ("https://docs.fluentbit.io/manual/"
+                         "pipeline/filters/log-to-metrics")
+FLUENT_KMSG = ("https://docs.fluentbit.io/manual/pipeline/"
+               "inputs/kernel-log")
+FLUENT_HEAD = ("https://docs.fluentbit.io/manual/pipeline/"
+               "inputs/head")
+
+
+def _f147_f152_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "input":
+            routable = (c.get("routable") or "").strip().lower()
+            if routable in ("false", "off", "no", "0"):
+                f.append(Finding(
+                    "F147", "high",
+                    "入力 routable=false で全レコードが破棄される",
+                    f"{name or 'input'} 入力に routable=false。"
+                    "ヘルプ明記で false のデータは破棄され、"
+                    "出力へ一切届かない。入力自体は正常に"
+                    "動くため、テンプレート残骸や誤設定でも"
+                    "エラーなく全損する。--dry-run は通り、"
+                    "実測でも stdout 0件（true では出力あり、"
+                    "5.2.2）。",
+                    "routable を外すか true に戻す。意図的な"
+                    "破棄なら入力ごと削除する。",
+                    FLUENT_INPUTS + "（routable）／"
+                    + OWN_MEASUREMENT_0730,
+                    FLUENT_APPLIES, c.label))
+            if name == "blob":
+                action = (c.get("upload_failure_action")
+                          or "").strip().lower()
+                if action == "delete":
+                    f.append(Finding(
+                        "F148", "high",
+                        "blob upload_failure_action=delete で"
+                        "失敗時に原本が消える",
+                        "upload_failure_action=delete。"
+                        "アップロードに失敗したファイルが"
+                        "削除されるため、再送できず原本ごと"
+                        "消失する（ヘルプ: delete/emit_log/"
+                        "add_suffix）。成功時削除と違い、"
+                        "障害時にだけ不可逆に消える。"
+                        "--dry-run は通る（5.2.2 実測）。",
+                        "add_suffix か emit_log に変え、"
+                        "失敗ファイルを残して再送できる"
+                        "ようにする。",
+                        FLUENT_BLOB
+                        + "（upload_failure_action）／"
+                        + OWN_MEASUREMENT_0730,
+                        FLUENT_APPLIES, c.label))
+            if name == "kmsg":
+                prio = _to_float(c.get("prio_level"))
+                if prio is not None and prio < 8:
+                    sev = ("high" if prio <= 3 else
+                           "medium" if prio <= 5 else "low")
+                    f.append(Finding(
+                        "F150", sev,
+                        "kmsg prio_level が低く通常のカーネル"
+                        "ログが破棄される",
+                        f"prio_level={prio:g}（既定 8）。"
+                        "priority が prio_level より大きい"
+                        "カーネルログは drop される"
+                        "（ヘルプ明記）。低くするほど"
+                        "通常レベルのログが静かに消える。"
+                        "--dry-run は通る（5.2.2 実測）。",
+                        "prio_level を 8（全件）に戻すか、"
+                        "捨ててよい priority だけに絞る。",
+                        FLUENT_KMSG + "（prio_level）／"
+                        + OWN_MEASUREMENT_0730,
+                        FLUENT_APPLIES, c.label))
+            if name == "head":
+                raw = c.get("buf_size")
+                size = _parse_size_value(raw)
+                if raw is None or (size is not None
+                                   and size <= 8192):
+                    if raw is None:
+                        sev = "low"
+                        detail = ("buf_size 未設定のため既定 "
+                                  "256 バイトが読み取り"
+                                  "バッファになる")
+                    else:
+                        sev = ("medium" if size <= 256
+                               else "low")
+                        detail = f"buf_size={raw}（{size}バイト）"
+                    f.append(Finding(
+                        "F151", sev,
+                        "head buf_size が小さく長い行が"
+                        "分割・切り捨てされ得る",
+                        detail + "（ヘルプ既定値 256）。"
+                        "長い行はバッファ単位で分割され、"
+                        "1レコードとして扱われなくなる。"
+                        "--dry-run は通る（5.2.2 実測）。",
+                        "buf_size を実ログ行長より十分"
+                        "大きく（64K 以上）設定する。",
+                        FLUENT_HEAD + "（buf_size）／"
+                        + OWN_MEASUREMENT_0730,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "filter" and name == "log_to_metrics":
+            if _truthy(c.get("discard_logs") or ""):
+                f.append(Finding(
+                    "F149", "medium",
+                    "log_to_metrics discard_logs で全ログが"
+                    "破棄される",
+                    "discard_logs が有効。メトリクス化した"
+                    "か否かによらず全ログが破棄され、"
+                    "後段の出力へ届かない（ヘルプ明記）。"
+                    "Match 範囲が広いと意図せず全損する。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "ログも残すなら discard_logs を外す。"
+                    "使う場合は Match をメトリクス専用"
+                    "タグに絞る。",
+                    FLUENT_LOG_TO_METRICS
+                    + "（discard_logs）／"
+                    + OWN_MEASUREMENT_0730,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "forward":
+            tag = (c.get("tag") or "").strip().strip("\"'")
+            if tag and not _is_placeholder(tag):
+                f.append(Finding(
+                    "F152", "low",
+                    "forward tag 固定で下流の match に"
+                    "一致しない分が破棄される",
+                    f"tag={tag}。全レコードのタグが固定値に"
+                    "上書きされる（ヘルプ明記）。下流の"
+                    "Fluentd/Fluent Bit 側 match に一致"
+                    "しない分はエラーなく破棄され、"
+                    "元のタグでの振り分けも失われる。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "tag 固定が必須でなければ外し、"
+                    "元のタグを保持する。使う場合は"
+                    "下流 match と一致するか確認する。",
+                    FLUENT_FORWARD + "（tag）／"
+                    + OWN_MEASUREMENT_0730,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 07:30 session rules (V095-V100) ---
+# Measured on Vector 0.64.0 (validate --no-environment):
+# - V095: datadog_agent enabled_data_types=[] and
+#   [logs]+disable_logs=true both validate; schema says
+#   disabled types are removed from the accepted list.
+# - V096: prometheus_scrape endpoints=[] validates
+#   (omitting the key is a validate error).
+# - V097: host_metrics collectors=[] validates; schema
+#   default is the full collector list.
+# - V098: opentelemetry sink batch.max_bytes=10 validates;
+#   schema: an individual event larger than the limit is
+#   rejected (unlike http, measured earlier).
+# - V099: loki remove_structured_metadata_fields=true
+#   validates; schema default false (twin of V072).
+# - V100: splunk_hec_logs / humio_logs timestamp_key=""
+#   validate; schema: no timestamp is set on sent events,
+#   and a local HTTP capture showed no time field (splunk).
+OWN_MEASUREMENT_0730_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_DD_AGENT = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/datadog_agent/")
+VECTOR_PROM_SCRAPE = ("https://vector.dev/docs/reference/"
+                      "configuration/sources/"
+                      "prometheus_scrape/")
+VECTOR_HOST_METRICS = ("https://vector.dev/docs/reference/"
+                       "configuration/sources/host_metrics/")
+VECTOR_OTEL_SINK = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/opentelemetry/")
+VECTOR_SPLUNK_HEC = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/splunk_hec_logs/")
+VECTOR_HUMIO = ("https://vector.dev/docs/reference/"
+                "configuration/sinks/humio_logs/")
+
+
+def _is_empty_list_prop(value) -> bool:
+    return (value is not None
+            and str(value).strip().strip("\"'") in ("[]", "")
+            and not _split_list_prop(value))
+
+
+def _v095_v100_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "datadog_agent":
+            raw = c.get("enabled_data_types")
+            enabled = [x.lower() for x in
+                       _split_list_prop(raw)]
+            disabled = [t for t in ("logs", "metrics",
+                                    "traces", "apm_stats")
+                        if _truthy(c.get("disable_" + t)
+                                   or "")]
+            effective = [t for t in enabled
+                         if t not in disabled]
+            if raw is not None and not effective:
+                f.append(Finding(
+                    "V095", "high",
+                    "datadog_agent の受け付けるデータ型が"
+                    "ゼロ（入口で全て破棄）",
+                    f"enabled_data_types={raw}"
+                    + (f"、disable_*={disabled}"
+                       if disabled else "")
+                    + "。受け付けるデータ型が空のため、"
+                    "Agent から送られた logs/metrics/"
+                    "traces が入口で捨てられる（schema: "
+                    "disable_* で無効化された型はリスト"
+                    "から除かれる）。validate は通る"
+                    "（0.64.0 実測）。",
+                    "enabled_data_types に必要な型を残し、"
+                    "disable_* と矛盾しないようにする。",
+                    VECTOR_DD_AGENT
+                    + "（enabled_data_types）／"
+                    + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+            elif raw is not None and enabled and disabled:
+                f.append(Finding(
+                    "V095", "low",
+                    "datadog_agent disable_* で一部データ型が"
+                    "入口で破棄される",
+                    f"enabled_data_types={enabled} に対し "
+                    f"disable_*={disabled} が交差し、"
+                    f"実効は {effective} のみ。無効化された"
+                    "型は入口で捨てられる（schema）。"
+                    "validate は通る（0.64.0 実測）。",
+                    "disable_* を外し enabled_data_types "
+                    "だけで表現する（disable_* は廃止予定）。",
+                    VECTOR_DD_AGENT
+                    + "（enabled_data_types）／"
+                    + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "prometheus_scrape":
+            if _is_empty_list_prop(c.get("endpoints")) \
+                    and not _split_list_prop(c.get("targets")):
+                f.append(Finding(
+                    "V096", "high",
+                    "prometheus_scrape endpoints が空"
+                    "（スクレイプ対象ゼロ）",
+                    "endpoints=[] で targets も空。対象が"
+                    "ゼロのためメトリクスが一切入らないが、"
+                    "キー省略と違い明示的な空リストは "
+                    "validate を通る（0.64.0 実測）。"
+                    "テンプレート生成の失敗が静かな"
+                    "ゼロ件になる。",
+                    "endpoints か targets に実対象を"
+                    "設定する。生成元で空リストを"
+                    "エラーにする。",
+                    VECTOR_PROM_SCRAPE + "（endpoints）／"
+                    + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "host_metrics":
+            if _is_empty_list_prop(c.get("collectors")):
+                f.append(Finding(
+                    "V097", "medium",
+                    "host_metrics collectors が空"
+                    "（何も収集されない）",
+                    "collectors=[]。収集器がゼロのため"
+                    "何も出力されない（schema 既定は全"
+                    "収集器）。validate は通る"
+                    "（0.64.0 実測）。",
+                    "collectors を外して既定に戻すか、"
+                    "必要な収集器を列挙する。",
+                    VECTOR_HOST_METRICS + "（collectors）／"
+                    + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "opentelemetry":
+            mb = _to_float(c.get("batch.max_bytes"))
+            if mb is not None and 0 < mb < 1048576:
+                sev = ("high" if mb <= 1024 else
+                       "medium" if mb <= 65536 else "low")
+                f.append(Finding(
+                    "V098", sev,
+                    "opentelemetry batch.max_bytes が小さい"
+                    "（大きい単一イベントが拒否される）",
+                    f"batch.max_bytes={mb:g}。上限を超える"
+                    "単一イベントは単体配送されず拒否"
+                    "される（schema 明記）。大きい"
+                    "イベントだけ偏って欠ける。validate は"
+                    "通る（0.64.0 実測）。",
+                    "batch.max_bytes を最大イベントより"
+                    "十分大きくする。",
+                    VECTOR_OTEL_SINK
+                    + "（batch.max_bytes）／"
+                    + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "loki":
+            has_sm = any(k == "structured_metadata" or
+                         k.startswith("structured_metadata.")
+                         for k in c.props)
+            if has_sm and _truthy(c.get(
+                    "remove_structured_metadata_fields")
+                    or ""):
+                f.append(Finding(
+                    "V099", "low",
+                    "loki remove_structured_metadata_fields で"
+                    "本文からフィールドが消える",
+                    "remove_structured_metadata_fields が"
+                    "有効（既定 false）。structured "
+                    "metadata に使ったフィールドが本文から"
+                    "削除される（schema）。本文でも検索"
+                    "したい項目が静かに消える。validate は"
+                    "通る（0.64.0 実測）。",
+                    "本文にも残すなら "
+                    "remove_structured_metadata_fields を"
+                    "外す。",
+                    VECTOR_LOKI
+                    + "（remove_structured_metadata_"
+                    "fields）／" + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype in (
+                "splunk_hec_logs", "humio_logs"):
+            raw = c.get("timestamp_key")
+            if raw is not None and str(raw).strip() \
+                    .strip("\"'") == "":
+                f.append(Finding(
+                    "V100", "low",
+                    f"{ctype} timestamp_key が空"
+                    "（イベントに時刻が付かない）",
+                    "timestamp_key=\"\"。送信イベントに "
+                    "timestamp が設定されない（schema "
+                    "明記、splunk はローカル受信で time "
+                    "欠落を実測）。取込時刻で索引化され、"
+                    "バックフィルや遅延ログが現在時刻に"
+                    "寄って検索から消えたように見える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "timestamp_key に実時刻フィールドを"
+                    "指定する。受信側抽出に委ねる場合は"
+                    "その旨を明記する。",
+                    (VECTOR_SPLUNK_HEC
+                     if ctype == "splunk_hec_logs"
+                     else VECTOR_HUMIO)
+                    + "（timestamp_key）／"
+                    + OWN_MEASUREMENT_0730_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -10141,6 +10498,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f133_f140_findings(comps))
     f.extend(_f141_f142_findings(comps))
     f.extend(_f143_f146_findings(comps))
+    f.extend(_f147_f152_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
