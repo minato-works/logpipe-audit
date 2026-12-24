@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 101)]
-    + [f"F{i:03d}" for i in range(1, 153)]
+    [f"V{i:03d}" for i in range(1, 107)]
+    + [f"F{i:03d}" for i in range(1, 159)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5995,6 +5995,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v083_v088_findings(comps))
     f.extend(_v089_v094_findings(comps))
     f.extend(_v095_v100_findings(comps))
+    f.extend(_v101_v106_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -10465,6 +10466,399 @@ def _v095_v100_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 08:30 session rules (V101-V106) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema):
+# - V101: file sink truncate.after_secs=1 validates; schema:
+#   files are truncated after the set seconds regardless of
+#   state (after_modified/after_close variants likewise).
+# - V102: websocket_server message_buffering.max_events=1
+#   validates; schema default 1000, ring buffer, oldest lost.
+# - V103: sample max_state_bytes=10 validates; schema default
+#   128MiB, LRU eviction of per-group sampling state.
+# - V104: gcp_stackdriver_logs severity_key validates; schema:
+#   the named field is removed from the log event.
+# - V105: aws_s3 source sqs.max_number_of_messages=0
+#   validates; schema default 10 (messages polled per batch).
+# - V106: aws_s3 source sqs.delete_failed_message=true
+#   validates; schema default true, non-retryable messages
+#   are deleted from the queue.
+# Rejected: databricks_zerobus batch.max_bytes>10MB is a
+# validate error (exit 78), so no silent-loss rule is needed.
+OWN_MEASUREMENT_0830_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_FILE_SINK = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/file/")
+VECTOR_WS_SERVER = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/websocket_server/")
+VECTOR_GCP_STACKDRIVER = ("https://vector.dev/docs/reference/"
+                          "configuration/sinks/"
+                          "gcp_stackdriver_logs/")
+VECTOR_AWS_S3_SOURCE = ("https://vector.dev/docs/reference/"
+                        "configuration/sources/aws_s3/")
+
+
+def _v101_v106_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "file":
+            for key in ("truncate.after_secs",
+                        "truncate.after_modified_time_secs",
+                        "truncate.after_close_time_secs"):
+                secs = _to_float(c.get(key))
+                if secs is not None and 0 < secs <= 86400:
+                    sev = ("high" if secs <= 60 else
+                           "medium" if secs <= 3600 else "low")
+                    f.append(Finding(
+                        "V101", sev,
+                        "file sink " + key + " が短く"
+                        "未読データごと切り捨てられる",
+                        f"{key}={secs:g}秒。期限を過ぎた"
+                        "ファイルは状態によらず truncate "
+                        "される（schema 明記）。下流の"
+                        "収集・ローテーションが間に合わない"
+                        "分は、読まれる前に消える。"
+                        "validate は通る（0.64.0 実測）。",
+                        "truncate 期限を下流の収集間隔と"
+                        "障害復旧時間より十分長くするか、"
+                        "truncate 自体を外して"
+                        "ローテーション側に任せる。",
+                        VECTOR_FILE_SINK + "（truncate）／"
+                        + OWN_MEASUREMENT_0830_V,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "websocket_server":
+            me = _to_float(c.get("message_buffering.max_events"))
+            if me is not None and 0 < me < 1000:
+                sev = ("high" if me <= 10 else
+                       "medium" if me <= 100 else "low")
+                f.append(Finding(
+                    "V102", sev,
+                    "websocket_server message_buffering."
+                    "max_events が小さい（再接続時の"
+                    "リプレイがほぼ残らない）",
+                    f"max_events={me:g}（既定 1000）。"
+                    "バッファはリングバッファで、上限に"
+                    "達すると最古のメッセージから失われる"
+                    "（schema 明記）。遅れて接続した"
+                    "クライアントへのリプレイが"
+                    f"直近 {me:g} 件しか残らない。"
+                    "validate は通る（0.64.0 実測）。",
+                    "max_events を既定級（1000以上）に"
+                    "戻すか、リプレイ不要なら"
+                    "message_buffering 自体を外す。",
+                    VECTOR_WS_SERVER
+                    + "（message_buffering.max_events）／"
+                    + OWN_MEASUREMENT_0830_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "sample":
+            msb = _to_float(c.get("max_state_bytes"))
+            if (msb is not None and 0 < msb < 1048576
+                    and c.get("group_by")):
+                sev = "medium" if msb <= 65536 else "low"
+                f.append(Finding(
+                    "V103", sev,
+                    "sample max_state_bytes が小さく"
+                    "グループ状態が追い出される",
+                    f"max_state_bytes={msb:g}（既定 "
+                    "134217728）。上限に達すると LRU で"
+                    "グループのサンプリング状態が"
+                    "破棄され、再登場したグループは"
+                    "カウンタが初期化されて保持率が"
+                    "崩れる（schema 明記）。group_by の"
+                    "カーディナリティが高いほど偏る。"
+                    "validate は通る（0.64.0 実測）。",
+                    "max_state_bytes を既定級に戻すか、"
+                    "group_by のカーディナリティを下げる。",
+                    VECTOR_SAMPLE + "（max_state_bytes）／"
+                    + OWN_MEASUREMENT_0830_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "gcp_stackdriver_logs":
+            key = (c.get("severity_key") or "").strip().strip("\"'")
+            if key and not _is_placeholder(key):
+                sev = ("medium" if key.lower() in
+                       ("message", "msg", "log") else "low")
+                f.append(Finding(
+                    "V104", sev,
+                    "gcp_stackdriver_logs severity_key の"
+                    "フィールドが本文から削除される",
+                    f"severity_key={key}。指定フィールドは"
+                    " severity へ移されたうえでイベント"
+                    "から削除される（schema 明記）。"
+                    "本文でも検索したい項目が静かに"
+                    "消える。validate は通る"
+                    "（0.64.0 実測）。",
+                    "本文にも残すなら上流 remap で"
+                    "複製してから severity_key に渡す。",
+                    VECTOR_GCP_STACKDRIVER
+                    + "（severity_key）／"
+                    + OWN_MEASUREMENT_0830_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "aws_s3":
+            mnm = _to_float(c.get("sqs.max_number_of_messages"))
+            if mnm is not None and mnm == 0:
+                f.append(Finding(
+                    "V105", "high",
+                    "aws_s3 sqs.max_number_of_messages=0"
+                    "（ポーリング対象ゼロ）",
+                    "max_number_of_messages=0（既定 10）。"
+                    "1回のポーリングで取得するメッセージ"
+                    "数の上限がゼロのため、キューに"
+                    "溜まるだけでオブジェクトが一切"
+                    "処理されない。validate は通る"
+                    "（0.64.0 実測）。",
+                    "max_number_of_messages を既定級"
+                    "（10）に戻す。",
+                    VECTOR_AWS_S3_SOURCE
+                    + "（sqs.max_number_of_messages）／"
+                    + OWN_MEASUREMENT_0830_V,
+                    VECTOR_APPLIES, c.label))
+            if _truthy(c.get("sqs.delete_failed_message")
+                       or ""):
+                f.append(Finding(
+                    "V106", "low",
+                    "aws_s3 sqs.delete_failed_message で"
+                    "失敗メッセージが削除される",
+                    "delete_failed_message が有効"
+                    "（既定も true）。sink に拒否され"
+                    "再試行不能なメッセージはキューから"
+                    "削除される（schema 明記）ため、"
+                    "DLQ へ逃がさないと失敗分が"
+                    "回収できない。明示設定はその判断の"
+                    "確認として指摘する。validate は通る"
+                    "（0.64.0 実測）。",
+                    "失敗分を残すなら "
+                    "delete_failed_message=false とし、"
+                    "キューの DLQ（redrive）で回収する。",
+                    VECTOR_AWS_S3_SOURCE
+                    + "（sqs.delete_failed_message）／"
+                    + OWN_MEASUREMENT_0830_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 08:30 session rules (F153-F158) ---
+# Measured on Fluent Bit 5.2.2:
+# - F153: kubernetes_events kube_watch_timeout=0 passes
+#   --dry-run; official docs: 0 disables the watch/idle
+#   timeouts and a hung watch connection then never
+#   delivers again (default 10m since 5.1).
+# - F154: kube_retention_time=5m / kube_request_limit=10
+#   pass --dry-run; help defaults 1h / 0 (no limit).
+# - F155: docker_events against a fake unix socket:
+#   reconnect.retry_limits=2, interval=1 logged
+#   "Failed to retry. Giving up..." and never reconnected
+#   after the socket came back, process still alive.
+#   Help defaults: limits 5, interval 1.
+# - F156: docker_events buffer_size=100 passes --dry-run;
+#   help default 8k.
+# - F157: datadog dd_message_key=nosuchkey passes --dry-run;
+#   local HTTP capture: no message remap happened (log key
+#   sent as-is), while dd_message_key=log produced
+#   message=... . Help default log.
+# - F158: azure log_type=my-app.logs passes --dry-run;
+#   help: log_type_key value overwrites log_type, missing
+#   key falls back to log_type (default fluentbit).
+#   Microsoft Log-Type allows alphanumerics and _ only.
+# Rejected: type_converter same-name conversion works as
+# in-place conversion (measured: n "42" -> 42, failed id
+# kept original with error log), so no rule.
+OWN_MEASUREMENT_0830_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_K8S_EVENTS = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/inputs/kubernetes-events")
+FLUENT_DOCKER_EVENTS = ("https://docs.fluentbit.io/manual/"
+                        "pipeline/inputs/docker-events")
+FLUENT_DATADOG = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/datadog")
+FLUENT_AZURE = ("https://docs.fluentbit.io/manual/"
+                "pipeline/outputs/azure")
+
+
+def _f153_f158_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "input" and name == "kubernetes_events":
+            wt = c.get("kube_watch_timeout")
+            wt_secs = _parse_duration_secs(wt)
+            if wt is not None and wt_secs == 0:
+                f.append(Finding(
+                    "F153", "medium",
+                    "kubernetes_events kube_watch_timeout=0"
+                    "（ハングした watch が二度と復帰しない）",
+                    "kube_watch_timeout=0（既定 10m）。"
+                    "watch と読み取りアイドルの両"
+                    "タイムアウトが無効化され、配送だけ"
+                    "止まった接続を保持し続ける（公式"
+                    "明記）。イベントが無警告で止まり"
+                    "続ける。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "kube_watch_timeout を既定級（10m）に"
+                    "戻し、ハング時に再接続させる。",
+                    FLUENT_K8S_EVENTS
+                    + "（kube_watch_timeout）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+            ret = _parse_duration_secs(
+                c.get("kube_retention_time"))
+            if ret is not None and 0 < ret < 3600:
+                sev = "high" if ret <= 600 else "medium"
+                f.append(Finding(
+                    "F154", sev,
+                    "kubernetes_events kube_retention_time"
+                    " が短く停止中のイベントを取りこぼす",
+                    f"kube_retention_time="
+                    f"{c.get('kube_retention_time')}"
+                    "（既定 1h）。保持期間より古い"
+                    "イベントは取得対象にならないため、"
+                    "停止・再起動がこの期間を超えると"
+                    "その間のイベントが静かに欠ける。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "kube_retention_time を想定停止時間"
+                    "より長く（既定 1h 以上）する。",
+                    FLUENT_K8S_EVENTS
+                    + "（kube_retention_time）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+            limit = _to_float(c.get("kube_request_limit"))
+            if limit is not None and 0 < limit <= 100:
+                f.append(Finding(
+                    "F154", "low",
+                    "kubernetes_events kube_request_limit"
+                    " が小さく一覧が切り捨てられ得る",
+                    f"kube_request_limit={limit:g}"
+                    "（既定 0=無制限）。list クエリの"
+                    "上限が小さいと、イベントが多い"
+                    "期間の分が取得から漏れ得る。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "kube_request_limit を外して無制限に"
+                    "戻すか、十分大きくする。",
+                    FLUENT_K8S_EVENTS
+                    + "（kube_request_limit）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "docker_events":
+            limits_raw = c.get("reconnect.retry_limits")
+            interval_raw = c.get("reconnect.retry_interval")
+            limits = _to_float(limits_raw)
+            interval = _parse_duration_secs(interval_raw)
+            eff_limits = limits if limits is not None else 5
+            eff_interval = interval if interval is not None else 1
+            window = eff_limits * eff_interval
+            explicit = limits_raw is not None or \
+                interval_raw is not None
+            if window <= 5 or (explicit and window <= 30):
+                sev = ("medium" if explicit and window <= 5
+                       else "low")
+                f.append(Finding(
+                    "F155", sev,
+                    "docker_events の再接続猶予が短く"
+                    "諦めた後は無言で止まる",
+                    f"再接続猶予は約{window:g}秒"
+                    f"（retry_limits={eff_limits:g} × "
+                    f"retry_interval={eff_interval:g}秒、"
+                    "既定 5×1秒）。猶予を超えると"
+                    "再接続を諦め、プロセスは生き続けた"
+                    "まま以降のイベントが全損する"
+                    "（5.2.2 実測: Giving up 後、"
+                    "socket 復帰後も再接続なし）。"
+                    "Docker デーモン再起動は容易に"
+                    "この猶予を超える。",
+                    "reconnect.retry_limits と "
+                    "reconnect.retry_interval を"
+                    "デーモン再起動時間より長く"
+                    "（例: 60×5秒）設定する。",
+                    FLUENT_DOCKER_EVENTS
+                    + "（reconnect.retry_limits）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+            buf = _parse_size_value(c.get("buffer_size"))
+            if buf is not None and buf < 8192:
+                sev = "medium" if buf <= 1024 else "low"
+                f.append(Finding(
+                    "F156", sev,
+                    "docker_events buffer_size が小さく"
+                    "大きいイベントが切り捨てられ得る",
+                    f"buffer_size={c.get('buffer_size')}"
+                    f"（{buf}バイト、既定 8k）。"
+                    "ラベル・属性の多いコンテナ"
+                    "イベント JSON は容易に超え、"
+                    "分割・パース失敗で欠け得る。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "buffer_size を既定級（8k以上、"
+                    "余裕を持って 64k）に"
+                    "設定する。",
+                    FLUENT_DOCKER_EVENTS
+                    + "（buffer_size）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "datadog":
+            key = (c.get("dd_message_key") or "").strip() \
+                .strip("\"'")
+            if key and key.lower() not in ("log", "message") \
+                    and not _is_placeholder(key):
+                f.append(Finding(
+                    "F157", "low",
+                    "datadog dd_message_key 指定キー不在時"
+                    "は message へリマップされない",
+                    f"dd_message_key={key}（既定 log）。"
+                    "指定キーがレコードに無いと "
+                    "message へのリマップが起きず、"
+                    "本文が別フィールドに埋もれたまま"
+                    "送られる（5.2.2 ローカル受信で"
+                    "実測: 不在キーは log のまま、"
+                    "log 指定では message 化）。",
+                    "上流が全レコードに "
+                    f"{key} を付ける保証を確認するか、"
+                    "dd_message_key を実本文キーに"
+                    "合わせる。",
+                    FLUENT_DATADOG + "（dd_message_key）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "azure":
+            log_type = (c.get("log_type") or "").strip() \
+                .strip("\"'")
+            if log_type and not _is_placeholder(log_type) \
+                    and not re.fullmatch(
+                        r"[A-Za-z0-9_]{1,100}", log_type):
+                f.append(Finding(
+                    "F158", "medium",
+                    "azure log_type に使えない文字が"
+                    "含まれリクエストが拒否され得る",
+                    f"log_type={log_type}。Log Analytics "
+                    "の Log-Type は英数字と _ のみ"
+                    "（100文字以内）で、- や . を含むと"
+                    "不正な Log-Type として拒否され"
+                    "得る。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "log_type を英数字と _ のみに"
+                    "書き換える（例: my_app_logs）。",
+                    FLUENT_AZURE + "（log_type）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+            elif c.get("log_type_key") and not log_type:
+                f.append(Finding(
+                    "F158", "low",
+                    "azure log_type_key 不在時は既定"
+                    "テーブル fluentbit へ誤配送される",
+                    "log_type_key 設定済みだが log_type "
+                    "未設定。キーがレコードに無い分は"
+                    "既定 log_type=fluentbit"
+                    "（fluentbit_CL）へ送られ、"
+                    "探しても見つからない（ヘルプ明記）。"
+                    "値に - や . が含まれると Log-Type "
+                    "として拒否もされ得る。",
+                    "log_type にフォールバック先を"
+                    "明示し、log_type_key の値が"
+                    "英数字と _ のみになるよう"
+                    "上流で整える。",
+                    FLUENT_AZURE + "（log_type_key）／"
+                    + OWN_MEASUREMENT_0830_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -10499,6 +10893,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f141_f142_findings(comps))
     f.extend(_f143_f146_findings(comps))
     f.extend(_f147_f152_findings(comps))
+    f.extend(_f153_f158_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

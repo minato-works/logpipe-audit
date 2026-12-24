@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (252 + G001/G002)
+## Rules (264 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -515,7 +515,19 @@ events rejected, low-high; official docs + validate) /
 V099 loki `remove_structured_metadata_fields` (fields removed
 from body, low; official docs) /
 V100 empty splunk_hec_logs/humio_logs `timestamp_key` (no
-timestamp, low; official docs + live capture).
+timestamp, low; official docs + live capture) /
+V101 short file `truncate` deadlines (unread data truncated,
+low-high; official docs + validate) /
+V102 small websocket_server `message_buffering.max_events`
+(replay barely retained, low-high; official docs + validate) /
+V103 small sample `max_state_bytes` (group state evicted,
+low-medium; official docs + validate) /
+V104 gcp_stackdriver_logs `severity_key` (field removed from
+body, low-medium; official docs) /
+V105 aws_s3 `sqs.max_number_of_messages=0` (nothing polled,
+high; validate) /
+V106 aws_s3 `sqs.delete_failed_message` (failed messages
+deleted, low; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -975,7 +987,19 @@ official docs) /
 F151 small head `buf_size` (default 256 bytes, low-medium;
 official docs) /
 F152 fixed forward `tag` (downstream match misses dropped,
-low; official docs).
+low; official docs) /
+F153 kubernetes_events `kube_watch_timeout=0` (hung watch
+never recovers, medium; official docs + dry-run) /
+F154 short kubernetes_events `kube_retention_time` / small
+`kube_request_limit` (events missed, low-high; official docs) /
+F155 short docker_events reconnect window (gives up, then
+silently stops, low-medium; measured) /
+F156 small docker_events `buffer_size` (low-medium;
+official docs) /
+F157 datadog `dd_message_key` absent means no `message`
+remap (low; live capture) /
+F158 azure `log_type` charset / `log_type_key` fallback
+misdelivery (low-medium; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

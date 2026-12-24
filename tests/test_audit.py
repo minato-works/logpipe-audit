@@ -8387,9 +8387,156 @@ class Session0630RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._sink_yaml(base),
                                    "V100"), [])
 
+    def test_v101_file_truncate_tiny(self):
+        base = ("    type: file\n"
+                "    path: /tmp/out.log\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    truncate: {after_secs: 1}\n"),
+            "V101"), ["high"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    truncate: {after_secs: 604800}\n"),
+            "V101"), [])
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V101"), [])
+
+    def test_v102_websocket_server_max_events_small(self):
+        base = ("    type: websocket_server\n"
+                "    address: 127.0.0.1:19001\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    message_buffering: {max_events: 1}\n"),
+            "V102"), ["high"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    message_buffering: {max_events: 1000}\n"),
+            "V102"), [])
+
+    def test_v103_sample_max_state_bytes_small(self):
+        def cfg(extra):
+            return self._vec(
+                "sources:\n  s:\n    type: demo_logs\n"
+                "transforms:\n  t:\n    type: sample\n"
+                "    inputs: [s]\n    rate: 10\n" + extra +
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [t]\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(cfg(
+            "    group_by: \"{{ message }}\"\n"
+            "    max_state_bytes: 10\n"), "V103"), ["medium"])
+        self.assertEqual(self._sev(cfg(
+            "    max_state_bytes: 10\n"), "V103"), [])
+        self.assertEqual(self._sev(cfg(
+            "    group_by: \"{{ message }}\"\n"),
+            "V103"), [])
+
+    def test_v104_gcp_severity_key_removed(self):
+        base = ("    type: gcp_stackdriver_logs\n"
+                "    log_id: test\n    project_id: test\n"
+                "    resource: {type: global}\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    severity_key: severity\n"),
+            "V104"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    severity_key: message\n"),
+            "V104"), ["medium"])
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V104"), [])
+
+    def test_v105_v106_aws_s3_sqs(self):
+        def cfg(extra):
+            return self._vec(
+                "sources:\n  s:\n    type: aws_s3\n"
+                "    region: us-east-1\n"
+                "    sqs:\n"
+                "      queue_url: https://sqs.example/q\n"
+                + extra +
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [s]\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(cfg(
+            "      max_number_of_messages: 0\n"),
+            "V105"), ["high"])
+        self.assertEqual(self._sev(cfg(""), "V105"), [])
+        self.assertEqual(self._sev(cfg(
+            "      delete_failed_message: true\n"),
+            "V106"), ["low"])
+        self.assertEqual(self._sev(cfg(
+            "      delete_failed_message: false\n"),
+            "V106"), [])
+
+    def test_f153_k8s_events_watch_timeout_zero(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name kubernetes_events\n"
+            "    kube_watch_timeout 0\n" + out)
+        self.assertEqual(self._sev(findings, "F153"),
+                         ["medium"])
+        _, findings = audit(
+            "[INPUT]\n    Name kubernetes_events\n" + out)
+        self.assertEqual(self._sev(findings, "F153"), [])
+
+    def test_f154_k8s_events_retention_and_limit(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name kubernetes_events\n"
+            "    kube_retention_time 5m\n"
+            "    kube_request_limit 10\n" + out)
+        self.assertEqual(self._sev(findings, "F154"),
+                         ["high", "low"])
+        _, findings = audit(
+            "[INPUT]\n    Name kubernetes_events\n" + out)
+        self.assertEqual(self._sev(findings, "F154"), [])
+
+    def test_f155_docker_events_retry_window(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name docker_events\n" + out)
+        self.assertEqual(self._sev(findings, "F155"),
+                         ["low"])
+        _, findings = audit(
+            "[INPUT]\n    Name docker_events\n"
+            "    reconnect.retry_limits 60\n"
+            "    reconnect.retry_interval 5\n" + out)
+        self.assertEqual(self._sev(findings, "F155"), [])
+
+    def test_f156_docker_events_buffer_size(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name docker_events\n"
+            "    buffer_size 100\n" + out)
+        self.assertEqual(self._sev(findings, "F156"),
+                         ["medium"])
+        _, findings = audit(
+            "[INPUT]\n    Name docker_events\n" + out)
+        self.assertEqual(self._sev(findings, "F156"), [])
+
+    def test_f157_datadog_dd_message_key(self):
+        base = ("[OUTPUT]\n    Name datadog\n"
+                "    Match *\n    Host 127.0.0.1\n"
+                "    apikey x\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    dd_message_key msg\n"),
+            "F157"), ["low"])
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F157"), [])
+
+    def test_f158_azure_log_type(self):
+        base = ("[OUTPUT]\n    Name azure\n"
+                "    Match *\n    Customer_ID x\n"
+                "    Shared_Key eA==\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    log_type my-app.logs\n"),
+            "F158"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    log_type_key app\n"),
+            "F158"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    log_type my_app\n"),
+            "F158"), [])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("V095", "V096", "V097", "V098", "V099",
-                     "V100", "F147", "F148", "F149", "F150",
-                     "F151", "F152"):
+        for rule in ("V101", "V102", "V103", "V104", "V105",
+                     "V106", "F153", "F154", "F155", "F156",
+                     "F157", "F158"):
             self.assertIn(rule, KNOWN_RULES)
