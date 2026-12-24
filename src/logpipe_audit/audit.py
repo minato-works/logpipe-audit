@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 83)]
-    + [f"F{i:03d}" for i in range(1, 141)]
+    [f"V{i:03d}" for i in range(1, 89)]
+    + [f"F{i:03d}" for i in range(1, 143)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1398,8 +1398,12 @@ def _parse_fluent_classic(text: str):
             continue
         if current_section is None:
             continue
-        m = re.match(r"([\w.]+)\s+(.+)$", stripped) or \
-            re.match(r"([\w.]+)\s*[:=]\s*(.+)$", stripped)
+        # Hyphenated keys are real Fluent Bit properties
+        # (k8s-logging.exclude, measured 5.2.2); without the
+        # hyphen in the key class they were silently dropped
+        # by this parser, hiding F141-class settings.
+        m = re.match(r"([\w.-]+)\s+(.+)$", stripped) or \
+            re.match(r"([\w.-]+)\s*[:=]\s*(.+)$", stripped)
         if m:
             key = m.group(1).lower()
             value = _strip_quotes(m.group(2).strip())
@@ -5988,6 +5992,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v069_v072_findings(comps))
     f.extend(_v073_v076_findings(comps))
     f.extend(_v077_v082_findings(comps))
+    f.extend(_v083_v088_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -9534,6 +9539,275 @@ def _f133_f140_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-25 05:30 session rules (V083-V088, F141-F142) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V083/V084: doris headers.max_filter_ratio="1" +
+#   strict_mode="true" + headers.where validate (exit 0);
+#   headers are passed through to Doris Stream Load, where
+#   filtered rows up to the ratio still succeed (Doris docs,
+#   default ratio 0) and where-unselected rows are not even
+#   counted in the ratio.
+# - V085: greptimedb_logs extra_params.skip_error/ignore_errors
+#   ="true" validate; GreptimeDB docs: failing lines are
+#   skipped and the rest succeed (their own Vector example
+#   sets skip_error=true).
+# - V086: aws_sns message_deduplication_id="fixed-id"
+#   validates; schema says it should be unique per event,
+#   SNS FIFO dedupes identical ids within 5 minutes.
+# - V087: nats source subscriber_capacity=10 validates;
+#   schema: messages are dropped once the subscriber buffer
+#   (default 65536) fills.
+# - V088: dnstap max_frame_length=1024 validates (mode tcp);
+#   schema: frames longer than this are discarded
+#   (default 102400).
+# - F141: kubernetes filter K8S-Logging.Exclude On passes
+#   --dry-run; help: Pods can exclude themselves via the
+#   fluentbit.io/exclude annotation (default false).
+#   namespace_exclude is the namespace-level twin.
+# - F142: pgsql output accepts ANY property silently:
+#   bogus_key_xyz, dbname and username all pass --dry-run
+#   (exit 0), while stdout rejects bogus keys (exit 1).
+#   Legacy Fluentd-style keys (dbname/username/time_column)
+#   are therefore ignored, and missing host/database/table/
+#   user fall back to libpq environment/defaults.
+# Rejected: exec maximum_buffer_size_bytes=100 still
+# delivered a 500-char line intact (no truncation);
+# http max_decoded_body_size ratio already F036; throttle/
+# rewrite_tag/sampling/influx sequence_tag already covered
+# or previously rejected after measurement.
+OWN_MEASUREMENT_0530 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_DORIS = ("https://vector.dev/docs/reference/"
+                "configuration/sinks/doris/")
+DORIS_MESSY = ("https://doris.apache.org/docs/3.x/data-operate/"
+               "import/handling-messy-data/")
+VECTOR_GREPTIME = ("https://vector.dev/docs/reference/"
+                   "configuration/sinks/greptimedb_logs/")
+GREPTIME_PIPELINE = ("https://docs.greptime.com/reference/"
+                     "pipeline/write-log-api/")
+VECTOR_SNS = ("https://vector.dev/docs/reference/"
+              "configuration/sinks/aws_sns/")
+VECTOR_NATS_SRC = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/nats/")
+VECTOR_DNSTAP = ("https://vector.dev/docs/reference/"
+                 "configuration/sources/dnstap/")
+FLUENT_K8S_FILTER = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/filters/kubernetes")
+FLUENT_PGSQL = ("https://docs.fluentbit.io/manual/"
+                "pipeline/outputs/postgresql")
+
+
+def _v083_v088_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "doris":
+            ratio = _to_float(c.get("headers.max_filter_ratio"))
+            if ratio is not None and ratio > 0:
+                sev = ("high" if ratio >= 0.5 else
+                       "medium" if ratio > 0.1 else "low")
+                strict = (c.get("headers.strict_mode") or "") \
+                    .strip().strip("\"'").lower()
+                note = ("strict_mode=true のため型変換失敗行も"
+                        "filtered 扱いになる。" if strict == "true"
+                        else "")
+                f.append(Finding(
+                    "V083", sev,
+                    "doris max_filter_ratio で不良行が"
+                    "成功扱いのまま捨てられる",
+                    f"headers.max_filter_ratio={ratio:g}。"
+                    "Stream Load は filtered 行の比率が"
+                    "この閾値以下ならジョブ成功を返し、"
+                    "Vector は ack する（Doris 公式、既定0）。"
+                    + note
+                    + "型崩れ・長さ超過・パーティション無しの"
+                    "行が最大でこの比率まで無言で消える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "max_filter_ratio は 0 に戻し、不良行で"
+                    "ロードを失敗させて気づけるようにする。"
+                    "許容するなら filtered 行数を監視する。",
+                    VECTOR_DORIS + "（headers）／" + DORIS_MESSY
+                    + "／" + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+            where = c.get("headers.where")
+            if where is not None and str(where).strip() \
+                    and not _is_placeholder(where):
+                f.append(Finding(
+                    "V084", "medium",
+                    "doris headers.where で条件外の行が"
+                    "取り込まれない",
+                    f"headers.where={where}。Stream Load の "
+                    "where 条件に合わない行は unselected "
+                    "として数えられるだけでロードは成功し、"
+                    "max_filter_ratio の計算からも除外される"
+                    "（Doris 公式）。移行時の仮条件や"
+                    "コピペ残りだと恒常的に一部が消える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "where が意図的な絞り込みか確認し、"
+                    "不要なら外す。意図的なら抑制設定に"
+                    "理由を残し unselected 行数を監視する。",
+                    VECTOR_DORIS + "（headers.where）／"
+                    + DORIS_MESSY + "／" + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "greptimedb_logs":
+            keys = [k for k in ("extra_params.skip_error",
+                                "extra_params.ignore_errors")
+                    if _truthy(str(c.get(k) or "")
+                               .strip().strip("\"'"))]
+            if keys:
+                f.append(Finding(
+                    "V085", "medium",
+                    "greptimedb_logs の skip_error / "
+                    "ignore_errors で失敗行が捨てられる",
+                    " / ".join(keys) + " が有効。pipeline "
+                    "実行や NDJSON パースに失敗した行だけが"
+                    "スキップされ、残りは成功として返る"
+                    "（GreptimeDB 公式。公式の Vector 例自体が "
+                    "skip_error=true を書いている）。型不一致"
+                    "（同一フィールドに数値と文字列等）で"
+                    "静かに欠ける。validate は通る"
+                    "（0.64.0 実測）。",
+                    "skip_error / ignore_errors を外して"
+                    "失敗を顕在化させるか、スキップ行数を"
+                    "サーバ側で監視する。",
+                    VECTOR_GREPTIME + "（extra_params）／"
+                    + GREPTIME_PIPELINE + "／"
+                    + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "aws_sns":
+            dedup = c.get("message_deduplication_id")
+            if dedup is not None:
+                value = str(dedup).strip().strip("\"'")
+                if value and "{{" not in value \
+                        and not _is_placeholder(value):
+                    f.append(Finding(
+                        "V086", "high",
+                        "aws_sns message_deduplication_id が"
+                        "固定値で別イベントが重複排除される",
+                        f"message_deduplication_id={value} は"
+                        "テンプレートでない固定値。schema は"
+                        "イベントごとに一意な値を要求し、SNS "
+                        "FIFO は同一 ID を5分間重複として"
+                        "配信しないため、2件目以降の別"
+                        "イベントが静かに消える。validate は"
+                        "通る（0.64.0 実測）。",
+                        "message_deduplication_id には"
+                        "イベントごとの一意な ID を"
+                        "テンプレートで入れるか、コンテンツ"
+                        "ベース重複排除に任せて設定を外す。",
+                        VECTOR_SNS
+                        + "（message_deduplication_id）／"
+                        + OWN_MEASUREMENT_0530,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "nats":
+            cap = _to_float(c.get("subscriber_capacity"))
+            if cap is not None and cap < 65536:
+                sev = ("high" if cap <= 100 else
+                       "medium" if cap <= 1000 else "low")
+                f.append(Finding(
+                    "V087", sev,
+                    "nats source subscriber_capacity が"
+                    "小さい（溢れた分が破棄される）",
+                    f"subscriber_capacity={cap:g}（既定 "
+                    "65,536）。購読バッファが満杯になると"
+                    "受信メッセージは破棄される（schema "
+                    "明記）。下流が詰まった瞬間にまとめて"
+                    "欠ける。validate は通る（0.64.0 実測）。",
+                    "subscriber_capacity を既定以上に戻すか、"
+                    "JetStream の永続購読で再送可能にする。",
+                    VECTOR_NATS_SRC
+                    + "（subscriber_capacity）／"
+                    + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "dnstap":
+            limit = _to_float(c.get("max_frame_length"))
+            if limit is not None and limit < 102400:
+                sev = ("high" if limit <= 4096 else
+                       "medium" if limit < 16384 else "low")
+                f.append(Finding(
+                    "V088", sev,
+                    "dnstap max_frame_length が小さい"
+                    "（長いフレームが破棄される）",
+                    f"max_frame_length={limit:g} バイト"
+                    "（既定 102,400）。これより長いフレームは"
+                    "破棄される（schema 明記）。大きい DNS "
+                    "応答ほど欠けるため、欠落が偏る。"
+                    "validate は通る（0.64.0 実測）。",
+                    "max_frame_length を既定以上に戻す。"
+                    "意図的な制限なら破棄数を監視する。",
+                    VECTOR_DNSTAP + "（max_frame_length）／"
+                    + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f141_f142_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "filter" and name == "kubernetes":
+            keys = [k for k in ("k8s-logging.exclude",
+                                "namespace_exclude")
+                    if _truthy(c.get(k) or "")]
+            if keys:
+                f.append(Finding(
+                    "F141", "medium",
+                    "kubernetes フィルタの exclude 許可で"
+                    "Pod 側 annotation により全件除外できる",
+                    " / ".join(keys) + " が有効。Pod（または "
+                    "namespace）の fluentbit.io/exclude "
+                    "annotation で、その Pod のログ全体が"
+                    "パイプラインから除外される（ヘルプ明記、"
+                    "既定 false）。設定ファイルだけ見ても"
+                    "「特定 Pod だけ出ない」理由が見えない。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "exclude が意図的か確認し、annotation を"
+                    "付けられる主体を把握する。不要なら"
+                    "無効に戻す。",
+                    FLUENT_K8S_FILTER
+                    + "（k8s-logging.exclude）／"
+                    + OWN_MEASUREMENT_0530,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "pgsql":
+            legacy = [k for k in ("dbname", "username",
+                                  "time_column", "user_name")
+                      if c.get(k) is not None]
+            missing = [k for k in ("host", "database",
+                                   "table", "user")
+                       if c.get(k) is None]
+            if legacy or missing:
+                sev = "high" if legacy else "medium"
+                parts = []
+                if legacy:
+                    parts.append(
+                        "旧式キー " + " / ".join(legacy)
+                        + " は pgsql の documented keys"
+                        "（database / user / timestamp_key）"
+                        "ではなく無言で無視される")
+                if missing:
+                    parts.append(
+                        " / ".join(missing) + " が未設定で、"
+                        "接続先は libpq の環境変数・既定値に"
+                        "寄るため設定ファイルだけでは"
+                        "実際の保存先を確定できない")
+                f.append(Finding(
+                    "F142", sev,
+                    "pgsql 出力の接続先が確定できない"
+                    "（旧式キーは無言で無視される）",
+                    "。".join(parts) + "。pgsql は未知の"
+                    "プロパティもエラーにしない（5.2.2 実測: "
+                    "bogus キーでも --dry-run 成功、stdout "
+                    "出力は失敗）。誤った DB へ書かれれば"
+                    "本来の保存先からは消失に見える。",
+                    "host / port / user / database / table / "
+                    "timestamp_key を documented keys で"
+                    "明示し、旧式キーを置き換える。",
+                    FLUENT_PGSQL + "／" + OWN_MEASUREMENT_0530,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -9565,6 +9839,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f118_f123_findings(comps))
     f.extend(_f124_f132_findings(comps))
     f.extend(_f133_f140_findings(comps))
+    f.extend(_f141_f142_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

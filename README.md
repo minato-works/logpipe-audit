@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（222件＋G001/G002）
+## ルール（230件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -368,7 +368,19 @@ medium/high。0.64.0実測） /
 V081 amqp properties.expiration_ms が短い（キュー滞留分が
 期限切れ破棄、low/medium。公式＋validate実測） /
 V082 amqp unroutable publish 検知不可（mandatory 相当なし、
-テンプレート宛先・routing_key 未設定、low/medium。公式） /
+テンプレート宛先・routing_key 未設定、low/medium。公式 /
+V083 doris headers.max_filter_ratio（不良行が成功扱いで
+破棄、low〜high。公式＋validate実測） /
+V084 doris headers.where（条件外行が取り込まれない、
+medium。公式＋validate実測） /
+V085 greptimedb_logs extra_params skip_error /
+ignore_errors（失敗行スキップ、medium。公式） /
+V086 aws_sns message_deduplication_id 固定値（重複排除で
+消える、high。公式＋validate実測） /
+V087 nats source subscriber_capacity が小さい（溢れ破棄、
+low〜high。公式） /
+V088 dnstap max_frame_length が小さい（長いフレーム破棄、
+low〜high。公式） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -723,7 +735,11 @@ F138 http 入力 parser.max_records 等が小さい
 F139 multiline partial_message 待機上限（断片が
 未結合のまま流れる、low/medium。公式＋dry-run） /
 F140 s3/gcs/azure upload_timeout が長い（未アップロード
-滞留、low/medium。公式）
+滞留、low/medium。公式） /
+F141 kubernetes フィルタ exclude 許可（Pod annotation で
+全件除外可能、medium。公式＋dry-run） /
+F142 pgsql 接続先が確定できない（旧式キーは無言で無視、
+未設定は libpq 環境依存、medium/high。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

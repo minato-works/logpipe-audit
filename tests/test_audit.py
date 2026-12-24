@@ -7995,3 +7995,128 @@ class Session0430RulesTest(unittest.TestCase):
                      "V082", "F133", "F134", "F135", "F136",
                      "F137", "F138", "F139", "F140"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0530RulesTest(unittest.TestCase):
+    """V083-V088/F141-F142 measured 2026-12-25 05:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink(self, body):
+        return self._vec(
+            "sources:\n  app: {type: stdin}\n"
+            "sinks:\n  out:\n    inputs: [app]\n" + body)
+
+    def test_v083_doris_filter_ratio(self):
+        base = ("    type: doris\n"
+                "    endpoints: ['http://127.0.0.1:8030']\n"
+                "    database: db\n    table: t\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink(
+            base + "    headers: {max_filter_ratio: '1',"
+            " strict_mode: 'true'}\n"), "V083"), ["high"])
+        self.assertEqual(self._sev(self._sink(
+            base + "    headers: {max_filter_ratio: '0.05'}\n"),
+            "V083"), ["low"])
+        self.assertEqual(self._sev(self._sink(base), "V083"), [])
+
+    def test_v084_doris_where(self):
+        base = ("    type: doris\n"
+                "    endpoints: ['http://127.0.0.1:8030']\n"
+                "    database: db\n    table: t\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink(
+            base + "    headers: {where: \"status >= 500\"}\n"),
+            "V084"), ["medium"])
+        self.assertEqual(self._sev(self._sink(base), "V084"), [])
+
+    def test_v085_greptimedb_skip_error(self):
+        base = ("    type: greptimedb_logs\n"
+                "    endpoint: http://127.0.0.1:4000\n"
+                "    table: logs\n")
+        self.assertEqual(self._sev(self._sink(
+            base + "    extra_params: {skip_error: 'true'}\n"),
+            "V085"), ["medium"])
+        self.assertEqual(self._sev(self._sink(
+            base + "    extra_params: {ignore_errors: 'true'}\n"),
+            "V085"), ["medium"])
+        self.assertEqual(self._sev(self._sink(base), "V085"), [])
+
+    def test_v086_sns_fixed_dedup_id(self):
+        base = ("    type: aws_sns\n"
+                "    topic_arn: arn:aws:sns:us-east-1:1:t.fifo\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink(
+            base + "    message_deduplication_id: fixed-id\n"),
+            "V086"), ["high"])
+        self.assertEqual(self._sev(self._sink(
+            base + "    message_deduplication_id:"
+            " '{{ event_id }}'\n"), "V086"), [])
+        self.assertEqual(self._sev(self._sink(base), "V086"), [])
+
+    def test_v087_nats_subscriber_capacity(self):
+        def cfg(cap):
+            return self._vec(
+                "sources:\n  n:\n    type: nats\n"
+                "    url: nats://127.0.0.1:4222\n"
+                "    subject: logs\n    connection_name: v\n"
+                f"    subscriber_capacity: {cap}\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [n]\n    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(cfg(10), "V087"), ["high"])
+        self.assertEqual(self._sev(cfg(500), "V087"), ["medium"])
+        self.assertEqual(self._sev(cfg(65536), "V087"), [])
+
+    def test_v088_dnstap_max_frame_length(self):
+        def cfg(limit):
+            return self._vec(
+                "sources:\n  dns:\n    type: dnstap\n"
+                "    mode: tcp\n    address: 127.0.0.1:6000\n"
+                f"    max_frame_length: {limit}\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [dns]\n    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(cfg(1024), "V088"), ["high"])
+        self.assertEqual(self._sev(cfg(8192), "V088"), ["medium"])
+        self.assertEqual(self._sev(cfg(102400), "V088"), [])
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_f141_kubernetes_exclude(self):
+        self.assertEqual(self._sev(self._fb(
+            "[FILTER]\n    Name kubernetes\n    Match *\n"
+            "    K8S-Logging.Exclude On\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"),
+            "F141"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            "[FILTER]\n    Name kubernetes\n    Match *\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n"),
+            "F141"), [])
+
+    def test_f142_pgsql_legacy_and_missing(self):
+        self.assertEqual(self._sev(self._fb(
+            "[OUTPUT]\n    Name pgsql\n    Match *\n"
+            "    dbname mydb\n    username u\n"),
+            "F142"), ["high"])
+        self.assertEqual(self._sev(self._fb(
+            "[OUTPUT]\n    Name pgsql\n    Match *\n"),
+            "F142"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            "[OUTPUT]\n    Name pgsql\n    Match *\n"
+            "    Host 127.0.0.1\n    Database db\n"
+            "    Table logs\n    User u\n"),
+            "F142"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V083", "V084", "V085", "V086", "V087",
+                     "V088", "F141", "F142"):
+            self.assertIn(rule, KNOWN_RULES)
