@@ -6967,3 +6967,180 @@ class Session2330RulesTest(unittest.TestCase):
         for rule in ("F105", "F106", "F107", "F108", "F109",
                      "V058", "V059"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0030RulesTest(unittest.TestCase):
+    """V060-V065 / F110-F113, measured 2026-12-25 on
+    Vector 0.64.0 / Fluent Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def test_v060_log_to_metric_empty(self):
+        base = ("sources:\n  in:\n    type: stdin\n"
+                "transforms:\n  t:\n    type: log_to_metric\n"
+                "    inputs: [in]\n")
+        sink = ("sinks:\n  o:\n    type: console\n"
+                "    inputs: [t]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(
+            base + "    metrics: []\n" + sink), "V060"), ["high"])
+        self.assertEqual(self._sev(self._vec(base + sink), "V060"),
+                         ["high"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    all_metrics: true\n" + sink), "V060"), [])
+        self.assertEqual(self._sev(self._vec(
+            base + "    metrics:\n      - type: counter\n"
+            "        field: count\n        name: msgs\n" + sink),
+            "V060"), [])
+
+    def test_v061_filter_false(self):
+        def cfg(cond):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "transforms:\n  t:\n    type: filter\n"
+                    "    inputs: [in]\n" + cond
+                    + "sinks:\n  o:\n    type: console\n"
+                    "    inputs: [t]\n    encoding:\n"
+                    "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(
+            cfg("    condition: 'false'\n")), "V061"), ["high"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    condition:\n      type: vrl\n"
+            "      source: 'false'\n")), "V061"), ["high"])
+        self.assertEqual(self._sev(self._vec(
+            cfg("    condition: '.level == \"error\"'\n")),
+            "V061"), [])
+
+    def test_v062_exec_stderr(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: exec\n"
+                    "    command: ['echo', 'hi']\n" + extra
+                    + "sinks:\n  o:\n    type: console\n"
+                    "    inputs: [in]\n    encoding:\n"
+                    "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(
+            cfg("    include_stderr: false\n")), "V062"), ["low"])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V062"), [])
+
+    def test_v063_pubsub(self):
+        def cfg(sink):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    inputs: [in]\n" + sink)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    type: mqtt\n    topic: logs\n"
+            "    quality_of_service: atmostonce\n")), "V063"),
+            ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    type: mqtt\n    topic: logs\n")), "V063"), [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    type: redis\n    data_type: channel\n"
+            "    key: logs\n")), "V063"), ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    type: redis\n    key: logs\n")), "V063"), [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    type: nats\n    subject: logs\n")), "V063"),
+            ["info"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    type: nats\n    subject: logs\n"
+            "    jetstream:\n      enabled: true\n")), "V063"), [])
+
+    def test_v064_datadog(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    type: datadog_logs\n"
+                    "    inputs: [in]\n"
+                    "    default_api_key: x\n" + extra)
+        self.assertEqual(self._sev(self._vec(cfg("")), "V064"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    truncate_oversized_logs:\n"
+            "      max_log_bytes: 1000000\n")), "V064"), [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    truncate_oversized_logs: {}\n"
+            "    max_payload_bytes: 9000000\n")), "V064"),
+            ["medium"])
+
+    def test_v065_cloudwatch_batch(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n"
+                    "    type: aws_cloudwatch_logs\n"
+                    "    inputs: [in]\n    group_name: g\n"
+                    "    stream_name: s\n" + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    batch:\n      max_bytes: 5000000\n")), "V065"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    batch:\n      max_events: 50000\n")), "V065"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    batch:\n      max_bytes: 1048576\n"
+            "      max_events: 10000\n")), "V065"), [])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V065"), [])
+
+    def test_f110_splunk_event_key(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name tail\n"
+                "    Path /var/log/app.log\n"
+                "    DB /tmp/tail.db\n"
+                "    storage.type filesystem\n"
+                "[OUTPUT]\n    Name splunk\n    Match *\n"
+                "    Host example.com\n    Splunk_Token x\n"
+                "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Event_Key $log\n"), "F110"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Event_Key $log\n"
+            "    Event_Field level info\n"), "F110"), ["info"])
+        self.assertEqual(self._sev(self._fb(base), "F110"), [])
+
+    def test_f111_counter(self):
+        cfg = ("[SERVICE]\n    Flush 1\n"
+               "[INPUT]\n    Name dummy\n"
+               "    Dummy {\"log\":\"x\"}\n    Tag app\n"
+               "[OUTPUT]\n    Name counter\n    Match *\n")
+        findings = self._fb(cfg)
+        self.assertEqual(self._sev(findings, "F111"), ["info"])
+        # retry rules are noise for a counting-only output
+        self.assertEqual(self._sev(findings, "F001"), [])
+
+    def test_f112_format_template(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name tail\n"
+                "    Path /var/log/app.log\n"
+                "    DB /tmp/tail.db\n"
+                "    storage.type filesystem\n"
+                "[OUTPUT]\n    Name file\n    Match *\n"
+                "    Path /tmp/out\n    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Format template\n"
+            "    Template {level} {log}\n"), "F112"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Format json\n"), "F112"), [])
+
+    def test_f113_kinesis_keys(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name tail\n"
+                "    Path /var/log/app.log\n"
+                "    DB /tmp/tail.db\n"
+                "    storage.type filesystem\n"
+                "[OUTPUT]\n    Name kinesis_streams\n"
+                "    Match *\n    region us-east-1\n"
+                "    stream s\n    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    log_key log\n"), "F113"), ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F113"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V060", "V061", "V062", "V063", "V064",
+                     "V065", "F110", "F111", "F112", "F113"):
+            self.assertIn(rule, KNOWN_RULES)

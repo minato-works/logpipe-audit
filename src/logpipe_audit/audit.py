@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 60)]
-    + [f"F{i:03d}" for i in range(1, 110)]
+    [f"V{i:03d}" for i in range(1, 66)]
+    + [f"F{i:03d}" for i in range(1, 114)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5966,6 +5966,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v053_v055_findings(comps))
     f.extend(_v056_v057_findings(comps))
     f.extend(_v058_v059_findings(comps))
+    f.extend(_v060_v065_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -7476,6 +7477,332 @@ def _v058_v059_findings(comps) -> list[Finding]:
                     VECTOR_APPLIES, c.label))
     return f
 
+
+# --- 2026-12-25 00:30 session rules (V060-V065, F110-F113) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V060: log_to_metric with metrics: [] (or no metrics key)
+#   validates and exits 0 delivering nothing; a numeric-field
+#   counter control delivered. all_metrics is the exception.
+# - V061: filter condition 'false' validates, exits 0, 0
+#   delivered ('true' control delivered).
+# - V062: exec source include_stderr: false (schema default
+#   true) drops stderr lines entirely; true delivered both.
+# - V063: schema defaults -- mqtt quality_of_service default
+#   atleastonce, redis data_type default list, nats jetstream
+#   default {enabled: false}. atmostonce / channel / core NATS
+#   are fire-and-forget pub/sub: no subscriber, no delivery,
+#   no error back to the sender.
+# - V064: datadog_logs truncate_oversized_logs is an options
+#   object (bool is rejected by validate); schema text says
+#   untruncated oversized logs can be truncated by the Datadog
+#   intake, max_payload_bytes default 5,000,000, and single
+#   events still over max_payload_bytes are dropped.
+# - V065: aws_cloudwatch_logs batch.max_bytes 5,000,000 /
+#   max_events 50,000 validates silently; PutLogEvents limits
+#   are 1,048,576 bytes / 10,000 events per batch (AWS docs).
+# - F110: splunk event_key $log delivered {"event":"hello"}
+#   only -- level/host dropped, HEC 200/204. A missing event_key
+#   field falls back to the whole record (measured), so the
+#   finding is about the other fields, not empty events.
+# - F111: counter output alone delivered nothing anywhere
+#   (counts only); it also drew bogus F001 retry findings, so
+#   it is treated like null (F010): info + skip retry rules.
+# - F112: file format template {level} {message} {log}
+#   delivered "info {message} hello": unreferenced fields are
+#   dropped and a missing key stays literal in the output.
+# - F113: kinesis log_key/data_keys whitelist (official docs;
+#   AWS endpoint not measured locally).
+# Rejected after measurement: influxdb without sequence_tag
+# still emits _seq=0,1,2 on 5.2.2 (auto sequence tag), and
+# exec input buf_size 32k delivered a 100k line in full -- no
+# rules for either.
+OWN_MEASUREMENT_0030 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_DATADOG = ("https://vector.dev/docs/reference/configuration/"
+                  "sinks/datadog_logs/")
+VECTOR_LOG_TO_METRIC = ("https://vector.dev/docs/reference/"
+                        "configuration/transforms/log_to_metric/")
+FLUENT_SPLUNK = "https://docs.fluentbit.io/manual/pipeline/outputs/splunk"
+FLUENT_KINESIS = "https://docs.fluentbit.io/manual/pipeline/outputs/kinesis"
+AWS_PUT_LOG_EVENTS = ("https://docs.aws.amazon.com/AmazonCloudWatchLogs/"
+                      "latest/APIReference/API_PutLogEvents.html")
+
+
+def _v060_v065_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "transform" and ctype == "log_to_metric":
+            metrics = c.get("metrics")
+            has_entries = any(k.startswith("metrics.")
+                              for k in c.props)
+            empty = (metrics is None
+                     or str(metrics).strip() in ("[]", ""))
+            if empty and not has_entries and not _truthy(
+                    c.get("all_metrics") or "") \
+                    and not _is_placeholder(metrics):
+                f.append(Finding(
+                    "V060", "high",
+                    "log_to_metric に metrics 定義がない"
+                    "（入力が消費され何も出ない）",
+                    "metrics が空／未指定で all_metrics も有効で"
+                    "ない log_to_metric は、入力ログを消費して"
+                    "メトリクスを1件も生成しない（0.64.0 実測: "
+                    "validate 通過、終了コード0、配送0件。"
+                    "metrics を1件定義した対照では配送された）。"
+                    "下流 sink が空のまま正常稼働に見える。",
+                    "metrics に生成するメトリクスを定義するか、"
+                    "入力自体がメトリクス構造なら all_metrics: "
+                    "true にする。不要な transform なら削除する。",
+                    VECTOR_LOG_TO_METRIC + "／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "filter":
+            cond = c.get("condition.source") or c.get("condition")
+            cond_v = (str(cond).strip().strip("\"'").strip()
+                      if cond is not None else "")
+            if cond_v == "false":
+                f.append(Finding(
+                    "V061", "high",
+                    "filter の condition が定数 false"
+                    "（全イベント破棄）",
+                    "condition がリテラル false の filter は"
+                    "全イベントを破棄する（0.64.0 実測: validate "
+                    "通過、終了コード0、配送0件。true の対照では"
+                    "配送された）。一時停止のつもりで残した設定"
+                    "や条件書き換えミスが、エラーなく全量喪失に"
+                    "なる。",
+                    "意図した全量破棄なら blackhole / 削除で明示"
+                    "し、そうでなければ condition を実条件に"
+                    "直す。",
+                    VECTOR_ROUTE + "（filter）／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "exec":
+            inc = c.get("include_stderr")
+            if inc is not None and str(inc).strip().strip(
+                    "\"'").lower() == "false":
+                f.append(Finding(
+                    "V062", "low",
+                    "exec source の include_stderr: false"
+                    "（標準エラーが消える）",
+                    "include_stderr の既定は true（0.64.0 "
+                    "generate-schema で確認）。false では"
+                    "コマンドの標準エラー出力がイベント化され"
+                    "ず捨てられる（実測: stdout のみ配送、"
+                    "true では stderr も配送）。障害時の"
+                    "エラーメッセージほど消える。",
+                    "stderr も拾うなら include_stderr を外す／"
+                    "true にする。意図的に捨てるなら抑制設定に"
+                    "理由を残す。",
+                    "https://vector.dev/docs/reference/"
+                    "configuration/sources/exec/／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "mqtt":
+            qos = (c.get("quality_of_service") or "").strip() \
+                .strip("\"'").lower()
+            if qos == "atmostonce":
+                f.append(Finding(
+                    "V063", "low",
+                    "mqtt quality_of_service: atmostonce"
+                    "（QoS0、配送確認なし）",
+                    "quality_of_service の既定は atleastonce"
+                    "（0.64.0 generate-schema で確認）。"
+                    "atmostonce（QoS0）は fire-and-forget で、"
+                    "購読者がいない・切断中のメッセージは"
+                    "保存されず消え、送信側にエラーも返らない。",
+                    "atleastonce（既定）に戻すか、リアルタイム"
+                    "用途で欠落許容なら抑制設定に理由を残す。",
+                    "https://vector.dev/docs/reference/"
+                    "configuration/sinks/mqtt/／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "redis":
+            dtype = (c.get("data_type") or "").strip() \
+                .strip("\"'").lower()
+            if dtype == "channel":
+                f.append(Finding(
+                    "V063", "low",
+                    "redis data_type: channel"
+                    "（Pub/Sub、購読者不在で消える）",
+                    "data_type の既定は list（0.64.0 "
+                    "generate-schema で確認）。channel は"
+                    "Redis Pub/Sub で、今つながっている購読者"
+                    "にしか届かず、購読者不在・切断中の"
+                    "メッセージは保存されず消える。送信側は"
+                    "成功扱いになる。",
+                    "永続化が要るなら data_type: list（既定）に"
+                    "する。Pub/Sub が設計意図なら抑制設定に"
+                    "理由を残す。",
+                    "https://vector.dev/docs/reference/"
+                    "configuration/sinks/redis/／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "nats":
+            if not _truthy(c.get("jetstream.enabled") or ""):
+                f.append(Finding(
+                    "V063", "info",
+                    "nats sink は JetStream 無効"
+                    "（Core NATS、購読者不在で消える）",
+                    "jetstream の既定は {enabled: false}"
+                    "（0.64.0 generate-schema で確認）。"
+                    "Core NATS は購読者がいない subject への"
+                    "publish を保存せず、切断中の購読者分も"
+                    "消える。送信側にエラーは返らない。",
+                    "永続化・再送が要るなら jetstream.enabled: "
+                    "true（stream 必須）にする。リアルタイム"
+                    "用途なら対応不要。",
+                    "https://vector.dev/docs/reference/"
+                    "configuration/sinks/nats/／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "datadog_logs":
+            trunc = c.get("truncate_oversized_logs")
+            has_trunc = trunc is not None or any(
+                k.startswith("truncate_oversized_logs")
+                for k in c.props)
+            payload = _to_float(c.get("max_payload_bytes"))
+            if not has_trunc or (payload is not None
+                                 and payload > 5000000):
+                over = payload is not None and payload > 5000000
+                f.append(Finding(
+                    "V064", "medium" if over else "low",
+                    "datadog_logs の巨大ログ切り捨て対策がない"
+                    if not over else
+                    "datadog_logs max_payload_bytes が"
+                    "Datadog API 上限超",
+                    ("max_payload_bytes=" + str(int(payload))
+                     + " は Datadog API の標準上限 5,000,000 を"
+                     "超える（公式: 上限超は推奨されない。"
+                     "互換エンドポイント向け）。通常の Datadog "
+                     "宛ではバッチ拒否・切り捨ての対象になる。"
+                     if over else
+                     "truncate_oversized_logs 未設定では、"
+                     "Datadog の1ログ上限（既定 max_log_bytes "
+                     "1,000,000）を超えたログが無加工で送られ、"
+                     "Datadog 側で切り捨てられ得る（公式スキーマ"
+                     "明記: intake がさらに切り捨てる場合がある）。"
+                     "max_payload_bytes（既定 5,000,000）を超えた"
+                     "単体イベントは Vector 側で破棄される。"
+                     "送信成功に見えて本文末尾が欠ける。"),
+                    "truncate_oversized_logs: {} を有効化して"
+                    "Vector 側で切り捨てを明示化する（bool では"
+                    "なくオブジェクト形式。true は validate で"
+                    "拒否される、0.64.0 実測）。"
+                    + ("max_payload_bytes は 5,000,000 以下に"
+                       "戻す（互換エンドポイントなら抑制）。"
+                       if over else ""),
+                    VECTOR_DATADOG + "／" + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "aws_cloudwatch_logs":
+            mb = _to_float(c.get("batch.max_bytes"))
+            me = _to_float(c.get("batch.max_events"))
+            over = []
+            if mb is not None and mb > 1048576:
+                over.append(f"batch.max_bytes={int(mb)}"
+                            "（上限 1,048,576）")
+            if me is not None and me > 10000:
+                over.append(f"batch.max_events={int(me)}"
+                            "（上限 10,000）")
+            if over:
+                f.append(Finding(
+                    "V065", "medium",
+                    "aws_cloudwatch_logs の batch が"
+                    "PutLogEvents 上限超",
+                    "、".join(over) + " は CloudWatch Logs "
+                    "PutLogEvents の1バッチ上限を超える"
+                    "（AWS 公式）。Vector 0.64.0 の validate "
+                    "は警告なく通過する（実測）ため、実行時に"
+                    "バッチ全体が拒否され、リトライ枯渇後に"
+                    "まとめて落ちる形になり得る。",
+                    "batch.max_bytes を 1,048,576 以下、"
+                    "batch.max_events を 10,000 以下にする"
+                    "（未設定の既定は上限内）。",
+                    AWS_PUT_LOG_EVENTS + "／"
+                    + OWN_MEASUREMENT_0030,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f110_f113_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "output":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        if name == "splunk":
+            event_key = c.get("event_key")
+            if event_key and not _is_placeholder(event_key):
+                has_field = c.get("event_field") is not None
+                f.append(Finding(
+                    "F110", "info" if has_field else "low",
+                    "splunk event_key で他フィールドが落ちる",
+                    f"event_key {event_key} を付けると、その値"
+                    "だけが HEC の event になり、level / host "
+                    "等の他フィールドは送られない（5.2.2 実測: "
+                    "{log, level, host} が event=log値のみ "
+                    "のみで配送、HEC は成功応答）。指定キーが"
+                    "レコードに無い場合はレコード全体に"
+                    "フォールバックする（実測）ため、空イベント"
+                    "にはならないが、パーサで log を分解した後"
+                    "に event_key $log が残っていると構造化"
+                    "フィールドが黙って消える。"
+                    + ("event_field 併記があるため info とした。"
+                       if has_field else ""),
+                    "他フィールドも要るなら event_field で明示"
+                    "するか event_key を外す（全体が event に"
+                    "ネストされる）。意図的なら抑制設定に理由を"
+                    "残す。",
+                    FLUENT_SPLUNK + "（event_key）／"
+                    + OWN_MEASUREMENT_0030,
+                    FLUENT_APPLIES, c.label))
+        if name in ("file", "http", "tcp", "stdout"):
+            fmt = (c.get("format") or "").strip().lower()
+            template = c.get("template")
+            if fmt == "template" and template:
+                f.append(Finding(
+                    "F112", "low",
+                    "format template で参照外フィールドが"
+                    "落ちる",
+                    f"format template（{template}）は参照した"
+                    "キーだけを出力し、他フィールドは落ちる。"
+                    "存在しないキーは空文字ではなく {key} の"
+                    "リテラルのまま出力される（5.2.2 実測: "
+                    "{level} {message} {log} が "
+                    "\"info {message} hello\" になった）。"
+                    "フィールド改名・追加に追随しないと、"
+                    "出力は成功したまま中身が欠ける／化ける。",
+                    "必要なフィールドを template に列挙し、"
+                    "上流パーサの生成キーと一致させる。"
+                    "全フィールドが要るなら format json 等に"
+                    "戻す。",
+                    FLUENT_MANUAL + "（File output: format "
+                    "template）／" + OWN_MEASUREMENT_0030,
+                    FLUENT_APPLIES, c.label))
+        if name in ("kinesis_streams", "kinesis_firehose"):
+            keys = [k for k in ("log_key", "data_keys")
+                    if c.get(k)]
+            if keys:
+                f.append(Finding(
+                    "F113", "low",
+                    "kinesis " + "/".join(keys)
+                    + " で送信フィールドが絞られる",
+                    "log_key を指定するとそのキーの値だけ、"
+                    "data_keys を指定するとそのキーだけが"
+                    "送られる（公式ドキュメント明記。AWS "
+                    "エンドポイントでの実測は未実施）。後から"
+                    "追加されたフィールド（kubernetes "
+                    "メタデータ等）や改名されたキーは黙って"
+                    "落ち、配送自体は成功する。",
+                    "送るべきフィールドを data_keys に列挙し"
+                    "直すか、全体送信に戻す。意図的な絞り込み"
+                    "なら抑制設定に理由を残す。",
+                    FLUENT_KINESIS + "（log_key / data_keys）",
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -7502,6 +7829,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f095_f100_findings(comps))
     f.extend(_f101_f104_findings(comps))
     f.extend(_f105_f109_findings(comps))
+    f.extend(_f110_f113_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -8351,6 +8679,25 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 FLUENT_MANUAL + "（Buffering and storage）／"
                 + OWN_MEASUREMENT_TAIL_DB,
                 FLUENT_APPLIES, c.label))
+        if out_name in ("counter", "flowcounter"):
+            # Counts records/bytes only; nothing is stored or
+            # delivered (5.2.2 measured: counter alone left no
+            # record anywhere). Like null, retry rules are noise.
+            f.append(Finding(
+                "F111", "info",
+                out_name + " output（数えるだけで配送しない）",
+                out_name + " 出力は件数・サイズを数えるだけで、"
+                "レコードを保持も配送もしない（5.2.2 実測: "
+                "counter 単独ではどこにも残らなかった）。"
+                "デバッグ用に一時的に置いたものが本番経路の"
+                "唯一の出力になっていないか確認する。実配送"
+                "出力と併設されているなら対応不要。",
+                "意図した計数なら対応不要。本番経路なら実 output "
+                "を併設／差し替える。",
+                FLUENT_MANUAL + "（Counter output）／"
+                + OWN_MEASUREMENT_0030,
+                FLUENT_APPLIES, c.label))
+            continue
         if out_name == "null":
             # Intentional discard by design ("just throws away events");
             # retry rules would be pure noise. Info only, in case it was

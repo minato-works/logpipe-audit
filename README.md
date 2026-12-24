@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（168件＋G001/G002）
+## ルール（178件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -316,7 +316,21 @@ V057 dangerously_allow_unconfined_template_resolution 有効
 V058 Parquet batch_encoding の schema_mode relaxed（既定。スキーマ外
 フィールドが無言破棄、low。公式明記＋0.64.0 validate実測） /
 V059 batch_encoding 使用時の compression 併記（トップレベル圧縮は
-bypass され効かない、info。公式明記）
+bypass され効かない、info。公式明記） /
+V060 log_to_metric に metrics 定義なし（入力を消費して何も出ない、
+high。0.64.0実測） /
+V061 filter の condition が定数 false（全量破棄、high。0.64.0実測） /
+V062 exec source の include_stderr: false（標準エラーが消える、low。
+既定 true、0.64.0実測） /
+V063 非永続 pub/sub 宛先（mqtt atmostonce / redis channel は low、
+nats JetStream 無効は info。購読者不在で消える。既定値は
+generate-schema で確認） /
+V064 datadog_logs の truncate_oversized_logs 未設定（巨大ログが
+Datadog 側で切り捨てられ得る、low。max_payload_bytes 上限超は
+medium。公式スキーマ明記） /
+V065 aws_cloudwatch_logs の batch が PutLogEvents 上限超
+（max_bytes 1,048,576 / max_events 10,000、medium。validate は
+警告なく通過、0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -608,7 +622,15 @@ inherit on でも入力はメモリのまま、medium。5.2.2実測） /
 F108 storage.rejected.limit の無効値・極小（keep.rejected on でも
 DLQ コピーがスキップされ何も保存されない、medium/low。5.2.2実測） /
 F109 record_modifier allowlist に本文キーが無い（本文が消えた
-空同然のレコードが配送される、low。5.2.2実測）
+空同然のレコードが配送される、low。5.2.2実測） /
+F110 splunk event_key で他フィールドが落ちる（low、event_field
+併記で info。キー欠落時は全体フォールバック、5.2.2実測） /
+F111 counter / flowcounter output（数えるだけで配送しない、info。
+リトライ系指摘は出さない。5.2.2実測） /
+F112 format template で参照外フィールドが落ちる（欠落キーは
+{key} リテラルのまま出力、low。5.2.2実測） /
+F113 kinesis log_key / data_keys で送信フィールドが絞られる
+（low。公式明記）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

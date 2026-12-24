@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (168 + G001/G002)
+## Rules (178 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -417,7 +417,22 @@ V058 Parquet `batch_encoding` with `schema_mode` relaxed (the
 default; fields outside the schema are silently dropped, low;
 official docs + validate measured on 0.64.0) /
 V059 top-level `compression` alongside `batch_encoding` (bypassed,
-so it does nothing, info; official docs).
+so it does nothing, info; official docs) /
+V060 `log_to_metric` with no `metrics` definitions (consumes input,
+emits nothing, high; measured on 0.64.0) /
+V061 `filter` condition is the literal `false` (everything dropped,
+high; measured on 0.64.0) /
+V062 exec source `include_stderr: false` (stderr disappears, low;
+default true, measured on 0.64.0) /
+V063 non-persistent pub/sub destinations (mqtt `atmostonce` / redis
+`channel` low, nats without JetStream info; messages vanish with no
+subscriber; defaults confirmed via generate-schema) /
+V064 `datadog_logs` without `truncate_oversized_logs` (oversized
+logs can be truncated by the Datadog intake, low;
+`max_payload_bytes` over the API limit is medium; official schema) /
+V065 `aws_cloudwatch_logs` batch over the PutLogEvents limits
+(`max_bytes` 1,048,576 / `max_events` 10,000, medium; validate
+passes silently, measured on 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -774,7 +789,16 @@ F108 invalid or tiny `storage.rejected.limit` (DLQ copy is skipped
 even with `storage.keep.rejected on`, medium/low; measured on
 5.2.2) /
 F109 `record_modifier` allowlist without a body key (records are
-delivered with the body stripped, low; measured on 5.2.2).
+delivered with the body stripped, low; measured on 5.2.2) /
+F110 splunk `event_key` drops the other fields (low, info with
+`event_field`; a missing key falls back to the whole record,
+measured on 5.2.2) /
+F111 `counter` / `flowcounter` output (counts only, delivers
+nothing, info; no retry findings; measured on 5.2.2) /
+F112 `format template` drops unreferenced fields (a missing key
+stays literal `{key}` in the output, low; measured on 5.2.2) /
+F113 kinesis `log_key` / `data_keys` whitelist the sent fields
+(low; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

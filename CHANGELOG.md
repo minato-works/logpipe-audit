@@ -10,6 +10,31 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rules V060-V065 and Fluent Bit rules F110-F113
+  (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
+  binaries unless noted; 178 rules total): V060
+  `log_to_metric` with no `metrics` definitions consumes its
+  input and emits nothing (high). V061 `filter` condition
+  literal `false` drops everything (high). V062 exec source
+  `include_stderr: false` discards stderr (low; default
+  true). V063 non-persistent pub/sub destinations: mqtt
+  `atmostonce` and redis `channel` (low), nats without
+  JetStream (info). V064 `datadog_logs` without
+  `truncate_oversized_logs` lets the Datadog intake truncate
+  oversized logs (low; `max_payload_bytes` over the API
+  limit, medium). V065 `aws_cloudwatch_logs` batch over the
+  PutLogEvents limits (medium; validate passes silently).
+  F110 splunk `event_key` drops the other fields (low).
+  F111 `counter` / `flowcounter` output counts only and
+  delivers nothing (info; retry findings suppressed like
+  `null`). F112 `format template` drops unreferenced fields
+  and leaves missing keys literal (low). F113 kinesis
+  `log_key` / `data_keys` whitelist the sent fields (low;
+  official docs). Candidates rejected after measurement:
+  influxdb without `sequence_tag` still emits an automatic
+  `_seq` tag on 5.2.2, and exec input `buf_size` 32k
+  delivered a 100k line in full.
+
 - Fluent Bit rules F105-F109 and Vector rules V058-V059
   (measured on the real Fluent Bit 5.2.2 / Vector 0.64.0
   binaries; 168 rules total): F105
