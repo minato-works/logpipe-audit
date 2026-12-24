@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (151 + G001/G002)
+## Rules (157 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -396,11 +396,17 @@ V055 journald `current_boot_only` unset (defaults to true, so
 previous-boot entries written after Vector stopped are never read,
 low; `false` fails at startup on systemd 250-257) /
 V056 routing template without a literal prefix (`file.path`,
-`kafka.topic`, `aws_s3.key_prefix`, `loki.tenant_id`, cloudwatch
-`group_name` starting with `{{ ... }}` fails startup under 0.57+
-template confinement, medium; cloudwatch `stream_name` and loki
-label values are exempt since 0.58, `file` accepts `base_dir`;
-out-of-boundary renders drop at runtime; measured on 0.64.0) /
+`kafka.topic`, aws_s3/gcp `key_prefix`, azure `blob_prefix`,
+http `uri`/headers, nats `subject`, mqtt/pulsar `topic`,
+clickhouse `database`/`table`, splunk
+`index`/`source`/`sourcetype`, ES/OpenSearch `bulk.index`,
+redis `key`, amqp `exchange`/`routing_key`, humio `index`,
+greptimedb `table`, loki `tenant_id`/label keys etc. starting
+with `{{ ... }}` fails startup under 0.57+ template
+confinement, medium; cloudwatch `stream_name`, loki label
+values and ES `data_stream.dataset` are exempt, `file` accepts
+`base_dir`; out-of-boundary renders drop at runtime; measured
+on 0.64.0) /
 V057 `dangerously_allow_unconfined_template_resolution` enabled
 (disables both startup and runtime confinement for the whole sink,
 low; measured on 0.64.0).
@@ -718,7 +724,25 @@ measured on 5.2.2) /
 F094 parser `Time_Format` without `Time_Key` (the target defaults
 to the field literally named `time`, which is deleted when parsed;
 a differently named field is never promoted, low; measured on
-5.2.2).
+5.2.2) /
+F095 parser `Time_Strict Off` (records whose time does not parse
+are dropped wholesale with an encoder error; default and On keep
+them at ingest time, medium; measured on 5.2.2) /
+F096 parser `Time_Zone` combined with `Time_Offset` or
+`Time_System_Timezone` (rejected at startup, stopping the whole
+pipeline, medium; measured on 5.2.2) /
+F097 parser `Time_Format` without a year (the current year is
+filled in, so delayed/redelivered/backfilled logs around New
+Year land in the wrong year, low; measured on 5.2.2) /
+F098 parser `Decode_Field json` top-level expansion (inner keys
+silently overwrite outer keys of the same name, low; measured
+on 5.2.2) /
+F099 parser `Format json` plus `Decode_Field_As escaped`
+(double unescaping turns legitimate backslashes into control
+characters or drops them, low; measured on 5.2.2) /
+F100 parser dead `Time_Offset` (`%z` in `Time_Format` or
+`Time_System_Timezone On` takes precedence and the offset is
+ignored, low; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

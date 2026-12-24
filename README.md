@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（151件＋G001/G002）
+## ルール（157件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -299,10 +299,15 @@ V055 journald current_boot_only 未指定（既定 true で前回ブートの
 停止後エントリを読まない、low。false は systemd 250〜257 で
 起動エラーになる環境あり） /
 V056 ルーティングテンプレートの接頭辞欠落（file.path / kafka.topic /
-aws_s3.key_prefix / loki.tenant_id / cloudwatch group_name が
-{{ ... }} 始まりだと 0.57+ の template confinement で起動失敗、
-medium。cloudwatch stream_name・loki ラベル値は 0.58+ 免除、
-file は base_dir でも可。境界外レンダリングは実行時 drop。0.64.0実測） /
+aws_s3・gcp_cloud_storage key_prefix / azure_blob blob_prefix /
+http uri・ヘッダ / nats subject / mqtt・pulsar topic /
+clickhouse database・table / splunk index・source・sourcetype /
+ES・OpenSearch bulk.index / redis key / amqp exchange・
+routing_key / humio index / greptimedb table / loki tenant_id・
+ラベルキー等が {{ ... }} 始まりだと 0.57+ の template
+confinement で起動失敗、medium。cloudwatch stream_name・loki
+ラベル値・ES data_stream dataset は免除、file は base_dir でも
+可。境界外レンダリングは実行時 drop。0.64.0実測） /
 V057 dangerously_allow_unconfined_template_resolution 有効
 （confinement の起動時・実行時両方を sink 全体で無効化、low。0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
@@ -562,7 +567,22 @@ F093 パーサ Time_Key のみで Time_Format なし（時刻抽出が丸ごと
 スキップされ取り込み時刻になる、警告なし、low。5.2.2実測） /
 F094 パーサ Time_Format のみで Time_Key なし（対象は既定の time
 項目になり解釈できると項目が消える。意図した項目名が違うと
-効かない、low。5.2.2実測）
+効かない、low。5.2.2実測） /
+F095 パーサ Time_Strict Off（時刻解釈失敗レコードが encoder
+error で丸ごと破棄される。既定と On は取り込み時刻で保持、
+medium。5.2.2実測） /
+F096 パーサ Time_Zone と Time_Offset／Time_System_Timezone
+の併用（起動時拒否で全体が止まる、medium。5.2.2実測） /
+F097 パーサ Time_Format の年欠落（当年で補完され、年跨ぎの
+遅延・再送・バックフィルで日付が化ける、low。5.2.2実測） /
+F098 パーサ Decode_Field json のトップレベル展開（内側キーが
+外側の同名キーを警告なしに上書きする、low。5.2.2実測） /
+F099 パーサ Format json＋Decode_Field_As escaped の二重
+アンエスケープ（正当なバックスラッシュが制御文字化・欠落、
+low。5.2.2実測） /
+F100 パーサ Time_Offset の死んだ組み合わせ（Time_Format の
+%z や Time_System_Timezone On が優先され無視される、low。
+5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

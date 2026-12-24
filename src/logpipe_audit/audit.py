@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 58)]
-    + [f"F{i:03d}" for i in range(1, 95)]
+    + [f"F{i:03d}" for i in range(1, 101)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -628,7 +628,8 @@ class Component:
 # losses the binary does not produce.
 _REPEATABLE_FLUENT_KEYS = frozenset({
     "rule", "whitelist_key", "allowlist_key", "blacklist_key",
-    "regex", "exclude", "condition"})
+    "regex", "exclude", "condition", "decode_field",
+    "decode_field_as"})
 
 
 def _remember_repeated(props, key, value):
@@ -1089,10 +1090,17 @@ def _vector_components_fallback(text: str):
                     else:
                         current.props["_inherited_unknown"] = "true"
                 continue
-            m = re.match(r"""["']?([\w.-]+)["']?\s*:\s*(.*)$""", stripped)
+            # Quoted keys may be templates (loki label keys:
+            # "{{ .t }}": v); the plain-key pattern dropped
+            # them, hiding confinement-relevant keys.
+            m = re.match(
+                r"""(?:"([^"]+)"|'([^']+)'|([\w.-]+))"""
+                r"""\s*:\s*(.*)$""", stripped)
             if not m:
                 continue
-            key, value = m.group(1).lower(), _strip_yaml_comment(m.group(2))
+            key = (m.group(1) or m.group(2)
+                   or m.group(3)).lower()
+            value = _strip_yaml_comment(m.group(4))
             # Anchor definition: `buffer: &buf` / `out: &sink` -- the
             # anchor token itself is not a value; what follows (nested
             # block, inline table or scalar) is the real value and is
@@ -5438,12 +5446,41 @@ VECTOR_CONFINEMENT = "https://vector.dev/releases/0.57.0/"
 # Exempt since 0.58 and deliberately absent: cloudwatch
 # stream_name, loki label/structured-metadata values,
 # gcp_stackdriver label values.
+# Extended 2026-12-24 21:30 by validate on 0.64.0: the
+# confinement rejection also fires for azure_blob.blob_prefix,
+# gcp_cloud_storage.key_prefix, http.uri and http
+# request.headers.*, nats.subject, mqtt.topic,
+# clickhouse.database/table, splunk_hec_logs
+# index/source/sourcetype, elasticsearch/opensearch
+# bulk.index, redis.key, amqp.exchange/routing_key,
+# pulsar.topic, humio_logs.index, greptimedb_logs.table,
+# aws_s3.ssekms_key_id, opentelemetry protocol.uri and loki
+# label KEYS (values exempt since 0.58). Measured NOT
+# confined: azure_blob.container_name, aws_s3.bucket,
+# aws_kinesis_streams.stream_name, aws_sqs.queue_url,
+# axiom.dataset, elasticsearch data_stream.dataset (0.62
+# composite-name relaxation).
 _V056_CONFINED_FIELDS = {
     "file": ("path",),
     "kafka": ("topic",),
-    "aws_s3": ("key_prefix",),
+    "aws_s3": ("key_prefix", "ssekms_key_id"),
     "loki": ("tenant_id",),
     "aws_cloudwatch_logs": ("group_name",),
+    "azure_blob": ("blob_prefix",),
+    "gcp_cloud_storage": ("key_prefix",),
+    "http": ("uri",),
+    "nats": ("subject",),
+    "mqtt": ("topic",),
+    "clickhouse": ("database", "table"),
+    "splunk_hec_logs": ("index", "source", "sourcetype"),
+    "elasticsearch": ("bulk.index",),
+    "opensearch": ("bulk.index",),
+    "redis": ("key",),
+    "amqp": ("exchange", "routing_key"),
+    "pulsar": ("topic",),
+    "humio_logs": ("index",),
+    "greptimedb_logs": ("table",),
+    "opentelemetry": ("protocol.uri", "uri"),
 }
 
 
@@ -5498,8 +5535,24 @@ def _v056_v057_findings(comps) -> list[Finding]:
         # alone decides the destination.
         if opt_out:
             continue
-        for field in _V056_CONFINED_FIELDS.get(ctype, ()):
-            raw = c.get(field)
+        fields = list(_V056_CONFINED_FIELDS.get(ctype, ()))
+        if ctype == "loki":
+            fields += [k for k in c.props
+                       if k.startswith(("labels.",
+                                        "structured_metadata."))
+                       and "{{" in k.split(".", 1)[1]]
+        if ctype == "http":
+            fields += [k for k in c.props
+                       if k.startswith("request.headers.")]
+        for field in fields:
+            # A loki label KEY template is confined as a key:
+            # the template text is in the prop name itself.
+            if ctype == "loki" and "{{" in field:
+                key_part = field.split(".", 1)[1]
+                raw = key_part if key_part.startswith(
+                    "{{") else None
+            else:
+                raw = c.get(field)
             if raw is None:
                 continue
             val = str(raw).strip().strip("\"'")
@@ -5617,6 +5670,232 @@ def _f093_f094_findings(comps) -> list[Finding]:
                 FLUENT_CONFIGURING_PARSER + "（time_format）／"
                 + OWN_MEASUREMENT_2030,
                 FLUENT_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-24 21:30 session rules (F095-F100) ---
+# Measured on Fluent Bit 5.2.2 (tail + custom [PARSER] via
+# Parsers_File, parser filter, stdout json_lines):
+# - F095: Time_Strict Off drops records whose time does not
+#   parse ("log event encoder error : -4", record gone);
+#   default and On keep them with ingest time + warning.
+#   Trailing garbage after a valid prefix parses either way.
+# - F096: Time_Zone combined with Time_Offset or
+#   Time_System_Timezone aborts startup ("time_zone cannot
+#   be combined with ...").
+# - F097: a year-less Time_Format fills in the CURRENT year
+#   (%m-%d 12:00 in Dec 2026 -> 2026-06-01 epoch).
+# - F098: Decode_Field json <field> expands the inner object
+#   at top level and inner keys silently overwrite outer
+#   ones (outer level=outer became level=inner).
+# - F099: Format json + Decode_Field_As escaped double-
+#   unescapes: C:\\temp\\file became C:<TAB>emp<FF>ile and a
+#   literal \\u0041 became u0041.
+# - F100: Time_Offset is dead when Time_Format carries %z
+#   (offset ignored) and when Time_System_Timezone is On
+#   (system zone wins, measured under TZ=UTC).
+OWN_MEASUREMENT_2130 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+
+
+def _f095_f100_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "parser":
+            continue
+        fmt = (c.get("format") or "").strip().lower()
+        time_key = (c.get("time_key") or "").strip()
+        time_format = (c.get("time_format") or "").strip()
+        time_offset = c.get("time_offset")
+        time_zone = c.get("time_zone")
+        systz = c.get("time_system_timezone")
+        systz_on = systz is not None and _truthy(systz)
+        src = FLUENT_CONFIGURING_PARSER
+        # F095: explicit Time_Strict Off drops unparseable
+        # time records entirely (measured).
+        strict = c.get("time_strict")
+        if strict is not None and time_format:
+            if _is_placeholder(strict):
+                f.append(Finding(
+                    "F095", "info",
+                    "パーサ Time_Strict はプレースホルダ",
+                    "Time_Strict はプレースホルダで実効値不明。"
+                    "Off に展開されると、Time_Format で解釈"
+                    "できない時刻のレコードは encoder error "
+                    "で丸ごと破棄される（5.2.2 実測。既定と "
+                    "On では取り込み時刻で配送され警告が"
+                    "出る）。",
+                    "展開後の値を確認し、時刻不良レコードを"
+                    "残したいなら On（または未指定）にする。",
+                    src + "（time_strict）／"
+                    + OWN_MEASUREMENT_2130,
+                    FLUENT_APPLIES, c.label))
+            elif not _truthy(strict):
+                f.append(Finding(
+                    "F095", "medium",
+                    "パーサ Time_Strict Off（時刻解釈失敗"
+                    "レコードが丸ごと破棄される）",
+                    "Time_Strict Off では、Time_Format で"
+                    "解釈できない時刻値を持つレコードは "
+                    "log event encoder error で破棄され、"
+                    "配送されない（5.2.2 実測。既定と On "
+                    "では同じレコードが取り込み時刻で配送"
+                    "され、警告ログも出る）。「緩く読む」"
+                    "つもりの Off が、実際は不良時刻の行"
+                    "だけを静かに落とす。末尾ゴミ付きの"
+                    "時刻は Off でも On でも前方一致で"
+                    "読めるため、厳密化の効果もない。",
+                    "Time_Strict On にするか行自体を外す"
+                    "（既定が保持側）。不良時刻を落とすのが"
+                    "意図的なら抑制設定に理由を残し、"
+                    "encoder error の監視を用意する。",
+                    src + "（time_strict）／"
+                    + OWN_MEASUREMENT_2130,
+                    FLUENT_APPLIES, c.label))
+        # F096: Time_Zone cannot combine with Time_Offset /
+        # Time_System_Timezone: startup abort (measured).
+        if time_zone and (time_offset or systz_on):
+            combo = ("Time_Offset" if time_offset
+                     else "Time_System_Timezone")
+            placeholder = (_is_placeholder(time_zone) or
+                           (time_offset and
+                            _is_placeholder(time_offset)) or
+                           (systz and _is_placeholder(systz)))
+            f.append(Finding(
+                "F096", "info" if placeholder else "medium",
+                f"パーサ Time_Zone と {combo} の併用"
+                "（起動失敗）",
+                f"Time_Zone と {combo} が併記されている。"
+                "Fluent Bit はこの組み合わせを起動時に"
+                "拒否する（5.2.2 実測: time_zone cannot "
+                "be combined with ... で設定読み込み"
+                "中止）。どちらか一方のつもりで残した"
+                "行が、パイプライン全体を止める。",
+                "タイムゾーン指定を1つに絞る（固定"
+                "オフセットなら Time_Offset、IANA 名なら "
+                "Time_Zone、ホスト依存でよいなら "
+                "Time_System_Timezone）。",
+                src + "（time_zone）／" + OWN_MEASUREMENT_2130,
+                FLUENT_APPLIES, c.label))
+        # F097: year-less Time_Format fills the current year.
+        if time_key and time_format and \
+                not _is_placeholder(time_format) and \
+                "%Y" not in time_format and \
+                "%y" not in time_format and \
+                "%G" not in time_format and \
+                "%s" not in time_format and \
+                ("%" in time_format):
+            f.append(Finding(
+                "F097", "low",
+                "パーサ Time_Format に年が無く当年で"
+                "補完される",
+                f"Time_Format={time_format} に年（%Y/%y）"
+                "が無い。不足する年は解析時点の当年で"
+                "補完される（5.2.2 実測: 2026年12月に "
+                "06-01 12:00:00 が 2026-06-01 の epoch に"
+                "なった）。年末年始を跨ぐ遅延配送・再送・"
+                "バックフィルでは、前年のログが今年の"
+                "日付に化けて検索窓と保持判定を誤らせる。",
+                "生産者側に年を含めるか、年なし形式は"
+                "年跨ぎでずれる前提を運用記録と抑制"
+                "設定の理由に残す。",
+                src + "（time_format）／"
+                + OWN_MEASUREMENT_2130,
+                FLUENT_APPLIES, c.label))
+        # F098: Decode_Field json expands at top level;
+        # inner keys overwrite outer ones (measured).
+        for raw in _prop_values(c, "decode_field"):
+            toks = raw.split()
+            if not toks:
+                continue
+            if _is_placeholder(raw):
+                f.append(Finding(
+                    "F098", "info",
+                    "パーサ Decode_Field はプレースホルダ",
+                    "Decode_Field はプレースホルダで実効値"
+                    "不明。json 展開に展開されると、内側の"
+                    "キーが外側の同名キーを警告なしに"
+                    "上書きする（5.2.2 実測）。",
+                    "展開後の値を確認し、衝突が困るなら "
+                    "Decode_Field_As でネスト化する。",
+                    src + "（decode_field）／"
+                    + OWN_MEASUREMENT_2130,
+                    FLUENT_APPLIES, c.label))
+            elif toks[0].lower() == "json":
+                field = toks[1] if len(toks) > 1 else "?"
+                f.append(Finding(
+                    "F098", "low",
+                    "パーサ Decode_Field json の展開が外側"
+                    "キーを上書きする",
+                    f"Decode_Field json {field} は内側 JSON "
+                    "をトップレベルへ展開し、同名キーは"
+                    "内側が警告なしに勝つ（5.2.2 実測: "
+                    "外側 level=outer が内側 level=inner "
+                    "に置き換わった）。level / time / "
+                    "service 等の汎用名が内側にあると、"
+                    "外側の意味が静かに消え、下流の条件"
+                    "分岐やアラートが誤る。",
+                    "衝突しうるなら Decode_Field_As json "
+                    f"{field} でネスト化するか、展開前に "
+                    "modify フィルタで外側キーを退避する。",
+                    src + "（decode_field）／"
+                    + OWN_MEASUREMENT_2130,
+                    FLUENT_APPLIES, c.label))
+        # F099: Format json already unescaped once; an
+        # escaped decoder unescapes again and destroys
+        # literal backslashes (measured).
+        if fmt == "json":
+            for raw in _prop_values(c, "decode_field_as"):
+                toks = raw.split()
+                if toks and toks[0].lower() == "escaped":
+                    field = toks[1] if len(toks) > 1 else "?"
+                    f.append(Finding(
+                        "F099", "low",
+                        "パーサ Format json と Decode_Field_As "
+                        "escaped の二重アンエスケープ",
+                        f"Format json で既に解かれた文字列に "
+                        f"Decode_Field_As escaped {field} を"
+                        "重ねると、正当なバックスラッシュが"
+                        "制御文字化・欠落する（5.2.2 実測: "
+                        "C:\\temp\\file がタブとフォーム"
+                        "フィード入りに化け、リテラルな "
+                        "\\u0041 は u0041 になった）。警告は"
+                        "出ない。二重エンコードされた入力が"
+                        "本当に対象なら正当だが、通常の JSON "
+                        "ログでは本文破壊になる。",
+                        "入力が二重エンコードでないなら "
+                        "escaped 行を外す。必要な場合は対象"
+                        "フィールドと理由を抑制設定に残す。",
+                        src + "（decode_field_as）／"
+                        + OWN_MEASUREMENT_2130,
+                        FLUENT_APPLIES, c.label))
+        # F100: Time_Offset is silently dead next to %z in
+        # the format or Time_System_Timezone On (measured).
+        if time_offset and not _is_placeholder(time_offset):
+            dead = None
+            if time_format and ("%z" in time_format or
+                                "%Z" in time_format):
+                dead = ("Time_Format の %z/%Z が優先され、"
+                        "Time_Offset は無視される")
+            elif systz_on:
+                dead = ("Time_System_Timezone が優先され、"
+                        "Time_Offset は無視される（ホストの "
+                        "TZ 次第で時刻が変わる）")
+            if dead:
+                f.append(Finding(
+                    "F100", "low",
+                    "パーサ Time_Offset が効かない組み合わせ",
+                    f"Time_Offset={time_offset} があるが、"
+                    f"{dead}（5.2.2 実測）。固定オフセット"
+                    "で読んでいるつもりでも実際は別の"
+                    "前提で解釈され、時刻ずれの原因調査"
+                    "を誤らせる。",
+                    "前提を1つに絞る（%z を含む形式なら "
+                    "Time_Offset を外す。固定オフセットが"
+                    "正なら Time_System_Timezone を外す）。",
+                    src + "（time_offset）／"
+                    + OWN_MEASUREMENT_2130,
+                    FLUENT_APPLIES, c.label))
     return f
 
 
@@ -6733,6 +7012,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f087_f089_findings(comps))
     f.extend(_f090_f092_findings(comps))
     f.extend(_f093_f094_findings(comps))
+    f.extend(_f095_f100_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -10264,7 +10544,7 @@ def expand_config_paths(paths):
         path = Path(raw)
         if path.is_dir():
             # Skip hidden entries below the given directory (e.g.
-            # .github/, .pipewatch.yaml), but not because an ancestor
+            # .github/, .logpipe-audit.yaml), but not because an ancestor
             # is hidden or the path is relative: auditing
             # ~/.config/vector or ../configs must find its files.
             found = []

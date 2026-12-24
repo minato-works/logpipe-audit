@@ -2048,7 +2048,7 @@ class TestSuppressions(unittest.TestCase):
         from pathlib import Path as _P
         from logpipe_audit.cli import main
         with tempfile.TemporaryDirectory() as td:
-            cfg = _P(td) / ".pipewatch.yaml"
+            cfg = _P(td) / ".logpipe-audit.yaml"
             # Suppress every high rule in vector-risky.toml by rule.
             _, findings = audit(
                 (EXAMPLES / "vector-risky.toml").read_text())
@@ -3647,7 +3647,7 @@ class TestBufferTopology20261223(unittest.TestCase):
             cfg.mkdir(parents=True)
             (cfg / "vector.yaml").write_text(
                 "sinks:\n  out:\n    type: http\n    inputs: [in]\n")
-            (cfg / ".pipewatch.yaml").write_text("suppressions: []\n")
+            (cfg / ".logpipe-audit.yaml").write_text("suppressions: []\n")
             _, findings = audit_files([str(cfg)])
             self.assertNotIn("G002", {f.rule for f in findings})
             self.assertIn("V002", {f.rule for f in findings})
@@ -6554,4 +6554,153 @@ class Session2030RulesTest(unittest.TestCase):
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V056", "V057", "F093", "F094"):
+            self.assertIn(rule, KNOWN_RULES)
+
+
+class Session2130RulesTest(unittest.TestCase):
+    """V056 confinement field extension and F095-F100 parser
+    rules, measured 2026-12-24 on Vector 0.64.0 / Fluent
+    Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _parser(self, extra):
+        return ("[PARSER]\n    Name p\n    Format json\n"
+                + extra + "    Skip_Empty_Values Off\n")
+
+    def test_v056_extended_confined_fields(self):
+        base = ("sources:\n  in:\n    type: stdin\n"
+                "sinks:\n  out:\n    inputs: [in]\n")
+        cases = [
+            "    type: http\n    uri: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: nats\n    url: nats://localhost:4222\n"
+            "    subject: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: elasticsearch\n"
+            "    endpoints: [\"http://localhost:9200\"]\n"
+            "    bulk:\n      index: \"{{ .t }}\"\n",
+            "    type: azure_blob\n"
+            "    connection_string: x\n"
+            "    container_name: logs\n"
+            "    blob_prefix: \"{{ .t }}/\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: loki\n"
+            "    endpoint: http://localhost:3100\n"
+            "    labels:\n      \"{{ .t }}\": v\n"
+            "    encoding:\n      codec: json\n",
+        ]
+        for body in cases:
+            self.assertEqual(
+                self._sev(self._vec(base + body), "V056"),
+                ["medium"], body)
+        # measured NOT confined: loki label values, s3 bucket,
+        # axiom dataset, ES data_stream dataset
+        for body in [
+            "    type: loki\n"
+            "    endpoint: http://localhost:3100\n"
+            "    labels:\n      app: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n",
+            "    type: aws_s3\n    bucket: \"{{ .t }}\"\n"
+            "    region: us-east-1\n"
+            "    encoding:\n      codec: json\n",
+            "    type: elasticsearch\n"
+            "    endpoints: [\"http://localhost:9200\"]\n"
+            "    data_stream:\n"
+            "      dataset: \"{{ .t }}\"\n",
+        ]:
+            self.assertEqual(
+                self._sev(self._vec(base + body), "V056"),
+                [], body)
+
+    def test_f095_time_strict_off_drops(self):
+        cfg = lambda extra: self._parser(
+            "    Time_Key ts\n"
+            "    Time_Format %Y-%m-%dT%H:%M:%S.%LZ\n" + extra)
+        self.assertEqual(self._sev(self._fb(
+            cfg("    Time_Strict Off\n")), "F095"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            cfg("    Time_Strict On\n")), "F095"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F095"),
+                         [])
+        self.assertEqual(self._sev(self._fb(
+            cfg("    Time_Strict ${TS}\n")), "F095"),
+            ["info"])
+
+    def test_f096_time_zone_combo_aborts(self):
+        cfg = lambda extra: self._parser(
+            "    Time_Key ts\n"
+            "    Time_Format %Y-%m-%d %H:%M:%S\n" + extra)
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Zone America/New_York\n"
+            "    Time_Offset +0900\n")), "F096"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Zone America/New_York\n"
+            "    Time_System_Timezone On\n")), "F096"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Zone America/New_York\n")), "F096"),
+            [])
+
+    def test_f097_yearless_time_format(self):
+        cfg = lambda fmt: self._parser(
+            "    Time_Key ts\n    Time_Format " + fmt + "\n")
+        self.assertEqual(self._sev(self._fb(
+            cfg("%m-%d %H:%M:%S")), "F097"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            cfg("%Y-%m-%d %H:%M:%S")), "F097"), [])
+        self.assertEqual(self._sev(self._fb(
+            cfg("%s.%L")), "F097"), [])
+
+    def test_f098_decode_field_collision(self):
+        self.assertEqual(self._sev(self._fb(self._parser(
+            "    Decode_Field json inner\n")), "F098"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(self._parser(
+            "    Decode_Field_As json inner\n")), "F098"),
+            [])
+
+    def test_f099_escaped_double_unescape(self):
+        self.assertEqual(self._sev(self._fb(self._parser(
+            "    Decode_Field_As escaped msg\n")), "F099"),
+            ["low"])
+        # escaped before json in a chain is still seen
+        # (repeatable key), regex format is not flagged
+        regex_cfg = ("[PARSER]\n    Name p\n"
+                     "    Format regex\n"
+                     "    Regex ^(?<log>.*)$\n"
+                     "    Decode_Field_As escaped log\n"
+                     "    Skip_Empty_Values Off\n")
+        self.assertEqual(self._sev(self._fb(regex_cfg),
+                                   "F099"), [])
+
+    def test_f100_dead_time_offset(self):
+        cfg = lambda extra, fmt="%Y-%m-%d %H:%M:%S": \
+            self._parser("    Time_Key ts\n"
+                         "    Time_Format " + fmt + "\n"
+                         + extra)
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Offset +0900\n",
+            "%Y-%m-%d %H:%M:%S %z")), "F100"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Offset +0900\n"
+            "    Time_System_Timezone On\n")), "F100"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Offset +0900\n")), "F100"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F095", "F096", "F097", "F098", "F099",
+                     "F100"):
             self.assertIn(rule, KNOWN_RULES)
