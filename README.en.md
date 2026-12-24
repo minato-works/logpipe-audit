@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (125 + G001/G002)
+## Rules (126 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -365,10 +365,16 @@ that loses it whole; lines=5 delivered 0 from a 3-line file and all 6
 at 6 lines, measured on 0.64.0; medium at >=10, otherwise low;
 kubernetes_logs `fingerprint_lines` is unmeasured, one notch lower) /
 V049 ack-unsupported source (socket in every mode / syslog / stdin /
-statsd) feeding an ack-enabled sink (the sink ack never becomes
-end-to-end and the sender cannot retransmit; validate only warns and
-exits 0, measured on 0.64.0; UDP info, TCP/unix low; ack-capable
-sources such as file/http_server are exempt).
+statsd / docker_logs / kubernetes_logs) feeding an ack-enabled sink
+(the sink ack never becomes end-to-end and the sender cannot
+retransmit; validate only warns and exits 0, measured on 0.64.0;
+UDP info, TCP/unix and docker/kubernetes low; ack-capable sources
+such as file/http_server are exempt) /
+V050 lua transform breaks acknowledgements (ack-capable source ->
+lua -> ack-enabled sink: events count as acknowledged on reaching
+lua; measured on 0.64.0, the file checkpoint advanced to EOF
+behind a hanging sink while validate stayed silent; medium;
+remap/reduce preserve ack state and are exempt).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`

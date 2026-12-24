@@ -232,11 +232,27 @@ VECTOR_ACK = ("https://vector.dev/docs/architecture/"
               "end-to-end-acknowledgements/")
 FLUENT_KUBERNETES = ("https://docs.fluentbit.io/manual/pipeline/"
                      "filters/kubernetes")
+# Measured 2026-12-24 (11:30 session). Vector 0.64.0: file source
+# (5 lines) -> lua transform -> http sink with
+# acknowledgements.enabled=true and a hanging server: the file
+# checkpoint advanced to the full position (35 bytes) while the
+# sink had not answered, i.e. events are acknowledged on reaching
+# lua (maintainer statement in Discussion #12991, still true in
+# 0.64). Direct, remap and reduce paths left the checkpoint empty
+# under the same hanging sink, and `vector validate` exits 0 with
+# no warning for the lua shape. docker_logs and kubernetes_logs
+# sources feeding an ack-enabled sink produce the same validate
+# warning as socket/syslog/stdin/statsd (exit 0). Fluent Bit
+# 5.2.2 kubernetes Buffer_Size re-verified with a ~60KB pod
+# object: 8k/32k deliver without metadata (cannot increase
+# buffer warn), 256k and 0 attach it -- already covered by F064.
+OWN_MEASUREMENT_1130 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 50)]
+    [f"V{i:03d}" for i in range(1, 51)]
     + [f"F{i:03d}" for i in range(1, 77)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
@@ -3875,13 +3891,17 @@ def _vector_buffer_findings(c: Component, debug_sink: bool,
 # warning) for socket (every mode), syslog (udp/tcp), stdin and
 # statsd; file/http_server/journald/kafka/fluent/splunk_hec/vector/
 # logstash produced no warning. Only external-input sources are
+# docker_logs / kubernetes_logs warn the same way (measured
+# 2026-12-24, validate exit 0): their checkpoints track read
+# position, not sink delivery, so they are low like TCP.
 # listed: generator sources (demo_logs/internal_logs) also warn but
 # have no sender to protect, so flagging them is noise. The finding
 # needs an ack-enabled sink actually reachable from the source;
 # UDP/datagram loss is usually accepted by design (info), while
 # TCP/unix-stream looks reliable and invites false confidence (low).
 _ACK_UNSUPPORTED_SOURCES = frozenset(
-    {"socket", "syslog", "stdin", "statsd"})
+    {"socket", "syslog", "stdin", "statsd",
+     "docker_logs", "kubernetes_logs"})
 
 
 def _v049_findings(comps, global_ack: bool) -> list[Finding]:
@@ -3975,6 +3995,114 @@ def _v049_findings(comps, global_ack: bool) -> list[Finding]:
     return f
 
 
+# V050: a lua transform breaks end-to-end acknowledgements.
+# Acknowledgement state does not cross the Lua runtime: events
+# are acknowledged when they reach lua, whatever the downstream
+# sink does (Discussion #12991; re-measured 2026-12-24 on
+# 0.64.0: file checkpoint advanced to EOF behind a hanging
+# ack-enabled http sink, while direct/remap/reduce paths held
+# the checkpoint; validate exits 0 with no warning). Only fires
+# when an ack-capable source can reach the lua transform and an
+# ack-enabled sink is reachable from it -- otherwise no
+# guarantee was expected or none existed to break (V049 covers
+# ack-unsupported sources). remap/reduce/aggregate preserve ack
+# state, so they are not flagged.
+_ACK_SUPPORTED_SOURCES = frozenset({
+    "file", "http_server", "kafka", "fluent", "vector",
+    "splunk_hec", "logstash", "journald", "aws_s3", "aws_sqs"})
+
+
+def _v050_findings(comps, global_ack: bool) -> list[Finding]:
+    f: list[Finding] = []
+    luas = [c for c in comps if c.kind == "transform"
+            and (c.get("type") or "").lower() == "lua"]
+    if not luas:
+        return f
+    ack_sinks = [c for c in comps if c.kind == "sink" and (
+        global_ack
+        or _truthy(c.get("acknowledgements.enabled") or "")
+        or (c.get("acknowledgements") or "").lower() == "true")]
+    if not ack_sinks:
+        return f
+    sources = [c for c in comps if c.kind == "source"
+               and (c.get("type") or "").lower()
+               in _ACK_SUPPORTED_SOURCES]
+    if not sources:
+        return f
+    consumers = [c for c in comps if c.kind in ("transform", "sink")]
+    output_ids = set()
+    for c in comps:
+        if c.kind == "source":
+            output_ids.add(_vector_component_id(c))
+        elif c.kind == "transform":
+            output_ids.update(oid for oid, _
+                              in _vector_named_outputs(c))
+    downstream: dict[str, list] = {}
+    for c in consumers:
+        for inp in _vector_inputs(c) or []:
+            if _is_placeholder(inp):
+                continue
+            if "*" in inp:
+                matched = [oid for oid in output_ids
+                           if _glob_match(inp, oid)]
+            elif inp in output_ids:
+                matched = [inp]
+            else:
+                base = inp.rsplit(".", 1)[0]
+                matched = [base] if base in output_ids else []
+            for oid in matched:
+                downstream.setdefault(oid, []).append(c)
+
+    def reachable(start_ids, targets):
+        seen, stack = set(), list(start_ids)
+        while stack:
+            oid = stack.pop()
+            if oid in seen:
+                continue
+            seen.add(oid)
+            for c in downstream.get(oid, []):
+                if id(c) in targets:
+                    return True
+                if c.kind == "transform":
+                    stack.extend(o for o, _
+                                 in _vector_named_outputs(c))
+        return False
+
+    ack_sink_ids = {id(c) for c in ack_sinks}
+    for lua in luas:
+        lua_id = _vector_component_id(lua)
+        upstream = [src for src in sources
+                    if reachable([_vector_component_id(src)],
+                                 {id(lua)})]
+        if not upstream:
+            continue
+        if not reachable([lua_id], ack_sink_ids):
+            continue
+        names = ", ".join(
+            f"{(src.get('type') or '').lower()}"
+            for src in upstream)
+        f.append(Finding(
+            "V050", "medium",
+            "lua transform で end-to-end acknowledgements が途切れる",
+            f"ack 対応 source（{names}）から lua transform を経て "
+            "acknowledgements 有効な sink へ届く経路があるが、"
+            "ack 状態は Lua ランタイムを越えず、イベントは lua "
+            "到達時点で acknowledged 扱いになる（公式 Discussion "
+            "#12991。0.64.0 実測: 応答しない ack 有効 http sink の"
+            "背後でも file source のチェックポイントが全量進み、"
+            "直接／remap／reduce 経路では進まなかった。"
+            "validate は警告なしで終了コード0）。sink 配送前に"
+            "落ちれば、source 側は配送済みとして再送しないため"
+            "恒久欠落になる。sink の disk buffer でも lua より"
+            "前段の保証は回復しない。",
+            "ack 保証が要る経路は lua を remap（VRL）に置き換える"
+            "か、lua を ack が不要な分岐に分離する。保証不要なら"
+            "理由を記録して抑制する。",
+            VECTOR_ACK + "／" + OWN_MEASUREMENT_1130,
+            VECTOR_APPLIES, lua.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -4022,6 +4150,7 @@ def _audit_vector_components(comps, global_ack: bool,
                          "acknowledgements.enabled = true/false のオブジェクト形式に書き換える。単に削除すると配送確認の意図が消える。",
                          OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
     f.extend(_v049_findings(comps, global_ack))
+    f.extend(_v050_findings(comps, global_ack))
     for c in comps:
         if c.kind == "source":
             stype = (c.get("type") or "").lower()

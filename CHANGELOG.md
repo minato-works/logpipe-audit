@@ -10,6 +10,15 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rule V050 and a V049 extension: a `lua` transform
+  breaks end-to-end acknowledgements (events count as
+  acknowledged on reaching lua; measured on 0.64.0, the file
+  checkpoint advanced to EOF behind a hanging ack-enabled sink
+  while `vector validate` stayed silent; medium; remap/reduce
+  preserve ack state). `docker_logs` and `kubernetes_logs`
+  joined V049's ack-unsupported sources (same validate warning,
+  exit 0, measured; low).
+
 - Vector rule V049 and Fluent Bit rules F075–F076: an
   ack-unsupported source (socket in every mode, syslog, stdin,
   statsd) feeding an ack-enabled sink never becomes end-to-end

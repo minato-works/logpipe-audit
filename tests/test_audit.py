@@ -5588,3 +5588,69 @@ class TestSession1030Rules(unittest.TestCase):
             "    Regex_Parser kube-custom\n"
             "[OUTPUT]\n    Name stdout\n    Match *\n")
         self.assertEqual(self._sev(f, "F076"), [])
+
+
+class TestSession1130Rules(unittest.TestCase):
+    """V050 + V049 docker/kubernetes extension, measured 2026-12-24.
+
+    Vector 0.64.0: file source -> lua -> ack-enabled http sink
+    with a hanging server advanced the file checkpoint to EOF
+    (direct/remap/reduce held it); validate exits 0 silently.
+    docker_logs / kubernetes_logs feeding an ack-enabled sink
+    produce the V049 validate warning (exit 0).
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _lua_cfg(self, src_type="file", ack=True, transform="lua"):
+        src = ('type = "file"\ninclude = ["/var/log/app.log"]\n'
+               if src_type == "file"
+               else 'type = "socket"\n'
+                    'address = "127.0.0.1:9001"\nmode = "tcp"\n')
+        if transform == "lua":
+            tr = ('[transforms.t]\ntype = "lua"\ninputs = ["in"]\n'
+                  'version = "2"\n'
+                  'hooks.process = "function(event, emit) '
+                  'emit(event) end"\n')
+        else:
+            tr = ('[transforms.t]\ntype = "remap"\n'
+                  'inputs = ["in"]\nsource = ".x = 1"\n')
+        return ('[sources.in]\n' + src + tr
+                + '[sinks.out]\ntype = "http"\ninputs = ["t"]\n'
+                'uri = "http://127.0.0.1:9/"\n'
+                'encoding.codec = "json"\n'
+                + ("acknowledgements.enabled = true\n" if ack
+                   else ""))
+
+    def test_v050_lua_breaks_ack_medium(self):
+        f = self._vec(self._lua_cfg())
+        self.assertEqual(self._sev(f, "V050"), ["medium"])
+
+    def test_v050_remap_preserves_ack_no_finding(self):
+        f = self._vec(self._lua_cfg(transform="remap"))
+        self.assertEqual(self._sev(f, "V050"), [])
+
+    def test_v050_no_ack_sink_no_finding(self):
+        f = self._vec(self._lua_cfg(ack=False))
+        self.assertEqual(self._sev(f, "V050"), [])
+
+    def test_v050_ack_unsupported_source_no_finding(self):
+        # Guarantee never existed; V049 covers this shape.
+        f = self._vec(self._lua_cfg(src_type="socket"))
+        self.assertEqual(self._sev(f, "V050"), [])
+        self.assertEqual(self._sev(f, "V049"), ["low"])
+
+    def test_v049_docker_and_kubernetes_logs_low(self):
+        for stype in ("docker_logs", "kubernetes_logs"):
+            f = self._vec(
+                '[sources.in]\ntype = "' + stype + '"\n'
+                '[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                'uri = "http://127.0.0.1:9/"\n'
+                'encoding.codec = "json"\n'
+                'acknowledgements.enabled = true\n')
+            self.assertEqual(self._sev(f, "V049"), ["low"], stype)
