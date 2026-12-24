@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (230 + G001/G002)
+## Rules (240 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -489,7 +489,21 @@ away, high; official docs + validate) /
 V087 small nats source `subscriber_capacity` (overflow
 dropped, low-high; official docs) /
 V088 small dnstap `max_frame_length` (long frames
-discarded, low-high; official docs).
+discarded, low-high; official docs) /
+V089 docker_logs `exclude_containers` prefix match (also
+excludes other containers, medium/high; official docs +
+validate) /
+V090 kubernetes_logs `exclude_paths_glob_patterns` (matched
+files never read, medium/high; official docs + validate) /
+V091 windows_event_log `ignore_event_ids` /
+`max_event_age_secs` (events filtered out, medium; official
+docs + validate) /
+V092 windows_event_log `max_event_data_length` (values
+truncated, low-high; official docs) /
+V093 small opentelemetry source `max_concurrent_requests`
+(excess requests rejected, low-high; official docs) /
+V094 small fluent/logstash `connection_limit` (simultaneous
+connections capped, low-high; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -927,7 +941,17 @@ exclude a whole Pod's logs, medium; official docs +
 dry-run) /
 F142 pgsql destination indeterminate (legacy keys silently
 ignored, missing keys fall back to libpq env, medium/high;
-measured on 5.2.2).
+measured on 5.2.2) /
+F143 mqtt input `buffer_size` small or unset (payloads over
+the 2,048-byte default dropped, medium/high; official docs +
+dry-run) /
+F144 splunk `splunk_send_raw` (unknown keys reject the batch,
+medium; official docs + dry-run) /
+F145 cloudwatch_logs `log_key` (other fields dropped, low;
+official docs) /
+F146 small rewrite_tag `emitter_mem_buf_limit` (re-emit
+stalls and records lose their destination, low-high; official
+docs + dry-run).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

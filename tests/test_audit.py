@@ -8120,3 +8120,141 @@ class Session0530RulesTest(unittest.TestCase):
         for rule in ("V083", "V084", "V085", "V086", "V087",
                      "V088", "F141", "F142"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0630RulesTest(unittest.TestCase):
+    """V089-V094/F143-F146 measured 2026-12-25 06:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _src(self, body, sink_inputs="s"):
+        return self._vec(
+            "sources:\n  s:\n" + body +
+            "sinks:\n  out:\n    type: console\n"
+            f"    inputs: [{sink_inputs}]\n"
+            "    encoding: {codec: json}\n")
+
+    def test_v089_docker_exclude_prefix(self):
+        base = "    type: docker_logs\n"
+        self.assertEqual(self._sev(self._src(
+            base + "    exclude_containers: [app]\n"),
+            "V089"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    exclude_containers: [myapp]\n"),
+            "V089"), ["medium"])
+        self.assertEqual(self._sev(self._src(base), "V089"), [])
+
+    def test_v090_k8s_exclude_paths(self):
+        base = "    type: kubernetes_logs\n"
+        self.assertEqual(self._sev(self._src(
+            base + "    exclude_paths_glob_patterns:"
+            " ['/var/log/pods/**/app/*.log']\n"),
+            "V090"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    exclude_paths_glob_patterns:"
+            " ['/var/log/pods/ns_debug-*/**']\n"),
+            "V090"), ["medium"])
+        self.assertEqual(self._sev(self._src(base), "V090"), [])
+
+    def test_v091_windows_ignore_and_age(self):
+        base = ("    type: windows_event_log\n"
+                "    channels: [Security]\n")
+        self.assertEqual(self._sev(self._src(
+            base + "    ignore_event_ids: [4624, 4625]\n"),
+            "V091"), ["medium"])
+        self.assertEqual(self._sev(self._src(
+            base + "    max_event_age_secs: 3600\n"),
+            "V091"), ["medium"])
+        self.assertEqual(self._sev(self._src(base), "V091"), [])
+
+    def test_v092_windows_truncation(self):
+        base = ("    type: windows_event_log\n"
+                "    channels: [Security]\n")
+        self.assertEqual(self._sev(self._src(
+            base + "    max_event_data_length: 100\n"),
+            "V092"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    max_event_data_length: 0\n"),
+            "V092"), [])
+        self.assertEqual(self._sev(self._src(base), "V092"), [])
+
+    def test_v093_otel_max_concurrent(self):
+        base = ("    type: opentelemetry\n"
+                "    grpc: {address: 127.0.0.1:4317}\n"
+                "    http: {address: 127.0.0.1:4318}\n")
+        self.assertEqual(self._sev(self._src(
+            base + "    max_concurrent_requests: 1\n",
+            "s.logs"), "V093"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base, "s.logs"), "V093"), [])
+
+    def test_v094_connection_limit(self):
+        base = ("    type: fluent\n"
+                "    address: 127.0.0.1:24224\n")
+        self.assertEqual(self._sev(self._src(
+            base + "    connection_limit: 2\n"),
+            "V094"), ["high"])
+        self.assertEqual(self._sev(self._src(
+            base + "    connection_limit: 1000\n"),
+            "V094"), ["low"])
+        self.assertEqual(self._sev(self._src(base), "V094"), [])
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_f143_mqtt_buffer_size(self):
+        _, findings = audit(
+            "[INPUT]\n    Name mqtt\n    Listen 127.0.0.1\n"
+            "    Port 18883\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(findings, "F143"),
+                         ["medium"])
+        _, findings = audit(
+            "[INPUT]\n    Name mqtt\n    Listen 127.0.0.1\n"
+            "    Port 18883\n    Buffer_Size 1M\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(findings, "F143"), [])
+
+    def test_f144_splunk_send_raw(self):
+        base = ("[OUTPUT]\n    Name splunk\n    Match *\n"
+                "    Host 127.0.0.1\n    Port 18088\n"
+                "    Splunk_Token t\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Splunk_Send_Raw On\n"),
+            "F144"), ["medium"])
+        self.assertEqual(self._sev(self._fb(base), "F144"), [])
+
+    def test_f145_cloudwatch_log_key(self):
+        base = ("[OUTPUT]\n    Name cloudwatch_logs\n"
+                "    Match *\n    Region us-east-1\n"
+                "    Log_Group_Name g\n"
+                "    Log_Stream_Name s\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Log_Key log\n"), "F145"), ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F145"), [])
+
+    def test_f146_rewrite_tag_emitter_limit(self):
+        base = ("[FILTER]\n    Name rewrite_tag\n"
+                "    Match app\n"
+                "    Rule $log ^x$ new false\n"
+                "    Emitter_Name re\n")
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(
+            base + "    Emitter_Mem_Buf_Limit 1K\n" + out),
+            "F146"), ["high"])
+        self.assertEqual(self._sev(self._fb(base + out),
+                                   "F146"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V089", "V090", "V091", "V092", "V093",
+                     "V094", "F143", "F144", "F145", "F146"):
+            self.assertIn(rule, KNOWN_RULES)

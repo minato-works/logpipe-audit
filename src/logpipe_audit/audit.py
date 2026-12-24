@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 89)]
-    + [f"F{i:03d}" for i in range(1, 143)]
+    [f"V{i:03d}" for i in range(1, 95)]
+    + [f"F{i:03d}" for i in range(1, 147)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5993,6 +5993,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v073_v076_findings(comps))
     f.extend(_v077_v082_findings(comps))
     f.extend(_v083_v088_findings(comps))
+    f.extend(_v089_v094_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -9808,6 +9809,305 @@ def _f141_f142_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 06:30 session rules (V089-V094, F143-F146) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V089: docker_logs exclude_containers=[app] validates;
+#   schema: matching is prefix-first, so "app" also excludes
+#   "app-worker" and any container whose name starts with it.
+# - V090: kubernetes_logs exclude_paths_glob_patterns
+#   validates; matching log files are never read.
+# - V091/V092: windows_event_log ignore_event_ids /
+#   max_event_age_secs / max_event_data_length validate
+#   (channels required); schema: ignored ids and old events
+#   are filtered out, long values are truncated.
+# - V093: opentelemetry source max_concurrent_requests=1
+#   validates; schema: requests beyond the limit are
+#   rejected (no limit when omitted).
+# - V094: fluent source connection_limit=1 validates;
+#   schema: caps simultaneous TCP connections.
+# - F143: mqtt input Buffer_Size default 2048 (help);
+#   larger payloads are dropped. --dry-run passes.
+# - F144: splunk Splunk_Send_Raw On passes --dry-run; help:
+#   record keys go to the top level instead of under event,
+#   so unknown keys make Splunk reject the batch (docs).
+# - F145: cloudwatch_logs Log_Key passes --dry-run; help:
+#   only that key's value is sent (kinesis twin is F113).
+# - F146: rewrite_tag Emitter_Mem_Buf_Limit default 10M
+#   (help); a tiny limit passes --dry-run, and a full
+#   emitter buffer leaves records on the original tag.
+OWN_MEASUREMENT_0630 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_DOCKER_LOGS = ("https://vector.dev/docs/reference/"
+                      "configuration/sources/docker_logs/")
+VECTOR_K8S_LOGS = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/kubernetes_logs/")
+VECTOR_WIN_EVENT = ("https://vector.dev/docs/reference/"
+                    "configuration/sources/windows_event_log/")
+VECTOR_OTEL_SRC = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/opentelemetry/")
+VECTOR_FLUENT_SRC = ("https://vector.dev/docs/reference/"
+                     "configuration/sources/fluent/")
+VECTOR_LOGSTASH_SRC = ("https://vector.dev/docs/reference/"
+                       "configuration/sources/logstash/")
+FLUENT_MQTT_IN = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/inputs/mqtt")
+FLUENT_SPLUNK_OUT = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/splunk")
+FLUENT_CLOUDWATCH = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/cloudwatch")
+FLUENT_REWRITE_TAG = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/filters/rewrite-tag")
+
+
+def _v089_v094_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "docker_logs":
+            excluded = [x for x in _split_list_prop(
+                c.get("exclude_containers"))
+                if not _is_placeholder(x)]
+            if excluded:
+                short = [x for x in excluded if len(x) <= 3]
+                sev = "high" if short else "medium"
+                f.append(Finding(
+                    "V089", sev,
+                    "docker_logs exclude_containers は前方一致で"
+                    "別コンテナまで除外する",
+                    "exclude_containers=" + ", ".join(excluded)
+                    + "。照合は前方一致が先に効くため、"
+                    "例えば app は app-worker など app で"
+                    "始まる全コンテナを除外する（schema 明記）。"
+                    "除外対象のつもりでない新規コンテナが"
+                    "名前の偶然で静かに収集対象から外れる。"
+                    "validate は通る（0.64.0 実測）。",
+                    "除外名は完全なコンテナ名まで書き、"
+                    "前方一致で巻き込む名前が無いか確認する。"
+                    "短い接頭辞は特に避ける。",
+                    VECTOR_DOCKER_LOGS
+                    + "（exclude_containers）／"
+                    + OWN_MEASUREMENT_0630,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "kubernetes_logs":
+            patterns = [x for x in _split_list_prop(
+                c.get("exclude_paths_glob_patterns"))
+                if not _is_placeholder(x)]
+            if patterns:
+                broad = [x for x in patterns
+                         if x.count("**") >= 2 or x.endswith("/*.log")
+                         or x == "**"]
+                sev = "high" if broad else "medium"
+                f.append(Finding(
+                    "V090", sev,
+                    "kubernetes_logs exclude_paths_glob_patterns で"
+                    "対象ファイルが読まれない",
+                    "exclude_paths_glob_patterns="
+                    + ", ".join(patterns)
+                    + "。一致するログファイルは一切読まれず、"
+                    "該当 Pod のログが丸ごと欠ける。glob の"
+                    "書き間違いや移行時の仮パターンが残ると、"
+                    "特定ワークロードだけ静かに消える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "除外パターンが意図的な範囲だけに一致するか"
+                    "実パスで確認し、不要なら外す。",
+                    VECTOR_K8S_LOGS
+                    + "（exclude_paths_glob_patterns）／"
+                    + OWN_MEASUREMENT_0630,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "windows_event_log":
+            ignored = [x for x in _split_list_prop(
+                c.get("ignore_event_ids"))
+                if not _is_placeholder(x)]
+            age = _to_float(c.get("max_event_age_secs"))
+            if ignored or (age is not None and age > 0):
+                parts = []
+                if ignored:
+                    parts.append(
+                        "ignore_event_ids=" + ", ".join(ignored)
+                        + " のイベントは下流へ送られない")
+                if age is not None and age > 0:
+                    parts.append(
+                        f"max_event_age_secs={age:g} より古い"
+                        "イベントは無視される（停止中に溜まった"
+                        "分が再開時に捨てられる）")
+                f.append(Finding(
+                    "V091", "medium",
+                    "windows_event_log の除外条件でイベントが"
+                    "収集されない",
+                    "。".join(parts)
+                    + "（schema 明記）。監査対象の ID や"
+                    "障害時の滞留分が静かに欠ける。"
+                    "validate は通る（0.64.0 実測）。",
+                    "除外 ID と年齢上限が意図的か確認し、"
+                    "セキュリティ監査に必要な ID は外す。",
+                    VECTOR_WIN_EVENT
+                    + "（ignore_event_ids / "
+                    "max_event_age_secs）／"
+                    + OWN_MEASUREMENT_0630,
+                    VECTOR_APPLIES, c.label))
+            trunc = _to_float(c.get("max_event_data_length"))
+            if trunc is not None and trunc > 0:
+                sev = ("high" if trunc <= 256 else
+                       "medium" if trunc <= 2048 else "low")
+                f.append(Finding(
+                    "V092", sev,
+                    "windows_event_log max_event_data_length で"
+                    "値が切り捨てられる",
+                    f"max_event_data_length={trunc:g}（既定 0="
+                    "無制限）。これより長い値は末尾に"
+                    "切り捨てマーカーを付けて短縮される"
+                    "（schema 明記）。コマンドラインや"
+                    "メッセージ本文の後半が静かに欠ける。"
+                    "validate は通る（0.64.0 実測）。",
+                    "max_event_data_length は 0（無制限）に"
+                    "戻すか、実イベント長より十分大きくする。",
+                    VECTOR_WIN_EVENT
+                    + "（max_event_data_length）／"
+                    + OWN_MEASUREMENT_0630,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "opentelemetry":
+            limit = _to_float(c.get("max_concurrent_requests"))
+            if limit is not None and limit > 0:
+                sev = ("high" if limit <= 4 else
+                       "medium" if limit <= 32 else "low")
+                f.append(Finding(
+                    "V093", sev,
+                    "opentelemetry source max_concurrent_requests "
+                    "が小さい（超過リクエストが拒否される）",
+                    f"max_concurrent_requests={limit:g}。"
+                    "上限を超えたリクエストは拒否される"
+                    "（schema 明記。未設定なら無制限）。"
+                    "送信側が再送しなければバースト時に"
+                    "まとめて欠ける。validate は通る"
+                    "（0.64.0 実測）。",
+                    "上限を外すか、送信側の並行数より"
+                    "十分大きくし、拒否数を監視する。",
+                    VECTOR_OTEL_SRC
+                    + "（max_concurrent_requests）／"
+                    + OWN_MEASUREMENT_0630,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype in ("fluent", "logstash"):
+            limit = _to_float(c.get("connection_limit"))
+            if limit is not None and limit > 0:
+                sev = ("high" if limit <= 4 else
+                       "medium" if limit <= 32 else "low")
+                f.append(Finding(
+                    "V094", sev,
+                    f"{ctype} source connection_limit が小さい"
+                    "（同時接続が頭打ちになる）",
+                    f"connection_limit={limit:g}。同時 TCP "
+                    "接続数の上限で、超えた送信元は接続"
+                    "できない（schema 明記）。送信元が"
+                    "増えた瞬間に一部ホストのログだけ"
+                    "静かに止まる。validate は通る"
+                    "（0.64.0 実測）。",
+                    "connection_limit を送信元数より十分"
+                    "大きくするか外し、接続拒否を監視する。",
+                    (VECTOR_FLUENT_SRC if ctype == "fluent"
+                     else VECTOR_LOGSTASH_SRC)
+                    + "（connection_limit）／"
+                    + OWN_MEASUREMENT_0630,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f143_f146_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "input" and name == "mqtt":
+            raw = c.get("buffer_size")
+            size = _parse_size_value(raw)
+            if raw is None or (size is not None
+                               and size <= 65536):
+                if raw is None:
+                    sev = "medium"
+                    detail = ("buffer_size 未設定のため既定 "
+                              "2,048 バイトが上限になる")
+                else:
+                    sev = ("high" if size <= 2048 else
+                           "medium" if size <= 16384 else "low")
+                    detail = f"buffer_size={raw}（{size}バイト）"
+                f.append(Finding(
+                    "F143", sev,
+                    "mqtt 入力 buffer_size が小さく大きい"
+                    "メッセージが破棄される",
+                    detail + "。上限を超えた MQTT "
+                    "メッセージはドロップされる（公式・"
+                    "ヘルプ既定値 2048）。JSON ペイロードは"
+                    "容易に 2KB を超えるため、大きい"
+                    "メッセージだけ偏って欠ける。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "buffer_size を実ペイロードより十分"
+                    "大きく（64K 以上）設定する。",
+                    FLUENT_MQTT_IN + "（buffer_size）／"
+                    + OWN_MEASUREMENT_0630,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "splunk":
+            if _truthy(c.get("splunk_send_raw") or ""):
+                f.append(Finding(
+                    "F144", "medium",
+                    "splunk splunk_send_raw で未知キーが"
+                    "バッチ拒否の原因になる",
+                    "splunk_send_raw が有効。レコードの"
+                    "キーが event 配下ではなくトップレベルに"
+                    "出るため、Splunk が知らないキーが"
+                    "混ざると HTTP 400 で拒否される"
+                    "（公式・ヘルプ明記）。後から増えた"
+                    "フィールドで突然欠け始める。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "raw 送信が必須でなければ無効に戻す。"
+                    "使う場合は送るキーを Splunk の"
+                    "受け付ける集合に固定する。",
+                    FLUENT_SPLUNK_OUT
+                    + "（splunk_send_raw）／"
+                    + OWN_MEASUREMENT_0630,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "cloudwatch_logs":
+            key = (c.get("log_key") or "").strip().strip("\"'")
+            if key and key.lower() != "default" \
+                    and not _is_placeholder(key):
+                f.append(Finding(
+                    "F145", "low",
+                    "cloudwatch_logs log_key で他フィールドが"
+                    "落ちる",
+                    f"log_key={key}。そのキーの値だけが"
+                    "CloudWatch へ送られ、他の全フィールド"
+                    "（構造化メタデータ含む）は落ちる"
+                    "（ヘルプ明記）。キー名が変われば"
+                    "本文ごと欠ける。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "全体送信に戻すか、送るべき内容が"
+                    "そのキーに全て入っているか確認する。",
+                    FLUENT_CLOUDWATCH + "（log_key）／"
+                    + OWN_MEASUREMENT_0630,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "filter" and name == "rewrite_tag":
+            raw = c.get("emitter_mem_buf_limit")
+            size = _parse_size_value(raw)
+            if size is not None and 0 < size < 10485760:
+                sev = ("high" if size <= 65536 else
+                       "medium" if size <= 1048576 else "low")
+                f.append(Finding(
+                    "F146", sev,
+                    "rewrite_tag emitter_mem_buf_limit が小さく"
+                    "再書き込みが止まる",
+                    f"emitter_mem_buf_limit={raw}（{size}バイト、"
+                    "既定 10M）。emitter バッファが満杯だと"
+                    "レコードは新タグへ再書き込みされず"
+                    "元タグのまま流れるため、元タグに"
+                    "出力が無ければ行き先を失う（公式）。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "emitter_mem_buf_limit を既定級に戻すか、"
+                    "emitter_storage.type filesystem で"
+                    "永続化する。",
+                    FLUENT_REWRITE_TAG
+                    + "（emitter_mem_buf_limit）／"
+                    + OWN_MEASUREMENT_0630,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -9840,6 +10140,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f124_f132_findings(comps))
     f.extend(_f133_f140_findings(comps))
     f.extend(_f141_f142_findings(comps))
+    f.extend(_f143_f146_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

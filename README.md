@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（230件＋G001/G002）
+## ルール（240件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -381,6 +381,18 @@ V087 nats source subscriber_capacity が小さい（溢れ破棄、
 low〜high。公式） /
 V088 dnstap max_frame_length が小さい（長いフレーム破棄、
 low〜high。公式） /
+V089 docker_logs exclude_containers 前方一致（別コンテナまで
+除外、medium/high。公式＋validate実測） /
+V090 kubernetes_logs exclude_paths_glob_patterns（対象ファイル
+未読、medium/high。公式＋validate実測） /
+V091 windows_event_log ignore_event_ids / max_event_age_secs
+（除外・古いイベント無視、medium。公式＋validate実測） /
+V092 windows_event_log max_event_data_length（値の切り捨て、
+low〜high。公式） /
+V093 opentelemetry source max_concurrent_requests が小さい
+（超過リクエスト拒否、low〜high。公式） /
+V094 fluent/logstash connection_limit が小さい（同時接続
+頭打ち、low〜high。公式） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -739,7 +751,14 @@ F140 s3/gcs/azure upload_timeout が長い（未アップロード
 F141 kubernetes フィルタ exclude 許可（Pod annotation で
 全件除外可能、medium。公式＋dry-run） /
 F142 pgsql 接続先が確定できない（旧式キーは無言で無視、
-未設定は libpq 環境依存、medium/high。5.2.2実測）
+未設定は libpq 環境依存、medium/high。5.2.2実測） /
+F143 mqtt 入力 buffer_size が小さい・未設定（既定2,048バイト超
+破棄、medium/high。公式＋dry-run） /
+F144 splunk splunk_send_raw（未知キーでバッチ拒否、medium。
+公式＋dry-run） /
+F145 cloudwatch_logs log_key（他フィールド落下、low。公式） /
+F146 rewrite_tag emitter_mem_buf_limit が小さい（再書き込み
+停止で行き先喪失、low〜high。公式＋dry-run）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
