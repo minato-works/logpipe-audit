@@ -971,7 +971,7 @@ class TestRoutingDeadEnds20261222(unittest.TestCase):
     is deleted at routing time. Fluent Bit 5.2.2: Tag kube.app with only
     Match app.* delivered 0/3, --dry-run exit 0, no warning. Vector
     0.64.0: route _unmatched unwired dropped 2/3, validate warned
-    "has no consumers" but exited 0. Before F011/V013 Pipewatch also
+    "has no consumers" but exited 0. Before F011/V013 logpipe-audit also
     exited 0 on both."""
 
     FB = ("[SERVICE]\n    storage.path /tmp/buf\n"
@@ -5960,3 +5960,108 @@ class Session1430ReviewFixesTest(unittest.TestCase):
                "[OUTPUT]\n    Name stdout\n    Match *\n")
         self.assertEqual(self._sev(self._fb(cfg), "F081"),
                          ["low"])
+
+
+class Session1530RulesTest(unittest.TestCase):
+    """V053-V055/F082/F083, measured 2026-12-24 on the real
+    binaries (Vector 0.64.0 / Fluent Bit 5.2.2). See the
+    measurement comment above _v053_v055_findings.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_v053_es_id_key_low_cardinality(self):
+        base = ("sources:\n  in:\n    type: demo_logs\n"
+                "sinks:\n  es:\n    type: elasticsearch\n"
+                "    inputs: [in]\n"
+                "    endpoints: [\"http://127.0.0.1:9200\"]\n")
+        self.assertEqual(
+            self._sev(self._vec(base + "    id_key: \".level\"\n"),
+                      "V053"), ["high"])
+        self.assertEqual(
+            self._sev(self._vec(
+                base + "    id_key: \".level\"\n"
+                "    bulk:\n      action: create\n"), "V053"),
+            ["medium"])
+        self.assertEqual(
+            self._sev(self._vec(
+                base + "    id_key: \".event_id\"\n"), "V053"),
+            [])
+        self.assertEqual(self._sev(self._vec(base), "V053"), [])
+
+    def test_v054_kafka_auto_offset_reset(self):
+        base = ("sources:\n  k:\n    type: kafka\n"
+                "    bootstrap_servers: \"127.0.0.1:9092\"\n"
+                "    group_id: g1\n    topics: [t1]\n%s"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [k]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(
+            self._sev(self._vec(base % ""), "V054"), ["medium"])
+        self.assertEqual(
+            self._sev(self._vec(
+                base % "    auto_offset_reset: largest\n"),
+                "V054"), ["low"])
+        self.assertEqual(
+            self._sev(self._vec(
+                base % "    auto_offset_reset: smallest\n"),
+                "V054"), [])
+
+    def test_v055_journald_current_boot_only(self):
+        base = ("sources:\n  j:\n    type: journald\n%s"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [j]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(
+            self._sev(self._vec(base % ""), "V055"), ["low"])
+        self.assertEqual(
+            self._sev(self._vec(
+                base % "    current_boot_only: true\n"),
+                "V055"), [])
+        self.assertEqual(
+            self._sev(self._vec(
+                base % "    current_boot_only: false\n"),
+                "V055"), [])
+
+    def test_f082_newly_discovered_from_head_off(self):
+        base = ("[INPUT]\n    Name tail\n"
+                "    Path /var/log/*.log\n    DB /tmp/t.db\n%s"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    read_newly_discovered_files_"
+                "from_head Off\n"), "F082"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(
+                base % "    read_newly_discovered_files_"
+                "from_head On\n"), "F082"), [])
+        self.assertEqual(
+            self._sev(self._fb(base % ""), "F082"), [])
+
+    def test_f083_rotate_wait(self):
+        base = ("[INPUT]\n    Name tail\n"
+                "    Path /var/log/*.log\n    DB /tmp/t.db\n%s"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            self._sev(self._fb(base % "    Rotate_Wait 1\n"),
+                      "F083"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Rotate_Wait 3\n"),
+                      "F083"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Rotate_Wait 0\n"),
+                      "F083"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Rotate_Wait 5\n"),
+                      "F083"), [])
+        self.assertEqual(
+            self._sev(self._fb(base % ""), "F083"), [])

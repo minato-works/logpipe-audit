@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (133 + G001/G002)
+## Rules (138 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -385,7 +385,16 @@ fields high, others medium) /
 V052 `read_from: end` (with `ignore_checkpoints: true` downtime
 lines are skipped on every restart, medium; alone, a quiet
 file keeps an empty checkpoint and keeps skipping downtime
-lines, low; measured on 0.64.0).
+lines, low; measured on 0.64.0) /
+V053 elasticsearch/opensearch `id_key` on a low-cardinality field
+(default `bulk.action: index` overwrites, high; `create` gets a 409
+with no retry, medium; measured on 0.64.0) /
+V054 kafka `auto_offset_reset` (unset defaults to `largest`, so a
+new group or expired offsets skip the backlog, medium; explicit
+`largest` is low; measured via 0.64.0 generate-schema) /
+V055 journald `current_boot_only` unset (defaults to true, so
+previous-boot entries written after Vector stopped are never read,
+low; `false` fails at startup on systemd 250-257).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -650,7 +659,13 @@ passes but the process crashes on the first record, high;
 measured on 5.2.2) /
 F081 leftover `alter_size` filter (`remove` deterministically
 deletes chunk tails, medium (low when Match is scoped);
-`add` injects synthetic records, low; measured on 5.2.2).
+`add` injects synthetic records, low; measured on 5.2.2) /
+F082 `read_newly_discovered_files_from_head Off` (lines written
+between creation and discovery of a new file vanish, medium;
+default/On reads from the head; measured on 5.2.2) /
+F083 `Rotate_Wait` below the 5s default (late flushes after
+rotation are lost; <=1 medium, <5 low; 0 fails at startup;
+measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

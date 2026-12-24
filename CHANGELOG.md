@@ -10,6 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rules V053-V055 and Fluent Bit rules F082-F083
+  (measured on the real binaries, Vector 0.64.0 / Fluent
+  Bit 5.2.2; 138 rules total): V053 elasticsearch/
+  opensearch `id_key` on a low-cardinality field (default
+  `bulk.action: index` overwrites, high; `create` gets a
+  409 with no retry, medium). V054 kafka
+  `auto_offset_reset` unset defaults to `largest`, so a
+  new consumer group or expired offsets skip the backlog
+  (medium; explicit `largest` low). V055 journald
+  `current_boot_only` unset defaults to true, so
+  previous-boot entries written after Vector stopped are
+  never read (low). F082 `read_newly_discovered_files_
+  from_head Off` drops lines written between creation and
+  discovery of a new tail file (medium). F083 `Rotate_Wait`
+  below the 5s default loses late flushes after rotation
+  (<=1 medium, <5 low; 0 fails at startup).
 - Vector rules V051-V052 and Fluent Bit rules F078-F081
   (all measured on the real binaries, Vector 0.64.0 /
   Fluent Bit 5.2.2): V051 a `${VAR}` reference in a string

@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（133件＋G001/G002）
+## ルール（138件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -288,7 +288,16 @@ V051 文字列位置の ${VAR} は既定で展開されない（環境変数補�
 401/接続失敗が続く。0.64.0実測、認証情報 high、他 medium） /
 V052 read_from=end（ignore_checkpoints 併用で停止中の行が毎回の再起動で
 捨てられる、medium。単体でも静かなファイルではチェックポイントが空のまま
-停止中の行を捨て続ける、low。0.64.0実測）
+停止中の行を捨て続ける、low。0.64.0実測） /
+V053 elasticsearch/opensearch の id_key が低カーディナリティ項目
+（bulk.action 既定 index は上書きで high、create は409再送なしで
+medium。0.64.0実測） /
+V054 kafka auto_offset_reset（未指定は既定 largest で新規 group・
+オフセット期限切れ時にバックログを読み飛ばす、medium。明示 largest
+は low。0.64.0 generate-schema 実測） /
+V055 journald current_boot_only 未指定（既定 true で前回ブートの
+停止後エントリを読まない、low。false は systemd 250〜257 で
+起動エラーになる環境あり）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -511,7 +520,11 @@ high。update/upsert 設計なら low。5.2.2実測） /
 F080 modify 条件の正規表現が未バランス（--dry-run は通るが初回レコードで
 プロセスが落ちる、high。5.2.2実測） /
 F081 alter_size フィルタの残留（remove はチャンク末尾を決定的に消す
-medium（Match を絞れば low）、add は合成レコード混入 low。5.2.2実測）
+medium（Match を絞れば low）、add は合成レコード混入 low。5.2.2実測） /
+F082 read_newly_discovered_files_from_head Off（実行中発見ファイルの
+生成〜発見間の行が消える、medium。既定/On は先頭から読む。5.2.2実測） /
+F083 Rotate_Wait が既定5秒未満（ローテーション後の遅延flushを
+取りこぼす、1以下 medium・5未満 low。0は起動時エラー。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

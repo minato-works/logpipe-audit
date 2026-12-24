@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 53)]
-    + [f"F{i:03d}" for i in range(1, 82)]
+    [f"V{i:03d}" for i in range(1, 56)]
+    + [f"F{i:03d}" for i in range(1, 84)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -4533,6 +4533,241 @@ def _f078_f081_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 15:30 session rules (V053-V055, F082/F083) ---
+# Measured on the real binaries (Vector 0.64.0 / Fluent Bit
+# 5.2.2): an elasticsearch sink with id_key ".level" sent three
+# different records as three bulk index actions all with
+# _id="error" (bulk.action defaults to index, so each overwrites
+# the previous); with bulk.action=create the same _id was sent
+# and a mock 409 item response was not retried even with
+# request.retry_attempts=2 (one request total). generate-schema
+# on 0.64.0: kafka source auto_offset_reset defaults to
+# "largest", journald current_boot_only defaults to true, file
+# fingerprint defaults to checksum. validate passes every
+# auto_offset_reset / bulk.action string including bogus ones.
+# Fluent Bit tail: a file discovered while running had its
+# pre-existing lines delivered by default and with
+# read_newly_discovered_files_from_head On, but only the
+# post-discovery line with Off (the key exists on 5.2.2 even
+# though the public docs table could not be confirmed).
+# Rotate_Wait 0 is rejected at input init ("invalid
+# 'rotate_wait' config value"); Rotate_Wait 1 lost a line
+# appended via the old fd 2s after rename, Rotate_Wait 5
+# (the documented default) delivered it.
+OWN_MEASUREMENT_1530 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_KAFKA = ("https://vector.dev/docs/reference/configuration/"
+                "sources/kafka/")
+VECTOR_JOURNALD = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/journald/")
+FLUENT_TAIL = ("https://docs.fluentbit.io/manual/pipeline/"
+               "inputs/tail")
+
+
+def _v053_v055_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().lower()
+        # V053: elasticsearch id_key on a low-cardinality field.
+        # bulk.action defaults to index (overwrite, high);
+        # create fails the duplicate with 409 and Vector does
+        # not retry it (medium); update/delete/upsert on a
+        # shared key can be an intentional latest-state design.
+        if c.kind == "sink" and ctype in (
+                "elasticsearch", "opensearch"):
+            id_key = (c.get("id_key") or "").strip()
+            if id_key and not _is_placeholder(id_key):
+                terminal = re.split(r"[\[\].'\"$ ]+", id_key)
+                terminal = [t for t in terminal if t]
+                leaf = terminal[-1].lower() if terminal else ""
+                if leaf == "keyword" and len(terminal) >= 2:
+                    leaf = terminal[-2].lower()
+                if leaf in _F079_LOW_CARDINALITY and not any(
+                        h in leaf for h in _F079_UNIQUE_HINTS):
+                    action = (c.get("bulk.action") or "index") \
+                        .strip().strip("\"'").lower()
+                    sev = ("high" if action == "index" else
+                           "medium" if action == "create"
+                           else "low")
+                    f.append(Finding(
+                        "V053", sev,
+                        "id_key が低カーディナリティ項目で同一 "
+                        "_id に潰れる",
+                        f"id_key={id_key} はレコードの {leaf} の"
+                        f"値をそのまま _id にする。bulk.action="
+                        f"{action} では同じ _id の2件目以降が"
+                        "（index なら上書き、create なら409で"
+                        "再送なし）静かに捨てられる（0.64.0 "
+                        "実測: level=error の異なる3件が "
+                        "_id=error の index アクション3件で送"
+                        "られ、保存は最後の1件だけ。create で"
+                        "409を返しても retry_attempts=2 で再送"
+                        "なし）。level/host/service のような項"
+                        "目は一意IDではない。",
+                        "id_key には event_id / uuid 等の一意な"
+                        "項目を指定するか、id_key 自体を外して"
+                        "自動採番に戻す。最新状態だけ残す意図"
+                        "ならその旨を明記する。",
+                        VECTOR_ES + "（id_key / bulk.action）／"
+                        + OWN_MEASUREMENT_1530,
+                        VECTOR_APPLIES, c.label))
+        # V054: kafka auto_offset_reset defaults to "largest"
+        # (generate-schema, 0.64.0): a new consumer group, a
+        # group_id change, or expired committed offsets start
+        # at the tail and the backlog is never read. Explicit
+        # largest/latest/end is the same behaviour chosen on
+        # purpose, so it is only low.
+        if c.kind == "source" and ctype == "kafka":
+            raw = c.get("auto_offset_reset")
+            val = (raw or "").strip().strip("\"'").lower()
+            if raw is None:
+                f.append(Finding(
+                    "V054", "medium",
+                    "auto_offset_reset 未指定は既定 largest で"
+                    "バックログを読み飛ばす",
+                    "Vector 0.64.0 の generate-schema で "
+                    "auto_offset_reset の既定は largest。"
+                    "新規 consumer group（初回デプロイ・"
+                    "group_id 変更）やコミット済みオフセット"
+                    "の保持期限切れ後の再開では、トピックの"
+                    "末尾から読み始め、それまでのバックログ"
+                    "はエラーなく読み飛ばされる。通常の再起"
+                    "動で group_id が安定していればコミット"
+                    "位置から再開するため実害はないが、移行"
+                    "や group_id 変更のタイミングで静かに欠"
+                    "ける。",
+                    "バックログも要るなら auto_offset_reset "
+                    "を smallest / earliest に明示する。末尾"
+                    "からでよい場合も largest と明示して意図"
+                    "を残す。",
+                    VECTOR_KAFKA + "（auto_offset_reset）／"
+                    + OWN_MEASUREMENT_1530,
+                    VECTOR_APPLIES, c.label))
+            elif val in ("largest", "latest", "end") and \
+                    not _is_placeholder(raw):
+                f.append(Finding(
+                    "V054", "low",
+                    "auto_offset_reset が末尾開始でバックログ"
+                    "を読み飛ばす",
+                    f"auto_offset_reset={val} は新規 consumer "
+                    "group・group_id 変更・オフセット保持期"
+                    "限切れ後の再開でトピック末尾から読み始"
+                    "め、バックログをエラーなく読み飛ばす。"
+                    "ライブ用途では正当な選択だが、移行時に"
+                    "意図せず効くと停止中の分が静かに欠ける。",
+                    "末尾開始が意図通りか、移行・group_id "
+                    "変更時の手順と合わせて確認する。",
+                    VECTOR_KAFKA + "（auto_offset_reset）／"
+                    + OWN_MEASUREMENT_1530,
+                    VECTOR_APPLIES, c.label))
+        # V055: journald current_boot_only defaults to true
+        # (generate-schema, 0.64.0; official Docker page says
+        # the same): entries written after Vector stopped in
+        # the previous boot are never read after a reboot.
+        # Explicit true is a stated choice, so only the unset
+        # default is flagged. false is not universally
+        # available: systemd 250-257 rejects it at startup.
+        if c.kind == "source" and ctype == "journald" and \
+                c.get("current_boot_only") is None:
+            f.append(Finding(
+                "V055", "low",
+                "current_boot_only 未指定は既定 true で前回"
+                "ブート分を読まない",
+                "Vector 0.64.0 の generate-schema で "
+                "current_boot_only の既定は true。再起動を"
+                "またぐと、前回ブートで Vector 停止後から"
+                "シャットダウン完了までに書かれたエントリ"
+                "（クラッシュ直前・シャットダウンシーケン"
+                "ス）は次回起動時に読まれず、カーソルが"
+                "あっても回収できない。障害直前のログが"
+                "欲しい場面でちょうど欠ける。",
+                "前回ブート分も要るなら current_boot_only: "
+                "false を明示する。ただし systemd 250〜257 "
+                "では false が起動時エラーになる環境があ"
+                "るため、systemd のバージョンを先に確認す"
+                "る。揮発性ジャーナル（/var/log/journal "
+                "なし）では false でも前回分は残らない。",
+                VECTOR_JOURNALD + "（current_boot_only）／"
+                + OWN_MEASUREMENT_1530,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f082_f083_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").lower()
+        if c.kind != "input" or name != "tail":
+            continue
+        # F082: files discovered while running are read from
+        # the head by default; explicit Off drops everything
+        # written between file creation and discovery.
+        raw = c.get("read_newly_discovered_files_from_head")
+        if raw is not None and not _is_placeholder(raw) and \
+                not _truthy(raw):
+            f.append(Finding(
+                "F082", "medium",
+                "read_newly_discovered_files_from_head Off で"
+                "新規ファイルの既存行が消える",
+                "実行中に発見されたファイルは既定で先頭から"
+                "読まれるが、Off では発見時点の末尾から読み"
+                "始めるため、ファイル生成から発見"
+                "（refresh_interval の間隔）までに書かれた"
+                "行が丸ごと読まれない（5.2.2 実測: 既存3行"
+                "のある新規ファイルで Off は発見後の1行だけ"
+                "配送、既定/On は4行すべて配送）。ローテー"
+                "ション直後の新規ファイルや短命なコンテナ"
+                "のログで静かに欠ける。",
+                "read_newly_discovered_files_from_head を "
+                "On（既定）に戻す。末尾だけ追う意図なら、"
+                "生成直後の行が欠けることを明記する。",
+                FLUENT_TAIL
+                + "（read_newly_discovered_files_from_head）／"
+                + OWN_MEASUREMENT_1530,
+                FLUENT_APPLIES, c.label))
+        # F083: rotate_wait below the documented default of 5s
+        # stops watching the rotated file early; a writer that
+        # flushes late through the old fd loses those lines.
+        # 0 is rejected at startup, so it is loud, not silent.
+        raw_rw = c.get("rotate_wait")
+        rw = _parse_duration_secs(raw_rw) \
+            if raw_rw is not None else None
+        if rw is not None and not _is_placeholder(raw_rw):
+            if rw == 0:
+                f.append(Finding(
+                    "F083", "low",
+                    "Rotate_Wait 0 は起動時エラーになる",
+                    "Rotate_Wait 0 は 5.2.2 で入力初期化時に"
+                    " invalid 'rotate_wait' config value と"
+                    "して拒否され、Fluent Bit が起動しない"
+                    "（実測）。欠落ではなく全停止の形で表面"
+                    "化する。",
+                    "Rotate_Wait を既定の5秒以上に戻す。",
+                    FLUENT_TAIL + "（Rotate_Wait）／"
+                    + OWN_MEASUREMENT_1530,
+                    FLUENT_APPLIES, c.label))
+            elif rw < 5:
+                f.append(Finding(
+                    "F083", "medium" if rw <= 1 else "low",
+                    "Rotate_Wait が短くローテーション後の遅延"
+                    "flushを取りこぼす",
+                    f"Rotate_Wait={raw_rw}（既定5秒）。ロー"
+                    "テーション検知後に旧ファイルを見続ける"
+                    "時間が短いと、書き手が旧fdを保持したま"
+                    "ま遅れて flush した分が読まれずに消える"
+                    "（5.2.2 実測: rename の2秒後に旧fd経由"
+                    "で書いた行は Rotate_Wait 1 で欠落、5で"
+                    "配送）。バッファリングするアプリほど"
+                    "遅延が大きい。",
+                    "Rotate_Wait を既定の5秒以上に戻す。短く"
+                    "する理由があるなら書き手がローテーショ"
+                    "ン前に flush/close することを確認する。",
+                    FLUENT_TAIL + "（Rotate_Wait）／"
+                    + OWN_MEASUREMENT_1530,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -4580,6 +4815,7 @@ def _audit_vector_components(comps, global_ack: bool,
                          "acknowledgements.enabled = true/false のオブジェクト形式に書き換える。単に削除すると配送確認の意図が消える。",
                          OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
     f.extend(_v051_v052_findings(comps))
+    f.extend(_v053_v055_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -5638,6 +5874,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "再監査する。",
                 OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）", c.label))
     f.extend(_f078_f081_findings(comps))
+    f.extend(_f082_f083_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -8938,7 +9175,7 @@ _FLUENT_OPERATOR_CRD = re.compile(
 
 def _unknown_kind_finding(text: str) -> Finding:
     # A Fluent Operator CRD is a recognized Fluent Bit configuration
-    # shape that Pipewatch does not parse yet. Reporting it as a mere
+    # shape that logpipe-audit does not parse yet. Reporting it as a mere
     # info G001 would let CI pass on a completely unaudited config --
     # the false-assurance failure G002 exists to prevent.
     if _FLUENT_OPERATOR_CRD.search(text):
@@ -8949,11 +9186,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "Pipewatch 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
     return Finding("G001", "info", "設定種別を判定できない",
                    "Vector / Fluent Bit の特徴が見つからなかった。",
                    "--kind vector|fluent-bit で明示する。",
-                   "Pipewatch 本体の判定ロジック", "—")
+                   "logpipe-audit 本体の判定ロジック", "—")
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:
