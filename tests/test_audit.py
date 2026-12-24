@@ -5842,11 +5842,11 @@ class Session1330RulesTest(unittest.TestCase):
                 "    Host 127.0.0.1\n    Index app-logs\n")
         self.assertEqual(
             self._sev(self._fb(base + "    id_key $level\n"),
-                      "F079"), ["medium"])
+                      "F079"), ["high"])
         self.assertEqual(
             self._sev(self._fb(
                 base + "    id_key $kubernetes['namespace_name']\n"),
-                "F079"), ["medium"])
+                "F079"), ["high"])
         self.assertEqual(
             self._sev(self._fb(base + "    id_key $event_id\n"),
                       "F079"), [])
@@ -5875,3 +5875,88 @@ class Session1330RulesTest(unittest.TestCase):
             ["medium"])
         self.assertEqual(
             self._sev(self._fb(base % "add 2"), "F081"), ["low"])
+
+
+class Session1430ReviewFixesTest(unittest.TestCase):
+    """Review fixes for V051/F079/F080/F081 (2026-12-24)."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_v051_env_ref_no_colon_and_include(self):
+        cfg = (
+            "sources:\n  in:\n    type: file\n"
+            "    include: [\"${LOG_DIR-/var/log}/*.log\"]\n"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [in]\n    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg), "V051"),
+                         ["medium"])
+
+    def test_v051_api_key_header_high(self):
+        cfg = (
+            "sources:\n  in:\n    type: demo_logs\n"
+            "sinks:\n  out:\n    type: http\n    inputs: [in]\n"
+            "    uri: http://127.0.0.1:9000/\n"
+            "    encoding:\n      codec: json\n"
+            "    request:\n      headers:\n"
+            "        X-Api-Key: \"${API_KEY}\"\n")
+        self.assertEqual(self._sev(self._vec(cfg), "V051"),
+                         ["high"])
+
+    def test_f079_elasticsearch_alias_and_message(self):
+        base = ("[INPUT]\n    Name dummy\n[OUTPUT]\n"
+                "    Name elasticsearch\n    Match *\n"
+                "    Host 127.0.0.1\n    id_key $message\n")
+        self.assertEqual(self._sev(self._fb(base), "F079"),
+                         ["high"])
+        upsert = base.replace(
+            "id_key $message",
+            "id_key $host\n    write_operation update\n"
+            "    doc_as_upsert true")
+        self.assertEqual(self._sev(self._fb(upsert), "F079"),
+                         ["low"])
+
+    def test_f080_multiple_conditions_classic(self):
+        cfg = ("[INPUT]\n    Name dummy\n[FILTER]\n"
+               "    Name modify\n    Match *\n"
+               "    Condition Key_Value_Matches level (error|warn\n"
+               "    Condition Key_Exists level\n"
+               "    Add alert true\n"
+               "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg), "F080"),
+                         ["high"])
+
+    def test_f080_yaml_list_and_key_matches(self):
+        cfg = ("pipeline:\n  inputs:\n    - name: dummy\n"
+               "  filters:\n    - name: modify\n"
+               "      match: '*'\n"
+               "      condition: [Key_Value_Matches level "
+               "(error|warn, Key_Exists level]\n"
+               "      add: alert true\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: '*'\n")
+        self.assertEqual(self._sev(self._fb(cfg), "F080"),
+                         ["high"])
+        classic = ("[INPUT]\n    Name dummy\n[FILTER]\n"
+                   "    Name modify\n    Match *\n"
+                   "    Condition Key_Matches (foo|bar baz\n"
+                   "    Add alert true\n"
+                   "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(self._fb(classic), "F080"),
+                         ["high"])
+
+    def test_f081_scoped_match_downgraded(self):
+        cfg = ("[INPUT]\n    Name dummy\n    Tag test.load\n"
+               "[FILTER]\n    Name alter_size\n"
+               "    Match test.*\n    remove 3\n"
+               "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg), "F081"),
+                         ["low"])

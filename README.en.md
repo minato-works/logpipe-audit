@@ -644,13 +644,13 @@ measured on 5.2.2) /
 F079 es/opensearch `id_key` on a low-cardinality field
 (`$level` etc. collapses onto one `_id`; create accepts the
 409, index overwrites, so records after the first vanish,
-medium; measured on 5.2.2) /
+high; an update/upsert design is low; measured on 5.2.2) /
 F080 unbalanced regex in a `modify` condition (`--dry-run`
 passes but the process crashes on the first record, high;
 measured on 5.2.2) /
 F081 leftover `alter_size` filter (`remove` deterministically
-deletes chunk tails, medium; `add` injects synthetic records,
-low; measured on 5.2.2).
+deletes chunk tails, medium (low when Match is scoped);
+`add` injects synthetic records, low; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

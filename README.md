@@ -507,11 +507,11 @@ F078 syslog 出力の切り捨て（syslog_maxsize 未指定・0は既定2048バ
 末尾が切り捨てられる、low。512以下 medium。5.2.2実測） /
 F079 es/opensearch の id_key が低カーディナリティ項目（$level 等は
 同一 _id に潰れ、create の409受理・index の上書きで2件目以降が消える、
-medium。5.2.2実測） /
+high。update/upsert 設計なら low。5.2.2実測） /
 F080 modify 条件の正規表現が未バランス（--dry-run は通るが初回レコードで
 プロセスが落ちる、high。5.2.2実測） /
 F081 alter_size フィルタの残留（remove はチャンク末尾を決定的に消す
-medium、add は合成レコード混入 low。5.2.2実測）
+medium（Match を絞れば low）、add は合成レコード混入 low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

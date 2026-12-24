@@ -25,13 +25,20 @@ Fluent Bit 5.2.2 binaries.
   es/opensearch `id_key` on a low-cardinality field
   (`$level` etc.) collapses records onto one `_id`; after
   the first, create accepts the 409 / index overwrites
-  (medium). F080 an unbalanced regex in a `modify`
+  (high; an update/upsert design is low). F080 an unbalanced regex in a `modify`
   condition passes `--dry-run` but crashes the process on
   the first record (high). F081 a leftover `alter_size`
   filter (`remove` deterministically deletes chunk tails,
   medium; `add` injects synthetic records, low). Also
   added `skills/logpipe-audit/SKILL.md`, an Agent Skill
   wrapper so coding agents can discover and run the audit.
+  A same-day review pass then closed detection gaps in
+  these rules: F080 now sees multiple `Condition` lines,
+  YAML list form, `Key_Matches`/`Matching_Keys`, and
+  processors-embedded modify; F079 also covers the
+  `elasticsearch` alias and more low-cardinality fields;
+  V051 accepts `${VAR-default}` syntax and more string
+  positions; F081 downgrades when `Match` is scoped.
 
 - Fluent Bit rule F077: a tag reaching a `nats` output that is
   not a valid publish subject (space, `*`, `>`, empty segment,

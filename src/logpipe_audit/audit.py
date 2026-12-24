@@ -628,7 +628,7 @@ class Component:
 # losses the binary does not produce.
 _REPEATABLE_FLUENT_KEYS = frozenset({
     "rule", "whitelist_key", "allowlist_key", "blacklist_key",
-    "regex", "exclude"})
+    "regex", "exclude", "condition"})
 
 
 def _remember_repeated(props, key, value):
@@ -1601,8 +1601,29 @@ def _parse_fluent_yaml(text: str):
             pending_repeat = None
             if value and not (value.startswith("{")
                               and not value.startswith("{{")):
-                _remember_repeated(current.props, key, value)
-                current.props[key] = value
+                if key in _REPEATABLE_FLUENT_KEYS and \
+                        value.startswith("[") and \
+                        value.endswith("]"):
+                    # Inline list form (`condition: [A, B]`):
+                    # split only before a known condition
+                    # keyword so commas inside a regex survive.
+                    inner = value[1:-1].strip()
+                    if key == "condition":
+                        items = re.split(
+                            r",\s*(?=(?:key_|matching_|no_key))",
+                            inner, flags=re.IGNORECASE) \
+                            if inner else []
+                    else:
+                        items = inner.split(",") if inner else []
+                    for item in items:
+                        item = _strip_quotes(item.strip())
+                        if item:
+                            _remember_repeated(
+                                current.props, key, item)
+                            current.props[key] = item
+                else:
+                    _remember_repeated(current.props, key, value)
+                    current.props[key] = value
             elif not value and key in _REPEATABLE_FLUENT_KEYS:
                 pending_repeat = (key, indent)
         elif routes_indent is not None and indent > routes_indent:
@@ -1665,6 +1686,13 @@ def _parse_fluent_yaml(text: str):
                     prev + ";" if prev else "") + value
             elif proc_entry is not None and value:
                 current.props["_processors"] += f"|{key}={value}"
+                if proc_entry[0].lower() == "modify" and \
+                        key == "condition":
+                    prev = current.props.get(
+                        "_processor_modify_conditions", "")
+                    current.props[
+                        "_processor_modify_conditions"] = (
+                        prev + "\n" if prev else "") + value
                 if key == "value" and re.fullmatch(r"\d+", raw_value):
                     # Quoting is load-bearing in processor conditions
                     # (F030): value: 200 never matches eq, "200" does.
@@ -4176,14 +4204,15 @@ FLUENT_MODIFY = ("https://docs.fluentbit.io/manual/pipeline/"
                  "filters/modify")
 
 _ENV_REF = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)"
-                      r"(?::[-?+][^}]*)?\}")
+                      r"(?::?[-?+][^}]*)?\}")
 _V051_STRING_KEYS = (
     "uri", "endpoint", "url", "host", "hostname", "address",
     "password", "token", "secret", "api_key", "apikey",
     "authorization", "username", "bucket", "index", "topic",
     "brokers", "bootstrap_servers", "path", "region",
     "access_key_id", "secret_access_key", "private_key",
-    "connection_string", "dsn")
+    "connection_string", "dsn", "include", "exclude",
+    "database", "table", "user")
 _V051_CREDENTIAL_KEYS = (
     "password", "token", "secret", "api_key", "apikey",
     "authorization", "access_key_id", "secret_access_key",
@@ -4211,15 +4240,22 @@ def _v051_v052_findings(comps) -> list[Finding]:
                     k.startswith("hooks"):
                 continue
             if leaf not in _V051_STRING_KEYS and \
+                    not leaf.endswith("_file") and \
                     not k.startswith("request.headers") and \
                     ".headers." not in k and \
-                    not k.startswith("auth."):
+                    not k.startswith(("auth.", "tags.", "labels.")) and \
+                    ".tags." not in k and ".labels." not in k:
                 continue
             m = _ENV_REF.search(v)
             if m:
                 hits.append(f"{k}=${{{m.group(1)}}}")
                 if leaf in _V051_CREDENTIAL_KEYS or \
-                        leaf == "authorization":
+                        leaf in ("authorization", "user",
+                                 "username") or \
+                        any(h in leaf.replace("-", "_")
+                            for h in
+                            ("api_key", "apikey", "token",
+                             "secret", "password")):
                     credential = True
         if hits:
             f.append(Finding(
@@ -4299,7 +4335,9 @@ _F079_LOW_CARDINALITY = {
     "pod", "pod_name", "logger", "source", "status",
     "status_code", "method", "facility", "priority", "type",
     "kind", "component", "node", "node_name", "cluster",
-    "datacenter", "zone", "version", "name"}
+    "datacenter", "zone", "version", "name", "message",
+    "timestamp", "@timestamp", "host_name", "service_name",
+    "thread_name", "pid", "user", "event_type"}
 _F079_UNIQUE_HINTS = ("id", "uuid", "guid", "hash",
                       "fingerprint", "request", "trace",
                       "event", "seq", "offset", "key")
@@ -4374,18 +4412,26 @@ def _f078_f081_findings(comps) -> list[Finding]:
                     FLUENT_SYSLOG + "（syslog_maxsize）／"
                     + OWN_MEASUREMENT_1330,
                     FLUENT_APPLIES, c.label))
-        if c.kind == "output" and name in ("es", "opensearch"):
+        if c.kind == "output" and name in (
+                "es", "opensearch", "elasticsearch"):
             id_key = (c.get("id_key") or "").strip()
             if id_key and not _is_placeholder(id_key):
                 terminal = re.split(r"[\[\].'\"$ ]+", id_key)
                 terminal = [t for t in terminal if t]
                 leaf = terminal[-1].lower() if terminal else ""
+                if leaf == "keyword" and len(terminal) >= 2:
+                    leaf = terminal[-2].lower()
                 if leaf in _F079_LOW_CARDINALITY and not any(
                         h in leaf for h in _F079_UNIQUE_HINTS):
                     op = (c.get("write_operation") or "create") \
                         .strip().lower()
+                    # create/index deterministically collapse
+                    # almost every record (high); update/upsert
+                    # on a low-cardinality key can be an
+                    # intentional latest-state design (low).
+                    sev = "low" if op == "update" else "high"
                     f.append(Finding(
-                        "F079", "medium",
+                        "F079", sev,
                         "id_key が低カーディナリティ項目で同一 _id "
                         "に潰れる",
                         f"id_key={id_key} はレコードの {leaf} の値を"
@@ -4404,18 +4450,31 @@ def _f078_f081_findings(comps) -> list[Finding]:
                         FLUENT_ES + "（id_key / write_operation）／"
                         + OWN_MEASUREMENT_1330,
                         FLUENT_APPLIES, c.label))
+        conds = []
         if c.kind == "filter" and name == "modify":
-            conds = []
-            for k, v in c.props.items():
-                if k == "condition" or \
-                        k.startswith("condition."):
-                    conds.append(str(v))
+            conds = [str(v) for v in
+                     _prop_values(c, "condition")]
+            conds += [str(v) for k, v in c.props.items()
+                      if k.startswith("condition.")]
+        proc_conds = c.props.get(
+            "_processor_modify_conditions", "")
+        if proc_conds:
+            conds += proc_conds.splitlines()
+        if conds:
             for cond in conds:
+                # Key_Matches / Matching_Keys take the pattern
+                # directly; the Key_Value_* forms take a key
+                # first. Eating the pattern's first token as a
+                # key hid broken patterns like "(foo|bar baz".
                 m = re.search(
-                    r"(?i)(?:key_value_matches|"
-                    r"key_value_does_not_match|key_matches|"
-                    r"matching_keys|key_value_match)\s+"
-                    r"(?:\S+\s+)?(.+)$", cond.strip())
+                    r"(?i)(?:key_matches|matching_keys)\s+"
+                    r"(.+)$", cond.strip())
+                if not m:
+                    m = re.search(
+                        r"(?i)(?:key_value_matches|"
+                        r"key_value_does_not_match|"
+                        r"key_value_match)\s+\S+\s+(.+)$",
+                        cond.strip())
                 if not m:
                     continue
                 pattern = m.group(1).strip().strip("\"'")
@@ -4441,9 +4500,12 @@ def _f078_f081_findings(comps) -> list[Finding]:
         if c.kind == "filter" and name == "alter_size":
             remove = _to_float(c.get("remove"))
             add = _to_float(c.get("add"))
+            match = (c.get("match") or "*").strip().strip("\"'")
+            scoped = match not in ("*", "**") and \
+                not match.startswith("*")
             if remove is not None and remove > 0:
                 f.append(Finding(
-                    "F081", "medium",
+                    "F081", "low" if scoped else "medium",
                     "alter_size remove がチャンク末尾を決定的に消す",
                     f"alter_size remove={c.get('remove')} は"
                     "チャンクごとに末尾のレコードを差し引く"
@@ -4456,9 +4518,9 @@ def _f078_f081_findings(comps) -> list[Finding]:
                     "試験用なら試験タグだけに Match を絞る。",
                     OWN_MEASUREMENT_1330,
                     FLUENT_APPLIES, c.label))
-            elif add is not None and add > 0:
+            if add is not None and add > 0:
                 f.append(Finding(
-                    "F081", "low",
+                    "F081", "info" if scoped else "low",
                     "alter_size add が合成レコードを混入させる",
                     f"alter_size add={c.get('add')} はチャンクに"
                     "合成レコードを追加するテスト用フィルタで、"
