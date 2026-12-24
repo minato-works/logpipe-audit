@@ -6133,3 +6133,112 @@ class Session1630RulesTest(unittest.TestCase):
                 off % "    Docker_Mode_Flush 300\n"),
                 "F085"), [])
 
+
+class Session1730RulesTest(unittest.TestCase):
+    """F086 + parser-section parsing, measured 2026-12-24 on
+    Fluent Bit 5.2.2. See _f086_findings. Before this, the
+    underscore in [MULTILINE_PARSER] broke the section regex
+    and its Name overwrote the previous component, YAML
+    multiline_parsers: was ignored, Parsers_File was not
+    followed, and a parsers-only file drew bogus F001/F002/F003.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_f086_flush_timeout_classic(self):
+        base = ("[MULTILINE_PARSER]\n    Name java_like\n"
+                "    Type regex\n%s"
+                "    Rule \"start_state\" \"/^x/\" \"cont\"\n")
+        self.assertEqual(
+            self._sev(self._fb(base % "    Flush_Timeout 3600000\n"),
+                      "F086"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Flush_Timeout 60000\n"),
+                      "F086"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Flush_Timeout 1m\n"),
+                      "F086"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Flush_Timeout ${FT}\n"),
+                      "F086"), ["info"])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Flush_Timeout 2000\n"),
+                      "F086"), [])
+        self.assertEqual(
+            self._sev(self._fb(base % "    Flush_Timeout 0\n"),
+                      "F086"), [])
+        self.assertEqual(self._sev(self._fb(base % ""), "F086"), [])
+
+    def test_parsers_only_file_no_bogus_pipeline_findings(self):
+        findings = self._fb(
+            "[MULTILINE_PARSER]\n    Name java_like\n"
+            "    Flush_Timeout 2000\n")
+        self.assertEqual(
+            [f.rule for f in findings
+             if f.rule in ("F001", "F002", "F003")], [])
+
+    def test_multiline_parser_section_does_not_pollute_input(self):
+        from logpipe_audit.audit import _parse_fluent
+        comps = _parse_fluent(
+            "[INPUT]\n    Name tail\n    Path /x.log\n    Tag app\n"
+            "[MULTILINE_PARSER]\n    Name java_like\n"
+            "    Flush_Timeout 3600000\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            [(c.kind, c.props.get("name")) for c in comps],
+            [("input", "tail"), ("multiline_parser", "java_like"),
+             ("output", "stdout")])
+
+    def test_f086_yaml_multiline_parsers(self):
+        findings = self._fb(
+            "multiline_parsers:\n"
+            "  - name: java_like\n"
+            "    type: regex\n"
+            "    flush_timeout: 3600000\n"
+            "    rules:\n"
+            "      - state: start_state\n"
+            "        regex: \"/^x/\"\n"
+            "        next_state: cont\n"
+            "pipeline:\n"
+            "  inputs:\n"
+            "    - name: tail\n"
+            "      path: /x.log\n"
+            "      tag: app\n"
+            "      multiline.parser: java_like\n"
+            "  outputs:\n"
+            "    - name: stdout\n"
+            "      match: \"*\"\n")
+        self.assertEqual(self._sev(findings, "F086"), ["medium"])
+
+    def test_parsers_file_followed_and_missing_is_g002(self):
+        import tempfile
+        from pathlib import Path
+        from logpipe_audit.audit import audit_files
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "parsers.conf").write_text(
+                "[MULTILINE_PARSER]\n    Name java_like\n"
+                "    Flush_Timeout 3600000\n")
+            main = root / "fluent-bit.conf"
+            main.write_text(
+                "[SERVICE]\n    Parsers_File parsers.conf\n"
+                "[INPUT]\n    Name tail\n    Path /x.log\n"
+                "    Tag app\n    multiline.parser java_like\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+            kind, findings = audit_files([str(main)])
+            self.assertEqual(kind, "fluent-bit")
+            self.assertEqual(self._sev(findings, "F086"), ["medium"])
+            main.write_text(main.read_text().replace(
+                "parsers.conf", "nope.conf"))
+            _, findings = audit_files([str(main)])
+            self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_known_rules_cover_f084_f085_f086(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F084", "F085", "F086"):
+            self.assertIn(rule, KNOWN_RULES)

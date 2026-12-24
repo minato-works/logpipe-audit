@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（140件＋G001/G002）
+## ルール（141件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -527,7 +527,13 @@ F083 Rotate_Wait が既定5秒未満（ローテーション後の遅延flushを
 取りこぼす、1以下 medium・5未満 low。0は起動時エラー。5.2.2実測） /
 F084 multiline フィルタ flush_ms 極大（末尾レコードが滞留し
 クラッシュで永久欠落、60秒以上 low・300秒以上 medium。flush_ms 0 と
-フィルタへの flush_timeout 誤配置は起動時エラー low。5.2.2実測）
+フィルタへの flush_timeout 誤配置は起動時エラー low。5.2.2実測） /
+F085 Docker_Mode_Flush 極大（分割レコードが滞留し SIGKILL＋再起動で
+永久欠落、60秒以上 low・300秒以上 medium。0/既定4秒は対象外。5.2.2実測） /
+F086 multiline パーサ Flush_Timeout 極大（末尾グループが滞留し終了時
+flush でも未配送、SIGKILL＋再起動で永久欠落、60秒以上 low・300秒以上
+medium。classic [MULTILINE_PARSER]／YAML multiline_parsers／
+Parsers_File 先まで監査。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

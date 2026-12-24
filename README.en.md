@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (140 + G001/G002)
+## Rules (141 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -674,7 +674,12 @@ on 5.2.2) /
 F085 `Docker_Mode_Flush` huge (split records are held and
 permanently lost after SIGKILL + restart; >=60s low, >=300s
 medium; 0 and the 4s default are not flagged; measured on
-5.2.2).
+5.2.2) /
+F086 multiline parser `Flush_Timeout` huge (the last group is
+held, not delivered even on shutdown flush, and permanently
+lost after SIGKILL + restart; >=60s low, >=300s medium;
+audits classic `[MULTILINE_PARSER]`, YAML `multiline_parsers:`,
+and `Parsers_File` targets; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

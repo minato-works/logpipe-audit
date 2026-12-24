@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 56)]
-    + [f"F{i:03d}" for i in range(1, 84)]
+    + [f"F{i:03d}" for i in range(1, 87)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -757,12 +757,14 @@ def _strip_yaml_comment(value: str) -> str:
 
 
 def detect_kind(text: str) -> str:
-    if _has(text, r"\[SERVICE\]|\[INPUT\]|\[OUTPUT\]|fluent-bit|mem_buf_limit|Retry_Limit"):
+    if _has(text, r"\[SERVICE\]|\[INPUT\]|\[OUTPUT\]|\[MULTILINE_PARSER\]|\[PARSER\]|fluent-bit|mem_buf_limit|Retry_Limit"):
         return "fluent-bit"
     if _has(text, r"\[sources\.|\[sinks\.|sources:|sinks:|acknowledgements|when_full"):
         return "vector"
     # Fluent Bit YAML has no classic markers; pipeline + inputs/outputs is
     # distinctive enough (Vector YAML uses sources/sinks/transforms).
+    if _has(text, r"^(multiline_parsers|parsers)\s*:"):
+        return "fluent-bit"
     if _has(text, r"^pipeline\s*:") and _has(text, r"^\s+(inputs|outputs)\s*:"):
         return "fluent-bit"
     return "unknown"
@@ -1352,7 +1354,10 @@ def _parse_fluent_classic(text: str):
         if current_section is None:
             return
         kind = {"SERVICE": "service", "INPUT": "input",
-                "OUTPUT": "output", "FILTER": "filter"}.get(current_section)
+                "OUTPUT": "output", "FILTER": "filter",
+                "PARSER": "parser",
+                "MULTILINE_PARSER": "multiline_parser"}.get(
+                    current_section)
         if kind is None:
             return
         label = ("SERVICE" if kind == "service"
@@ -1364,7 +1369,7 @@ def _parse_fluent_classic(text: str):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        m = re.match(r"\[\s*([A-Za-z]+)\s*\]", stripped)
+        m = re.match(r"\[\s*([A-Za-z_]+)\s*\]", stripped)
         if m:
             flush()
             current_section, current_props = m.group(1).upper(), {}
@@ -1480,11 +1485,14 @@ def _parse_fluent_yaml(text: str):
 
         if indent == 0:
             m = re.match(
-                r"(service|pipeline|inputs|outputs|env|defaults)\s*:\s*(#.*)?$",
+                r"(service|pipeline|inputs|outputs|env|defaults|"
+                r"multiline_parsers|parsers)\s*:\s*(#.*)?$",
                 stripped)
             in_service = bool(m and m.group(1) == "service")
             in_env = bool(m and m.group(1) == "env")
-            section = m.group(1) if m and m.group(1) in ("inputs", "outputs") else None
+            section = m.group(1) if m and m.group(1) in (
+                "inputs", "outputs", "multiline_parsers",
+                "parsers") else None
             item_indent = None
             current = None
             proc_entry = None
@@ -1525,7 +1533,9 @@ def _parse_fluent_yaml(text: str):
                     item_indent = indent
                 if is_item and indent == item_indent:
                     kind = {"inputs": "input", "outputs": "output",
-                            "filters": "filter"}[section]
+                            "filters": "filter",
+                            "multiline_parsers": "multiline_parser",
+                            "parsers": "parser"}[section]
                     current = Component(kind, "", {})
                     comps.append(current)
                     proc_entry = None
@@ -1580,7 +1590,9 @@ def _parse_fluent_yaml(text: str):
             item_indent = indent
         if is_item and indent == item_indent:
             kind = {"inputs": "input", "outputs": "output",
-                    "filters": "filter"}[section]
+                    "filters": "filter",
+                    "multiline_parsers": "multiline_parser",
+                    "parsers": "parser"}[section]
             current = Component(kind, "", {})
             comps.append(current)
             proc_entry = None
@@ -1679,7 +1691,8 @@ def _parse_fluent_yaml(text: str):
             # Nested block (processors:, condition:, ...): never a
             # component, never overwrites the owner's props. Record
             # processor entries for rules that need them.
-            if is_item and key == "name" and value:
+            if is_item and key == "name" and value and \
+                    current.kind in ("input", "output", "filter"):
                 proc_entry = [value]
                 prev = current.props.get("_processors", "")
                 current.props["_processors"] = (
@@ -1723,7 +1736,8 @@ def _parse_fluent_yaml(text: str):
     if service_props:
         comps.insert(0, Component("service", "SERVICE", service_props))
     for i, c in enumerate(comps):
-        if c.kind in ("input", "output", "filter"):
+        if c.kind in ("input", "output", "filter", "parser",
+                      "multiline_parser"):
             c.label = _fluent_label(c.kind.upper(), c.props, i + 1, seen)
     return comps
 
@@ -1732,7 +1746,8 @@ def _parse_fluent(text: str):
     comps = _parse_fluent_classic(text)
     if not any(c.kind in ("input", "output") for c in comps):
         yaml_comps = _parse_fluent_yaml(text)
-        if any(c.kind in ("input", "output") for c in yaml_comps):
+        if any(c.kind in ("input", "output", "parser",
+                          "multiline_parser") for c in yaml_comps):
             return yaml_comps
     return comps
 
@@ -2228,7 +2243,7 @@ def _v008_finding(component: str = "") -> Finding:
 # reduce: an idle group flushes when expire_after_ms (default 30000)
 # elapses, but a group that keeps receiving events never expires.
 # Only max_events / end_every_period_ms bound a hot group. Measured
-# 2026-12-22 on Vector 0.64.0 (docs/logpipe-audit-session-20261222-1430.md):
+# 2026-12-22 on Vector 0.64.0 (docs/pipewatch-session-20261222-1430.md):
 # default idle flush at 30.3s; hot group (1 event/s, expire 2s) did not
 # flush for 8s; pending group lost on SIGKILL, flushed on SIGTERM;
 # ends_when never true still flushed on expiry.
@@ -4925,6 +4940,96 @@ def _f084_f085_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 17:30 session rule (F086) ---
+# Measured on Fluent Bit 5.2.2 (tail + custom regex
+# [MULTILINE_PARSER] via Parsers_File, file output): with
+# Flush_Timeout 3600000 the first group was delivered when the
+# next start line arrived, but the last group was still held
+# after 6s and was NOT delivered even on SIGTERM shutdown
+# flush (worse than the multiline filter's flush_ms, F084).
+# Flush_Timeout 2000 and 0 delivered both groups. After
+# SIGKILL + restart with the same tail DB the held group never
+# arrived even when a third start line was appended: the DB
+# offset had advanced past it, i.e. permanent loss. Bare
+# numbers are milliseconds; duration suffixes are accepted
+# (4s/1m/3600s all pass --dry-run), matching the documented
+# 4s default. Before this session [MULTILINE_PARSER] was not
+# parsed at all (the underscore broke the section regex, so
+# its Name overwrote the previous component), YAML
+# multiline_parsers: was ignored, Parsers_File was not
+# followed, and a parsers-only file drew bogus F001/F002/F003
+# from the whole-text fallback.
+OWN_MEASUREMENT_1730 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_MULTILINE_PARSING = (
+    "https://docs.fluentbit.io/manual/administration/"
+    "configuring-fluent-bit/multiline-parsing")
+
+
+def _flush_timeout_ms(raw):
+    """Flush_Timeout value -> milliseconds. Bare = ms (official),
+    suffix = Fluent Bit duration (measured 4s/1m accepted)."""
+    if raw is None:
+        return None
+    v = str(raw).strip().strip("\"'")
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([smhd])?", v,
+                     re.IGNORECASE)
+    if not m:
+        return None
+    if m.group(2):
+        return _parse_duration_secs(v) * 1000
+    return float(m.group(1))
+
+
+def _f086_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "multiline_parser":
+            continue
+        raw = c.get("flush_timeout")
+        if raw is None:
+            continue
+        if _is_placeholder(raw):
+            f.append(Finding(
+                "F086", "info",
+                "multiline パーサ Flush_Timeout はプレースホルダ",
+                "Flush_Timeout はプレースホルダで実効値不明。"
+                "極大値に展開されると各グループの末尾レコードが"
+                "長時間滞留し、終了時 flush でも配送されず、"
+                "クラッシュ時は永久欠落する（5.2.2 実測）。"
+                "展開後の値を確認すること。",
+                "展開後の Flush_Timeout が継続行の到着間隔に"
+                "見合う値（既定4秒前後）か確認する。",
+                FLUENT_MULTILINE_PARSING + "（flush_timeout）／"
+                + OWN_MEASUREMENT_1730,
+                FLUENT_APPLIES, c.label))
+            continue
+        ms = _flush_timeout_ms(raw)
+        if ms is not None and ms >= 60000:
+            f.append(Finding(
+                "F086",
+                "medium" if ms >= 300000 else "low",
+                "multiline パーサ Flush_Timeout が極大で"
+                "末尾レコードが滞留する",
+                f"Flush_Timeout={raw}（{ms / 1000:g}秒、既定4秒）。"
+                "後続の開始行が来ないグループの末尾レコードは"
+                "この時間まで配送されず滞留する（5.2.2 実測: "
+                "3600000 では終了時 SIGTERM flush でも未配送、"
+                "2000 では配送）。滞留中に SIGKILL され再起動"
+                "すると、tail DB の offset は進んでいるため"
+                "そのグループは二度と届かない（実測）。"
+                "フィルタ側 flush_ms（F084）より終了時に"
+                "弱い点に注意。",
+                "Flush_Timeout を継続行の最大到着間隔より"
+                "少し長い程度（通常は数秒）に戻す。長い間隔が"
+                "正当なら、末尾グループが終了・クラッシュで"
+                "消えることを明記する。",
+                FLUENT_MULTILINE_PARSING + "（flush_timeout）／"
+                + OWN_MEASUREMENT_1730,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -6033,6 +6138,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f078_f081_findings(comps))
     f.extend(_f082_f083_findings(comps))
     f.extend(_f084_f085_findings(comps))
+    f.extend(_f086_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -6820,9 +6926,13 @@ def _audit_fluent_components(comps) -> list[Finding]:
                              "意図した破棄か確認。必要なら Buffer_Chunk_Size / Buffer_Max_Size を上げる。",
                              FLUENT_MANUAL + "（Tail input）", FLUENT_APPLIES, c.label))
 
-    if not inputs:
+    if not inputs and not (
+            any(c.kind in ("parser", "multiline_parser") for c in comps)
+            and not outputs):
         # No INPUT in this file (fragment or @INCLUDE elsewhere): the
         # storage default cannot be confirmed safe, so keep flagging it.
+        # A parsers-only file (parsers.conf) is not a pipeline
+        # fragment, though: storage defaults say nothing about it.
         f.append(Finding("F003", "high", "storage.type = memory",
                          "このファイルに INPUT が無く、storage.type が filesystem であることを確認できない（既定はmemory）。@INCLUDE 先にある場合はそのファイルも監査すること。",
                          "storage.type filesystem ＋ storage.path を設定する。",
@@ -9130,7 +9240,8 @@ def _audit_fluent_components(comps) -> list[Finding]:
 
 def audit_fluent_bit(text: str) -> list[Finding]:
     comps = _parse_fluent(text)
-    if any(c.kind in ("input", "output") for c in comps):
+    if any(c.kind in ("input", "output", "parser",
+                      "multiline_parser") for c in comps):
         findings = _audit_fluent_components(comps)
     else:
         findings = _audit_fluent_whole(text)
@@ -9333,7 +9444,7 @@ _FLUENT_OPERATOR_CRD = re.compile(
 
 def _unknown_kind_finding(text: str) -> Finding:
     # A Fluent Operator CRD is a recognized Fluent Bit configuration
-    # shape that logpipe-audit does not parse yet. Reporting it as a mere
+    # shape that Pipewatch does not parse yet. Reporting it as a mere
     # info G001 would let CI pass on a completely unaudited config --
     # the false-assurance failure G002 exists to prevent.
     if _FLUENT_OPERATOR_CRD.search(text):
@@ -9344,11 +9455,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "Pipewatch 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
     return Finding("G001", "info", "設定種別を判定できない",
                    "Vector / Fluent Bit の特徴が見つからなかった。",
                    "--kind vector|fluent-bit で明示する。",
-                   "logpipe-audit 本体の判定ロジック", "—")
+                   "Pipewatch 本体の判定ロジック", "—")
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:
@@ -9388,7 +9499,14 @@ def _g002(title: str, detail: str, fix: str, component: str = "") -> Finding:
 
 
 def _fluent_include_refs(text: str) -> list[tuple[str, str]]:
-    """[(ref, "classic"|"yaml")] in file order."""
+    """[(ref, "classic"|"yaml"|"parsers")] in file order.
+    "parsers" is a SERVICE parsers_file reference: parser
+    definitions live there, so not following it hid every
+    [MULTILINE_PARSER] Flush_Timeout (F086) in the standard
+    layout. Measured 5.2.2: relative parsers_file resolves
+    against the config file's directory, a missing file aborts
+    startup, repeated Parsers_File lines each load, and the
+    YAML list form is a load error."""
     refs = []
     in_includes = False
     for raw in text.splitlines():
@@ -9397,6 +9515,16 @@ def _fluent_include_refs(text: str) -> list[tuple[str, str]]:
         m = re.match(r"@INCLUDE\s+(\S+)", line)  # line-start only
         if m:
             refs.append((_strip_quotes(m.group(1)), "classic"))
+            continue
+        if stripped.startswith("#"):
+            continue
+        m = re.match(r"parsers_file\s*:\s*(\S+)", stripped,
+                     re.IGNORECASE) or \
+            re.match(r"parsers_file\s+(\S+)", stripped,
+                     re.IGNORECASE)
+        if m:
+            refs.append((_strip_quotes(
+                _strip_yaml_comment(m.group(1))), "parsers"))
             continue
         if not line[:1].isspace():
             m = re.match(r"includes\s*:\s*(.*)$", stripped)
@@ -9421,6 +9549,8 @@ def _resolve_include(ref: str, base_dir: Path, style: str):
         candidates = [Path(ref)]
     elif style == "classic":
         candidates = [Path(ref), base_dir / ref]
+    elif style == "parsers":
+        candidates = [base_dir / ref, Path(ref)]
     else:
         candidates = [base_dir / ref]
     if any(ch in ref for ch in "*?["):
@@ -9661,7 +9791,8 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
                            "読めていない部分の指摘は出ていない。")
                      for prob in inc_problems]
         comps = _merge_fluent_components(collected)
-        if any(c.kind in ("input", "output") for c in comps):
+        if any(c.kind in ("input", "output", "parser",
+                          "multiline_parser") for c in comps):
             findings += _audit_fluent_components(comps)
         else:
             findings += _audit_fluent_whole(

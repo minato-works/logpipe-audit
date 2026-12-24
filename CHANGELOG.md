@@ -10,6 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rule F086 (measured on the real Fluent Bit
+  5.2.2 binary; 141 rules total): multiline parser
+  `Flush_Timeout` huge holds the last group of every
+  multiline record; in measurement it was not delivered
+  even on SIGTERM shutdown flush, and after SIGKILL +
+  restart with the same tail DB it never arrived
+  (>=60s low, >=300s medium). Parser definitions are now
+  audited wherever they live: classic `[MULTILINE_PARSER]`
+  / `[PARSER]` sections (previously the underscore broke
+  section parsing and the parser's `Name` overwrote the
+  previous component), YAML `multiline_parsers:` /
+  `parsers:` lists, and `Parsers_File` targets (followed
+  like includes; a missing file is G002, matching the
+  startup abort). A parsers-only file no longer draws
+  bogus pipeline findings, and `KNOWN_RULES` now covers
+  F084-F086 for suppression-config validation.
 - Fluent Bit rules F084-F085 (measured on the real
   Fluent Bit 5.2.2 binary; 140 rules total): F084
   multiline filter `flush_ms` huge holds each group's
