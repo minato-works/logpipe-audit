@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 56)]
-    + [f"F{i:03d}" for i in range(1, 90)]
+    + [f"F{i:03d}" for i in range(1, 93)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5215,6 +5215,194 @@ def _f087_f089_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 19:30 session rules (F090-F092) ---
+# Measured on Fluent Bit 5.2.2 (tail + custom [PARSER] via
+# Parsers_File, parser filter, file output):
+# - F090: an unanchored regex is a search, not a full match:
+#   Regex (?<user>\S+) on "alice SECRET-TAIL" delivered only
+#   {"user":"alice"} -- the tail text was discarded with no
+#   warning (Preserve_Key On kept the raw log field; the
+#   anchored ^...(?<msg>.*)$ form kept everything). A regex
+#   that does not match at all passes the record through raw
+#   with no failure marker, also silently.
+# - F091: Time_Format without %z/%Z is interpreted as UTC
+#   regardless of the process TZ: "2020-06-01 12:00:00" gave
+#   epoch 1591012800 (12:00 UTC) under both TZ=Asia/Tokyo and
+#   TZ=UTC. A JST log therefore lands 9h in the future with
+#   no warning; Time_Offset / Time_Zone /
+#   Time_System_Timezone are the explicit alternatives.
+# - F092: logfmt bare keys are kept as true by default
+#   (level=info barekey -> {"barekey":true}); with
+#   Logfmt_No_Bare_Keys On the whole line fails to parse and
+#   passes through raw, losing every structured field, with
+#   no warning.
+OWN_MEASUREMENT_1930 = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+
+
+def _regex_anchored(regex):
+    """(start_ok, end_ok) for a parser Regex. A leading .* or
+    trailing .* captures the rest, so it counts as anchored."""
+    r = regex.strip().strip(chr(34) + chr(39))
+    start_ok = r.startswith(("^", r"\A", ".*", ".+")) or \
+        re.match(r"\(\?P?<[^>]+>\.\*", r) is not None
+    end_ok = r.endswith(("$", r"\z", r"\Z")) or \
+        re.search(r"\.\*\)?$", r) is not None or \
+        re.search(r"\.\+\)?$", r) is not None
+    return start_ok, end_ok
+
+
+def _f090_f092_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "parser":
+            continue
+        fmt = (c.get("format") or "").strip().lower()
+        regex = c.get("regex") or ""
+        # F090: unanchored regex silently discards the text
+        # outside the match (measured).
+        if regex and fmt in ("", "regex"):
+            if _is_placeholder(regex):
+                f.append(Finding(
+                    "F090", "info",
+                    "パーサ Regex はプレースホルダ",
+                    "Regex はプレースホルダで実効値不明。"
+                    "アンカー（^ と $）が無い形に展開されると、"
+                    "マッチ範囲外のテキストは警告なしに破棄"
+                    "される（5.2.2 実測）。展開後の値を確認"
+                    "すること。",
+                    "展開後の Regex が ^...$ で全体を捕捉する"
+                    "か確認する。",
+                    FLUENT_CONFIGURING_PARSER + "（regex）／"
+                    + OWN_MEASUREMENT_1930,
+                    FLUENT_APPLIES, c.label))
+            else:
+                start_ok, end_ok = _regex_anchored(regex)
+                if not (start_ok and end_ok):
+                    missing = []
+                    if not start_ok:
+                        missing.append("先頭の ^")
+                    if not end_ok:
+                        missing.append("末尾の $")
+                    f.append(Finding(
+                        "F090",
+                        "medium" if len(missing) == 2 else "low",
+                        "パーサ Regex にアンカーが無く範囲外"
+                        "テキストが破棄される",
+                        f"Regex に {' と '.join(missing)} が無い。"
+                        "Fluent Bit の regex パーサは全体一致では"
+                        "なく検索であり、マッチ範囲外のテキスト"
+                        "は警告なしに破棄される（5.2.2 実測: "
+                        "Regex (?<user>\\S+) は末尾テキストを"
+                        "捨てて user だけを配送した）。parser "
+                        "フィルタの Preserve_Key が既定 Off の"
+                        "ままなら原文も残らない。意図的な部分"
+                        "抽出なら問題ないが、行の残りが消える"
+                        "ことは設定からは読み取れない。",
+                        "全体を捕捉するなら ^...$（末尾は "
+                        "(?<message>.*)$ 等）にする。部分抽出が"
+                        "意図的なら Preserve_Key On で原文を"
+                        "残すか、抑制設定に理由を残す。",
+                        FLUENT_CONFIGURING_PARSER + "（regex）／"
+                        + OWN_MEASUREMENT_1930,
+                        FLUENT_APPLIES, c.label))
+        # F091: Time_Format with no timezone is read as UTC
+        # whatever TZ says (measured).
+        time_key = (c.get("time_key") or "").strip()
+        time_format = (c.get("time_format") or "").strip()
+        if time_key and time_format:
+            if _is_placeholder(time_format):
+                f.append(Finding(
+                    "F091", "info",
+                    "パーサ Time_Format はプレースホルダ",
+                    "Time_Format はプレースホルダで実効値不明。"
+                    "タイムゾーン（%z 等）を含まない形に展開"
+                    "されると、時刻はプロセスの TZ によらず"
+                    "UTC として解釈される（5.2.2 実測）。",
+                    "展開後の Time_Format に %z が含まれるか、"
+                    "Time_Offset 等で前提が明示されているか"
+                    "確認する。",
+                    FLUENT_CONFIGURING_PARSER
+                    + "（time_format）／" + OWN_MEASUREMENT_1930,
+                    FLUENT_APPLIES, c.label))
+            elif "%z" not in time_format and \
+                    "%Z" not in time_format and \
+                    "%s" not in time_format and \
+                    not time_format.rstrip(chr(34) + chr(39))\
+                    .endswith("Z") and \
+                    not c.get("time_offset") and \
+                    not c.get("time_zone") and \
+                    not _truthy(c.get("time_system_timezone")
+                                or ""):
+                f.append(Finding(
+                    "F091", "low",
+                    "パーサ Time_Format にタイムゾーンが無く"
+                    "UTC として解釈される",
+                    f"Time_Format={time_format} に %z/%Z が無く、"
+                    "Time_Offset / Time_Zone / "
+                    "Time_System_Timezone も無い。この場合時刻"
+                    "はプロセスの TZ によらず UTC として解釈"
+                    "される（5.2.2 実測: TZ=Asia/Tokyo でも "
+                    "12:00 のログが 12:00 UTC の epoch になった）。"
+                    "元ログが JST 等なら全レコードの時刻が静か"
+                    "にずれ、検索窓・インデックス日付・保持"
+                    "期限判定を誤らせる。元ログが本当に UTC "
+                    "なら正常だが、その前提が設定に書かれて"
+                    "いない。",
+                    "元ログのタイムゾーンを Time_Offset +0900 "
+                    "等で明示するか、Time_Format に %z を含め"
+                    "る。UTC 前提なら末尾 Z や Time_Offset "
+                    "+0000 で明記する。",
+                    FLUENT_CONFIGURING_PARSER
+                    + "（time_format）／" + OWN_MEASUREMENT_1930,
+                    FLUENT_APPLIES, c.label))
+        # F092: Logfmt_No_Bare_Keys On makes any line with a
+        # bare key fail wholesale and pass through raw
+        # (measured); the default keeps bare keys as true.
+        if fmt == "logfmt":
+            nobare = c.get("logfmt_no_bare_keys")
+            if nobare is not None and _is_placeholder(nobare):
+                f.append(Finding(
+                    "F092", "info",
+                    "パーサ Logfmt_No_Bare_Keys は"
+                    "プレースホルダ",
+                    "Logfmt_No_Bare_Keys はプレースホルダで"
+                    "実効値不明。On に展開されると、値のない"
+                    "キー（bare key）を含む行は全体がパース"
+                    "失敗し、構造化フィールドを全て失って原文"
+                    "のまま素通りする（5.2.2 実測）。",
+                    "展開後の値を確認し、bare key を含む行が"
+                    "来うるなら Off（既定、bare key は true "
+                    "として保持される）にする。",
+                    FLUENT_CONFIGURING_PARSER
+                    + "（logfmt_no_bare_keys）／"
+                    + OWN_MEASUREMENT_1930,
+                    FLUENT_APPLIES, c.label))
+            elif nobare is not None and _truthy(nobare):
+                f.append(Finding(
+                    "F092", "low",
+                    "パーサ Logfmt_No_Bare_Keys On（bare key "
+                    "を含む行が丸ごと素通りする）",
+                    "Logfmt_No_Bare_Keys On では、値のないキー"
+                    "（例 level=info barekey msg=x の barekey）"
+                    "を含む行は全体がパース失敗し、警告なしに"
+                    "原文のまま素通りして構造化フィールドを"
+                    "全て失う（5.2.2 実測。既定 Off では bare "
+                    "key は true として保持され、他の"
+                    "フィールドも通常どおり取れる）。下流の "
+                    "grep や出力条件が構造化フィールドを前提"
+                    "にすると、その行だけ静かに落ちる。",
+                    "bare key が来うるなら Off に戻す。厳密化"
+                    "が意図的なら、パース失敗行の受け皿"
+                    "（原文フィールド前提の出力等）と抑制設定"
+                    "の理由を用意する。",
+                    FLUENT_CONFIGURING_PARSER
+                    + "（logfmt_no_bare_keys）／"
+                    + OWN_MEASUREMENT_1930,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -6325,6 +6513,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f084_f085_findings(comps))
     f.extend(_f086_findings(comps))
     f.extend(_f087_f089_findings(comps))
+    f.extend(_f090_f092_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

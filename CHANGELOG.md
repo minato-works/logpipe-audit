@@ -10,6 +10,18 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rules F090-F092 (measured on the real
+  Fluent Bit 5.2.2 binary; 147 rules total): F090 parser
+  `Regex` missing anchors -- it is a search, not a full
+  match, so text outside the match is discarded with no
+  warning (both ends missing medium, one end low). F091
+  parser `Time_Format` without a timezone is read as UTC
+  whatever the process TZ says, so a JST log lands 9 hours
+  off (low; explicit `Time_Offset` etc. is clean). F092
+  parser `Logfmt_No_Bare_Keys On` -- a line with a bare key
+  fails wholesale and passes through raw, losing every
+  structured field (low; the default Off keeps bare keys
+  as true).
 - Fluent Bit rules F087-F089 (measured on the real
   Fluent Bit 5.2.2 binary; 144 rules total): F087 parser
   `Time_Key` / `Types` naming a field the regex never

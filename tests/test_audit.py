@@ -6333,3 +6333,107 @@ class Session1830RulesTest(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F087", "F088", "F089"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session1930RulesTest(unittest.TestCase):
+    """F090-F092 parser-definition rules, measured 2026-12-24
+    on Fluent Bit 5.2.2. See _f090_f092_findings: an
+    unanchored regex discards text outside the match,
+    Time_Format without a timezone is read as UTC whatever
+    TZ says, Logfmt_No_Bare_Keys On makes a bare-key line
+    pass through raw with every structured field lost."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_f090_unanchored_regex(self):
+        def cfg(regex):
+            return ("[PARSER]\n    Name p\n    Format regex\n"
+                    f"    Regex {regex}\n"
+                    "    Skip_Empty_Values Off\n")
+        self.assertEqual(
+            self._sev(self._fb(cfg(r"(?<user>\S+)")), "F090"),
+            ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(cfg(r"^(?<user>\S+)")), "F090"),
+            ["low"])
+        self.assertEqual(
+            self._sev(self._fb(cfg(r"(?<user>\S+)$")), "F090"),
+            ["low"])
+        self.assertEqual(
+            self._sev(self._fb(cfg(r"^(?<user>\S+) (?<msg>.*)$")),
+                      "F090"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg(r"^(?<msg>.*)")), "F090"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg("${REGEX}")), "F090"),
+            ["info"])
+        # json format has no Regex to anchor
+        self.assertEqual(
+            self._sev(self._fb(
+                "[PARSER]\n    Name j\n    Format json\n"
+                "    Skip_Empty_Values Off\n"), "F090"), [])
+
+    def test_f091_time_format_timezone(self):
+        def cfg(extra):
+            return ("[PARSER]\n    Name p\n    Format regex\n"
+                    r"    Regex ^(?<ts>\S+ \S+) (?<msg>.*)$"
+                    "\n    Time_Key ts\n" + extra +
+                    "    Skip_Empty_Values Off\n")
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Time_Format %Y-%m-%d %H:%M:%S\n")), "F091"),
+            ["low"])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Time_Format %Y-%m-%d %H:%M:%S %z\n")),
+                "F091"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Time_Format %Y-%m-%dT%H:%M:%SZ\n")),
+                "F091"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Time_Format %Y-%m-%d %H:%M:%S\n"
+                "    Time_Offset +0900\n")), "F091"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Time_Format %Y-%m-%d %H:%M:%S\n"
+                "    Time_System_Timezone On\n")), "F091"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Time_Format ${TF}\n")), "F091"), ["info"])
+        # no Time_Key: Time_Format alone promotes nothing
+        self.assertEqual(
+            self._sev(self._fb(
+                "[PARSER]\n    Name p\n    Format regex\n"
+                r"    Regex ^(?<msg>.*)$" "\n"
+                "    Time_Format %Y-%m-%d %H:%M:%S\n"
+                "    Skip_Empty_Values Off\n"), "F091"), [])
+
+    def test_f092_logfmt_no_bare_keys(self):
+        def cfg(extra):
+            return ("[PARSER]\n    Name p\n    Format logfmt\n"
+                    + extra + "    Skip_Empty_Values Off\n")
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Logfmt_No_Bare_Keys On\n")), "F092"),
+            ["low"])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Logfmt_No_Bare_Keys Off\n")), "F092"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg("")), "F092"), [])
+        self.assertEqual(
+            self._sev(self._fb(cfg(
+                "    Logfmt_No_Bare_Keys ${NBK}\n")), "F092"),
+            ["info"])
+
+    def test_known_rules_cover_f090_f091_f092(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F090", "F091", "F092"):
+            self.assertIn(rule, KNOWN_RULES)

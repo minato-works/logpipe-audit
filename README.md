@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（144件＋G001/G002）
+## ルール（147件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -536,7 +536,21 @@ medium。classic [MULTILINE_PARSER]／YAML multiline_parsers／
 Parsers_File 先まで監査。5.2.2実測） /
 F087 パーサ Time_Key／Types が Regex のキャプチャに無い（Time_Key の
 綴り違いは警告なく収集時刻になり全レコードの時刻がずれる medium、
-Types の不在フィールドは無言の no-op low。5.2.2実測）
+Types の不在フィールドは無言の no-op low。5.2.2実測） /
+F088 パーサ Types の integer/float 変換失敗（警告なしに 0 / 0.0 化し
+本物の 0 と区別不能、low。bool 失敗は警告して文字列保持のため対象外。
+5.2.2実測） /
+F089 パーサ Skip_Empty_Values（既定 On で空キャプチャが消え「空」と
+「欠落」が区別不能、未指定 info・明示 On low・Off 対象外。5.2.2実測） /
+F090 パーサ Regex のアンカー欠落（検索であり全体一致でないため、
+マッチ範囲外のテキストが警告なしに破棄される。両端欠落 medium・
+片端 low。5.2.2実測） /
+F091 パーサ Time_Format のタイムゾーン欠落（%z 等が無いとプロセス
+の TZ によらず UTC として解釈され、JST ログは9時間ずれる、low。
+Time_Offset 等の明示があれば対象外。5.2.2実測） /
+F092 パーサ Logfmt_No_Bare_Keys On（bare key を含む行は全体が
+パース失敗し構造化フィールドを全て失って原文のまま素通りする、
+low。既定 Off では bare key は true として保持。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

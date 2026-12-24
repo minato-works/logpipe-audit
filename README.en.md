@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (144 + G001/G002)
+## Rules (147 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -690,7 +690,19 @@ failure warns and keeps the string, so it is not flagged; measured
 on 5.2.2) /
 F089 parser `Skip_Empty_Values` (defaults On, so empty captures
 vanish and "empty" vs "absent" is indistinguishable; unset info,
-explicit On low, Off clean; measured on 5.2.2).
+explicit On low, Off clean; measured on 5.2.2) /
+F090 parser `Regex` missing anchors (it is a search, not a
+full match, so text outside the match is discarded with no
+warning; both ends missing medium, one end low; measured
+on 5.2.2) /
+F091 parser `Time_Format` without a timezone (no `%z` etc.
+means the time is read as UTC whatever the process TZ says,
+so a JST log lands 9 hours off, low; an explicit
+`Time_Offset` etc. is clean; measured on 5.2.2) /
+F092 parser `Logfmt_No_Bare_Keys On` (a line with a bare key
+fails wholesale and passes through raw, losing every
+structured field, low; the default Off keeps bare keys as
+true; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
