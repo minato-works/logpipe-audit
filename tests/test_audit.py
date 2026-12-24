@@ -5464,3 +5464,127 @@ class TestSession0930Rules(unittest.TestCase):
             "    bucket b\n    region us-east-1\n"
             "    quarantine_dir_limit_size 1G\n")
         self.assertEqual(self._sev(f, "F073"), ["low"])
+
+
+class TestSession1030Rules(unittest.TestCase):
+    """V049/F075/F076, measured 2026-12-24.
+
+    Vector 0.64.0 validate warns (exit 0) that acknowledgements
+    are not supported by socket/syslog/stdin/statsd sources when a
+    downstream sink enables them; file/http_server do not warn.
+    Fluent Bit 5.2.2: kubernetes filter with a tag not fitting
+    Kube_Tag_Prefix delivers records without metadata (skip filter
+    / invalid pattern logs); systemd Read_From_Tail On with and
+    without DB both pass --dry-run (restart skip is docs-based).
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec_src(self, src, ack=True):
+        return ("[sources.in]\n" + src
+                + "[sinks.out]\ntype = \"http\"\n"
+                "inputs = [\"in\"]\nuri = \"http://127.0.0.1:9/\"\n"
+                "encoding.codec = \"json\"\n"
+                + ("acknowledgements.enabled = true\n" if ack else ""))
+
+    def test_v049_socket_udp_info_tcp_low(self):
+        udp = self._vec(self._vec_src(
+            'type = "socket"\naddress = "127.0.0.1:9001"\n'
+            'mode = "udp"\n'))
+        self.assertEqual(self._sev(udp, "V049"), ["info"])
+        tcp = self._vec(self._vec_src(
+            'type = "socket"\naddress = "127.0.0.1:9001"\n'
+            'mode = "tcp"\n'))
+        self.assertEqual(self._sev(tcp, "V049"), ["low"])
+        syslog = self._vec(self._vec_src(
+            'type = "syslog"\naddress = "127.0.0.1:9002"\n'
+            'mode = "udp"\n'))
+        self.assertEqual(self._sev(syslog, "V049"), ["info"])
+
+    def test_v049_no_ack_sink_no_finding(self):
+        f = self._vec(self._vec_src(
+            'type = "socket"\naddress = "127.0.0.1:9001"\n'
+            'mode = "tcp"\n', ack=False))
+        self.assertEqual(self._sev(f, "V049"), [])
+
+    def test_v049_ack_supported_source_no_finding(self):
+        f = self._vec(self._vec_src(
+            'type = "file"\ninclude = ["/var/log/app.log"]\n'))
+        self.assertEqual(self._sev(f, "V049"), [])
+
+    def test_v049_unrelated_ack_sink_no_finding(self):
+        f = self._vec(
+            '[sources.in]\ntype = "socket"\n'
+            'address = "127.0.0.1:9001"\nmode = "tcp"\n'
+            '[sources.other]\ntype = "file"\n'
+            'include = ["/var/log/app.log"]\n'
+            '[sinks.out]\ntype = "console"\ninputs = ["in"]\n'
+            'encoding.codec = "json"\n'
+            '[sinks.ack]\ntype = "http"\ninputs = ["other"]\n'
+            'uri = "http://127.0.0.1:9/"\nencoding.codec = "json"\n'
+            'acknowledgements.enabled = true\n')
+        self.assertEqual(self._sev(f, "V049"), [])
+
+    def test_f075_systemd_tail_no_db_medium(self):
+        base = ("[INPUT]\n    Name systemd\n    Tag host.*\n%s"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        f = self._fb(base % "    Read_From_Tail On\n")
+        self.assertEqual(self._sev(f, "F075"), ["medium"])
+        f = self._fb(base % ("    Read_From_Tail On\n"
+                             "    DB /var/lib/fluent-bit/sys.db\n"))
+        self.assertEqual(self._sev(f, "F075"), [])
+        f = self._fb(base % "")
+        self.assertEqual(self._sev(f, "F075"), [])
+        f = self._fb(base % ("    Read_From_Tail On\n"
+                             "    DB /tmp/sys.db\n"))
+        self.assertEqual(self._sev(f, "F075"), ["low"])
+
+    def _fb_kube(self, tag, path, prefix_line=""):
+        return self._fb(
+            "[INPUT]\n    Name tail\n    Path " + path + "\n"
+            "    Tag " + tag + "\n    DB /var/lib/fb/tail.db\n"
+            "[FILTER]\n    Name kubernetes\n    Match *\n"
+            + prefix_line
+            + "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def test_f076_default_shape_ok(self):
+        f = self._fb_kube("kube.*", "/var/log/containers/*.log")
+        self.assertEqual(self._sev(f, "F076"), [])
+
+    def test_f076_prefix_mismatch_medium(self):
+        f = self._fb_kube("mykube.*", "/var/log/containers/*.log")
+        self.assertEqual(self._sev(f, "F076"), ["medium"])
+        f = self._fb_kube(
+            "kube.*", "/var/log/containers/*.log",
+            "    Kube_Tag_Prefix kubernetes.var.log.containers.\n")
+        self.assertEqual(self._sev(f, "F076"), ["medium"])
+
+    def test_f076_custom_prefix_matching_ok(self):
+        f = self._fb_kube(
+            "mykube.*", "/var/log/containers/*.log",
+            "    Kube_Tag_Prefix mykube.var.log.containers.\n")
+        self.assertEqual(self._sev(f, "F076"), [])
+
+    def test_f076_static_tag_medium(self):
+        f = self._fb_kube("app.logs", "/var/log/containers/*.log")
+        self.assertEqual(self._sev(f, "F076"), ["medium"])
+
+    def test_f076_regex_parser_suppressed(self):
+        f = self._fb(
+            "[INPUT]\n    Name tail\n"
+            "    Path /var/log/containers/*.log\n"
+            "    Tag mykube.*\n    DB /var/lib/fb/tail.db\n"
+            "[FILTER]\n    Name kubernetes\n    Match *\n"
+            "    Kube_Tag_Prefix mykube.\n"
+            "    Regex_Parser kube-custom\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(f, "F076"), [])

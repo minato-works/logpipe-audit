@@ -10,6 +10,18 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rule V049 and Fluent Bit rules F075–F076: an
+  ack-unsupported source (socket in every mode, syslog, stdin,
+  statsd) feeding an ack-enabled sink never becomes end-to-end
+  (`vector validate` only warns and exits 0, measured on 0.64.0;
+  UDP info, TCP/unix low); systemd `Read_From_Tail` on with no DB
+  skips downtime journal entries on every restart (official
+  behaviour, `--dry-run` passing measured on 5.2.2, medium); a
+  `Kube_Tag_Prefix` that does not match the tail `Tag`/`Path`
+  expansion breaks pod-name extraction, so no kubernetes metadata
+  is attached and `Merge_Log` is not applied (measured on 5.2.2,
+  medium; same-length prefix info).
+
 - Vector rules V046–V048: `request.rate_limit_num` /
   `request.rate_limit_duration_secs` = 0 pass `vector validate` and
   then panic at startup in the rate limiter (measured), while

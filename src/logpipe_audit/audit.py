@@ -211,12 +211,33 @@ OWN_MEASUREMENT_0930 = ("自社実測（2026-12-24、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
 FLUENT_RATE_GATE = ("https://docs.fluentbit.io/manual/administration/"
                     "backpressure")
+# Measured 2026-12-24 (10:30 session). Vector 0.64.0 validate with
+# acknowledgements.enabled=true on the sink warns "Source has
+# acknowledgements enabled by a sink, but acknowledgements are not
+# supported by this source. Silent data loss could occur." (exit 0)
+# for socket (udp/tcp/unix), syslog (udp/tcp), stdin and statsd
+# (udp); no warning for file, http_server, journald, kafka, fluent,
+# splunk_hec, vector or logstash sources. Fluent Bit 5.2.2:
+# kubernetes filter with a tag that does not fit Kube_Tag_Prefix
+# (default kube.var.log.containers.) logs "skip filter" /
+# "invalid pattern for given tag" per record and delivers the record
+# without kubernetes metadata (Merge_Log not applied); systemd
+# input Read_From_Tail On with and without DB both pass --dry-run
+# (restart behaviour itself is from the official docs: read_from_tail
+# skips entries already stored, the cursor is only persisted via db;
+# no synthetic journal was available to measure restart directly).
+OWN_MEASUREMENT_1030 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_ACK = ("https://vector.dev/docs/architecture/"
+              "end-to-end-acknowledgements/")
+FLUENT_KUBERNETES = ("https://docs.fluentbit.io/manual/pipeline/"
+                     "filters/kubernetes")
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 49)]
-    + [f"F{i:03d}" for i in range(1, 75)]
+    [f"V{i:03d}" for i in range(1, 50)]
+    + [f"F{i:03d}" for i in range(1, 77)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -3847,6 +3868,113 @@ def _vector_buffer_findings(c: Component, debug_sink: bool,
     return f
 
 
+
+# V049: sink acknowledgements cannot make an ack-unsupported source
+# end-to-end. Measured 2026-12-24 on Vector 0.64.0 validate (exit 0
+# with the "acknowledgements are not supported by this source"
+# warning) for socket (every mode), syslog (udp/tcp), stdin and
+# statsd; file/http_server/journald/kafka/fluent/splunk_hec/vector/
+# logstash produced no warning. Only external-input sources are
+# listed: generator sources (demo_logs/internal_logs) also warn but
+# have no sender to protect, so flagging them is noise. The finding
+# needs an ack-enabled sink actually reachable from the source;
+# UDP/datagram loss is usually accepted by design (info), while
+# TCP/unix-stream looks reliable and invites false confidence (low).
+_ACK_UNSUPPORTED_SOURCES = frozenset(
+    {"socket", "syslog", "stdin", "statsd"})
+
+
+def _v049_findings(comps, global_ack: bool) -> list[Finding]:
+    f: list[Finding] = []
+    sources = [c for c in comps if c.kind == "source"
+               and (c.get("type") or "").lower()
+               in _ACK_UNSUPPORTED_SOURCES]
+    if not sources:
+        return f
+    ack_sinks = []
+    for c in comps:
+        if c.kind != "sink":
+            continue
+        if (global_ack
+                or _truthy(c.get("acknowledgements.enabled") or "")
+                or (c.get("acknowledgements") or "").lower()
+                == "true"):
+            ack_sinks.append(c)
+    if not ack_sinks:
+        return f
+    # Forward reachability: producer output id -> consumer comps.
+    consumers = [c for c in comps if c.kind in ("transform", "sink")]
+    output_ids = set()
+    for c in comps:
+        if c.kind == "source":
+            output_ids.add(_vector_component_id(c))
+        elif c.kind == "transform":
+            output_ids.update(oid for oid, _
+                              in _vector_named_outputs(c))
+    downstream: dict[str, list] = {}
+    for c in consumers:
+        for inp in _vector_inputs(c) or []:
+            if _is_placeholder(inp):
+                continue
+            if "*" in inp:
+                matched = [oid for oid in output_ids
+                           if _glob_match(inp, oid)]
+            elif inp in output_ids:
+                matched = [inp]
+            else:
+                base = inp.rsplit(".", 1)[0]
+                matched = [base] if base in output_ids else []
+            for oid in matched:
+                downstream.setdefault(oid, []).append(c)
+    ack_sink_ids = {id(c) for c in ack_sinks}
+    for src in sources:
+        seen, stack, hit = set(), [_vector_component_id(src)], False
+        while stack and not hit:
+            oid = stack.pop()
+            if oid in seen:
+                continue
+            seen.add(oid)
+            for c in downstream.get(oid, []):
+                if id(c) in ack_sink_ids:
+                    hit = True
+                    break
+                if c.kind == "transform":
+                    stack.extend(o for o, _
+                                 in _vector_named_outputs(c))
+        if not hit:
+            continue
+        stype = (src.get("type") or "").lower()
+        mode = (src.get("mode") or "").strip().lower()
+        datagram = mode in ("udp", "unix_datagram", "datagram") \
+            or stype == "stdin"
+        f.append(Finding(
+            "V049", "info" if datagram else "low",
+            f"{stype} source は acknowledgements 非対応"
+            "（下流 sink の ack は end-to-end にならない）",
+            f"到達可能な sink で acknowledgements が有効だが、"
+            f"{stype} source（mode={mode or '未指定'}）は送信側へ"
+            "ack／再送要求を返す機構を持たないため、この経路は "
+            "end-to-end の at-least-once 保証にならない"
+            "（公式 End-to-end Acknowledgements。0.64.0 実測では "
+            "validate が「acknowledgements are not supported by "
+            "this source. Silent data loss could occur」と警告しつつ"
+            "終了コード0で通る）。sink の ack は Vector 受信後の"
+            "配送確認には使えるが、受信前・処理失敗時の損失は"
+            "回復できない。"
+            + ("UDP／datagram の損失を許容する設計なら抑制してよい。"
+               if datagram else
+               "TCP／unix stream は transport の信頼性から「届く"
+               "はず」と誤解しやすいが、sink 配送失敗後の replay "
+               "はできない。"),
+            "損失が許容できない経路は ack 対応 source（http_server / "
+            "fluent / vector 等）か送信側 spool／queue に替える。"
+            "許容する設計なら理由を記録して抑制する。disk buffer "
+            "だけでは end-to-end 保証にはならない。",
+            VECTOR_ACK + "／" + OWN_MEASUREMENT_1030,
+            VECTOR_APPLIES, src.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -3893,6 +4021,7 @@ def _audit_vector_components(comps, global_ack: bool,
                          "global の acknowledgements = true/false は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object、2026-12-23 実測）。アップグレードでパイプライン自体が起動しなくなる。",
                          "acknowledgements.enabled = true/false のオブジェクト形式に書き換える。単に削除すると配送確認の意図が消える。",
                          OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
+    f.extend(_v049_findings(comps, global_ack))
     for c in comps:
         if c.kind == "source":
             stype = (c.get("type") or "").lower()
@@ -5039,6 +5168,175 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 FLUENT_SYSTEMD + "（systemd_filter / "
                 "systemd_filter_type）／" + OWN_MEASUREMENT_FB_SYSTEMD,
                 FLUENT_APPLIES, c.label))
+
+    # F075: systemd Read_From_Tail On without a cursor DB. Official
+    # docs: read_from_tail skips entries already stored in journald
+    # and the cursor is persisted only via db, so every restart
+    # seeks to the tail again and downtime entries are skipped for
+    # good. Explicit On can be an intentional latest-only design,
+    # hence medium (the tail analogue F004 is high because it is
+    # the default). A DB on a volatile path (/tmp, /run) decays to
+    # the same behaviour after recreation, hence low. Restart
+    # behaviour is docs-based; --dry-run passing both shapes was
+    # measured 2026-12-24 (no synthetic journal available).
+    for c in inputs:
+        if (c.get("name") or "").lower() != "systemd":
+            continue
+        rft = c.get("read_from_tail")
+        db = (c.get("db") or "").strip().strip("\"'")
+        if _is_placeholder(rft) and not db:
+            f.append(Finding(
+                "F075", "info",
+                "systemd 入力に DB がなく Read_From_Tail は"
+                "プレースホルダ",
+                "DB が無く Read_From_Tail の実効値が不明。有効なら"
+                "再起動のたびに journal 末尾へシークし、停止中の"
+                "エントリが毎回スキップされる（公式: read_from_tail "
+                "は格納済みエントリをスキップし、カーソル永続化は "
+                "db のみ）。",
+                "DB ファイルを指定してカーソルを永続化するか、"
+                "展開後の値を確認する。",
+                FLUENT_SYSTEMD + "（read_from_tail / db）／"
+                + OWN_MEASUREMENT_1030,
+                FLUENT_APPLIES, c.label))
+        elif _truthy(rft or "") and not db:
+            f.append(Finding(
+                "F075", "medium",
+                "systemd 入力 Read_From_Tail 有効で DB なし"
+                "（再起動ごとに停止中分が消える）",
+                "Read_From_Tail 有効では格納済み journal エントリを"
+                "スキップして新規分から読む（公式）が、カーソルを"
+                "永続化する DB が無いため、初回だけでなく再起動の"
+                "たびに末尾へシークし、停止中に書かれたエントリが"
+                "恒久的に欠落する。5.2.2 --dry-run はこの構成を通す"
+                "（2026-12-24 実測）。「初回だけ過去分を捨てたい」"
+                "意図でも毎回同じことが起きる。",
+                "DB ファイル（永続ボリューム上）を指定してカーソル"
+                "を永続化する。常に最新のみでよい設計なら理由を"
+                "記録して抑制する。",
+                FLUENT_SYSTEMD + "（read_from_tail / db）／"
+                + OWN_MEASUREMENT_1030,
+                FLUENT_APPLIES, c.label))
+        elif _truthy(rft or "") and (
+                db.startswith("/tmp/") or db.startswith("/run/")
+                or db in ("/tmp", "/run")):
+            f.append(Finding(
+                "F075", "low",
+                "systemd 入力の DB が揮発領域（/tmp・/run 配下）",
+                f"DB={db} は再作成で消えうる場所にあり、消えた"
+                "再起動では Read_From_Tail により停止中エントリが"
+                "スキップされる（公式: カーソル永続化は db のみ）。"
+                "hostPath 等で実は永続化されている場合は誤検知。",
+                "DB を永続ボリューム上に置く。永続化済みなら理由を"
+                "記録して抑制する。",
+                FLUENT_SYSTEMD + "（read_from_tail / db）／"
+                + OWN_MEASUREMENT_1030,
+                FLUENT_APPLIES, c.label))
+
+    # F076: kubernetes filter Kube_Tag_Prefix vs the tag a tail
+    # input actually produces (Tag head + dotted Path directory).
+    # Measured 2026-12-24 on 5.2.2: a tag that does not fit the
+    # prefix logs "skip filter" / "invalid pattern for given tag"
+    # per record and is delivered without kubernetes metadata
+    # (Merge_Log not applied), so downstream grep/routing on
+    # $kubernetes fields drops it. The prefix is consumed by
+    # length, so a same-length different string can still work
+    # (info), while a length difference truncates or pads the pod
+    # name (medium). Suppressed when the shape is intentionally
+    # custom: Regex_Parser / Tag_Regex / use_journal, a rewrite_tag
+    # filter anywhere (tag at filter time is then unknown), dynamic
+    # <field> tags, placeholders, or a Match that cannot reach the
+    # tail tag at all.
+    kube_filters = [c for c in comps if c.kind == "filter"
+                    and (c.get("name") or "").lower() == "kubernetes"]
+    has_rewrite = any(c.kind == "filter"
+                      and (c.get("name") or "").lower()
+                      == "rewrite_tag" for c in comps)
+    if kube_filters and not has_rewrite:
+        tails = [c for c in inputs
+                 if (c.get("name") or "").lower() == "tail"]
+        for kf in kube_filters:
+            if (kf.get("regex_parser") or kf.get("tag_regex")
+                    or _truthy(kf.get("use_journal") or "")):
+                continue
+            prefix = (kf.get("kube_tag_prefix")
+                      or "kube.var.log.containers.").strip().strip("\"'")
+            if _is_placeholder(prefix):
+                continue
+            match = (kf.get("match") or "").strip().strip("\"'")
+            if not match or kf.get("match_regex") is not None:
+                continue
+            for tail in tails:
+                tag = (tail.get("tag") or "").strip().strip("\"'")
+                path = (tail.get("path") or "").strip().strip("\"'")
+                if (not tag or not path or "<" in tag
+                        or _is_placeholder(tag)
+                        or _is_placeholder(path)):
+                    continue
+                if "*" not in tag:
+                    # Static tag: filename never enters the tag, so
+                    # pod/namespace extraction has nothing to parse
+                    # unless the tag itself carries the full name.
+                    if tag.startswith(prefix) and "_" in tag[len(prefix):]:
+                        continue
+                    if not _glob_intersects(match, tag):
+                        continue
+                    f.append(Finding(
+                        "F076", "medium",
+                        "kubernetes フィルタに届く tail Tag が静的"
+                        "（Pod 名を抽出できない）",
+                        f"tail Tag={tag} に * が無く、ファイル名が"
+                        f"タグに入らないため、Kube_Tag_Prefix="
+                        f"{prefix} の後ろに Pod 名／namespace を"
+                        "含む文字列が残らず、メタデータ付与は常に"
+                        "失敗する（5.2.2 実測: skip filter / invalid "
+                        "pattern のログとともにメタデータなしで配送"
+                        "され、Merge_Log も適用されない）。下流が "
+                        "$kubernetes フィールドで絞ると実質全件落ちる。",
+                        "Tag を kube.* 形式（* にパスが展開される形）"
+                        "にし、Kube_Tag_Prefix と対応させる。カスタム"
+                        "形式なら Regex_Parser を明示する。",
+                        FLUENT_KUBERNETES + "（Kube_Tag_Prefix）／"
+                        + OWN_MEASUREMENT_1030,
+                        FLUENT_APPLIES, kf.label))
+                    continue
+                head = tag.split("*", 1)[0]
+                first_path = path.split(",")[0].strip()
+                static_dir = first_path.split("*")[0]
+                if not static_dir.endswith("/"):
+                    static_dir = static_dir.rsplit("/", 1)[0] + "/"
+                if "*" in static_dir or not static_dir.startswith("/"):
+                    continue
+                expected = head + static_dir.strip("/").replace(
+                    "/", ".") + "."
+                if expected == prefix:
+                    continue
+                if not _glob_intersects(match, expected + "*"):
+                    continue
+                same_len = len(expected) == len(prefix)
+                f.append(Finding(
+                    "F076", "info" if same_len else "medium",
+                    "Kube_Tag_Prefix が tail Tag/Path と不一致"
+                    "（kubernetes メタデータが付かない）",
+                    f"tail Tag={tag} / Path={path} から展開される"
+                    f"タグ接頭部は {expected} だが、Kube_Tag_Prefix"
+                    f"は {prefix}。"
+                    + ("長さが同じため現行実装では偶然動作する可能"
+                       "性が高いが、保守性と将来の実装変更リスクと"
+                       "して記録する。" if same_len else
+                       "プレフィックスは長さ分だけ読み飛ばされる"
+                       "ため Pod 名が切り取られる／余分な接頭部が"
+                       "残り、API 照会が失敗してメタデータが付か"
+                       "ない（5.2.2 実測: skip filter / invalid "
+                       "pattern ログ、メタデータなしで配送、"
+                       "Merge_Log 未適用）。下流が $kubernetes "
+                       "フィールドで絞ると実質的なログ消失になる。"),
+                    f"Kube_Tag_Prefix を {expected} に合わせるか、"
+                    "Tag / Path 側を既定プレフィックスに合わせる。"
+                    "カスタム形式なら Regex_Parser を明示する。",
+                    FLUENT_KUBERNETES + "（Kube_Tag_Prefix）／"
+                    + OWN_MEASUREMENT_1030,
+                    FLUENT_APPLIES, kf.label))
 
     # F048: opentelemetry input tag_key is silently ignored
     # (measured 5.2.2; upstream #13174). The tag comes from the URI

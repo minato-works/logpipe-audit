@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (122 + G001/G002)
+## Rules (125 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -363,7 +363,12 @@ V048 fingerprint `lines` >= 2 (a file is not read at all until it has
 enough lines for a checksum fingerprint, so rotation/deletion before
 that loses it whole; lines=5 delivered 0 from a 3-line file and all 6
 at 6 lines, measured on 0.64.0; medium at >=10, otherwise low;
-kubernetes_logs `fingerprint_lines` is unmeasured, one notch lower).
+kubernetes_logs `fingerprint_lines` is unmeasured, one notch lower) /
+V049 ack-unsupported source (socket in every mode / syslog / stdin /
+statsd) feeding an ack-enabled sink (the sink ack never becomes
+end-to-end and the sender cannot retransmit; validate only warns and
+exits 0, measured on 0.64.0; UDP info, TCP/unix low; ack-capable
+sources such as file/http_server are exempt).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -600,7 +605,16 @@ F074 throttle filter shared budget (the limit is per filter instance,
 not per tag, so every matched tag competes for one bucket; measured on
 5.2.2: app.a/app.b 40 each behind one `Match *` throttle at Rate 5
 delivered 25 total with no warning, per-tag instances delivered 50;
-broad match low, info with `Print_Status`; extreme rates are F051).
+broad match low, info with `Print_Status`; extreme rates are F051) /
+F075 systemd `Read_From_Tail` on with no DB (every restart seeks to
+the journal tail and downtime entries are skipped for good; official
+behaviour plus `--dry-run` passing measured on 5.2.2, medium; DB under
+/tmp or /run low) /
+F076 `Kube_Tag_Prefix` mismatch with the tail `Tag`/`Path` (a length
+difference breaks the pod name, no kubernetes metadata is attached and
+`Merge_Log` is not applied, measured on 5.2.2, medium; same length
+info; a static Tag is also medium; suppressed with `Regex_Parser` /
+`rewrite_tag`).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
