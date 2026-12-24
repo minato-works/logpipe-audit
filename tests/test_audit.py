@@ -6437,3 +6437,121 @@ class Session1930RulesTest(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F090", "F091", "F092"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session2030RulesTest(unittest.TestCase):
+    """V056/V057 template confinement and F093/F094 parser
+    time-key pairing, measured 2026-12-24 on Vector 0.64.0 /
+    Fluent Bit 5.2.2. See _v056_v057_findings and
+    _f093_f094_findings."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_v056_no_prefix_routing_template(self):
+        base = ("sources:\n  in:\n    type: stdin\n"
+                "sinks:\n  out:\n    inputs: [in]\n")
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: kafka\n"
+            "    bootstrap_servers: localhost:9092\n"
+            "    topic: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n"), "V056"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: kafka\n"
+            "    bootstrap_servers: localhost:9092\n"
+            "    topic: \"logs-{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n"), "V056"), [])
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: file\n"
+            "    path: \"{{ .tenant }}.log\"\n"
+            "    encoding:\n      codec: json\n"), "V056"),
+            ["medium"])
+        # base_dir is the file-sink alternative to a prefix
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: file\n"
+            "    path: \"{{ .tenant }}.log\"\n"
+            "    base_dir: /var/log/vector\n"
+            "    encoding:\n      codec: json\n"), "V056"), [])
+        # cloudwatch stream_name is exempt since 0.58
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: aws_cloudwatch_logs\n"
+            "    region: us-east-1\n"
+            "    group_name: g\n"
+            "    stream_name: \"{{ .t }}\"\n"
+            "    encoding:\n      codec: json\n"), "V056"), [])
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: aws_cloudwatch_logs\n"
+            "    region: us-east-1\n"
+            "    group_name: \"{{ .t }}\"\n"
+            "    stream_name: s\n"
+            "    encoding:\n      codec: json\n"), "V056"),
+            ["medium"])
+        # Helm placeholder: effective value unknown
+        self.assertEqual(self._sev(self._vec(
+            base + "    type: kafka\n"
+            "    bootstrap_servers: localhost:9092\n"
+            "    topic: \"{{ .Values.topic }}\"\n"
+            "    encoding:\n      codec: json\n"), "V056"),
+            ["info"])
+
+    def test_v057_unconfined_opt_out(self):
+        base = ("sources:\n  in:\n    type: stdin\n"
+                "sinks:\n  out:\n    inputs: [in]\n"
+                "    type: kafka\n"
+                "    bootstrap_servers: localhost:9092\n"
+                "    encoding:\n      codec: json\n")
+        findings = self._vec(
+            base + "    topic: \"{{ .t }}\"\n"
+            "    dangerously_allow_unconfined_template_"
+            "resolution: true\n")
+        self.assertEqual(self._sev(findings, "V057"), ["low"])
+        # opt-out suppresses V056 (it really does validate)
+        self.assertEqual(self._sev(findings, "V056"), [])
+        # no templated field: nothing to unconfine
+        self.assertEqual(self._sev(self._vec(
+            base + "    topic: logs\n"
+            "    dangerously_allow_unconfined_template_"
+            "resolution: true\n"), "V057"), [])
+
+    def test_f093_time_key_without_format(self):
+        def cfg(extra):
+            return ("[PARSER]\n    Name p\n    Format json\n"
+                    + extra + "    Skip_Empty_Values Off\n")
+        self.assertEqual(self._sev(self._fb(
+            cfg("    Time_Key ts\n")), "F093"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Key ts\n"
+            "    Time_Format %Y-%m-%dT%H:%M:%S.%LZ\n")),
+            "F093"), [])
+        self.assertEqual(self._sev(self._fb(
+            cfg("    Time_Key ${TK}\n")), "F093"), ["info"])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F093"),
+                         [])
+
+    def test_f094_time_format_without_key(self):
+        def cfg(extra):
+            return ("[PARSER]\n    Name p\n    Format json\n"
+                    + extra + "    Skip_Empty_Values Off\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Format %Y-%m-%dT%H:%M:%S.%LZ\n")),
+            "F094"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Key time\n"
+            "    Time_Format %Y-%m-%dT%H:%M:%S.%LZ\n")),
+            "F094"), [])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Time_Format ${TF}\n")), "F094"), ["info"])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V056", "V057", "F093", "F094"):
+            self.assertIn(rule, KNOWN_RULES)

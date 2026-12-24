@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 56)]
-    + [f"F{i:03d}" for i in range(1, 93)]
+    [f"V{i:03d}" for i in range(1, 58)]
+    + [f"F{i:03d}" for i in range(1, 95)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5403,6 +5403,223 @@ def _f090_f092_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 20:30 session rules (V056/V057, F093/F094) ---
+# Measured on the real binaries (Vector 0.64.0 / Fluent Bit
+# 5.2.2):
+# - V056: template confinement (0.57+). A routing template
+#   with no literal prefix fails validate/startup: file.path
+#   "{{ .tenant }}.log", kafka.topic "{{ .t }}",
+#   aws_s3.key_prefix "{{ .t }}/", loki.tenant_id and
+#   aws_cloudwatch_logs.group_name all rejected on 0.64.0,
+#   while cloudwatch stream_name (exempt since 0.58) and
+#   loki label values pass. With a prefix, a rendered path
+#   escaping the base ("../escape") is dropped at runtime
+#   with error_type="confinement_failed"; "a/b" subdirs are
+#   allowed. file.path accepts base_dir instead of a prefix.
+# - V057: dangerously_allow_unconfined_template_resolution
+#   true makes the no-prefix kafka topic validate again: it
+#   disables both startup and runtime confinement for every
+#   templated field of the sink (official 0.57 notes), so a
+#   log producer who controls a field can route/write
+#   outside the intended boundary.
+# - F093: [PARSER] Time_Key without Time_Format does
+#   nothing: {"ts":"2020-06-01T12:00:00.000Z"} kept the ts
+#   field and got the ingest time as event time, no warning.
+# - F094: Time_Format without Time_Key targets the field
+#   literally named "time" and deletes it (Time_Keep
+#   default Off): {"time":...} became epoch 1591012800 with
+#   the field gone, while {"ts":...} was untouched.
+OWN_MEASUREMENT_2030 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_CONFINEMENT = "https://vector.dev/releases/0.57.0/"
+
+# Routing fields confirmed confined on 0.64.0 by validate
+# (this session) or the official 0.57/0.58 release notes.
+# Exempt since 0.58 and deliberately absent: cloudwatch
+# stream_name, loki label/structured-metadata values,
+# gcp_stackdriver label values.
+_V056_CONFINED_FIELDS = {
+    "file": ("path",),
+    "kafka": ("topic",),
+    "aws_s3": ("key_prefix",),
+    "loki": ("tenant_id",),
+    "aws_cloudwatch_logs": ("group_name",),
+}
+
+
+def _is_helm_placeholder(value) -> bool:
+    v = str(value)
+    return ("${" in v or ".Values" in v or ".Chart" in v
+            or "{{-" in v or "{{ include" in v)
+
+
+def _v056_v057_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "sink":
+            continue
+        ctype = (c.get("type") or "").strip().lower()
+        opt_out_raw = c.get(
+            "dangerously_allow_unconfined_template_resolution")
+        opt_out = opt_out_raw is not None and _truthy(opt_out_raw)
+        templated = [k for k, v in c.props.items()
+                     if isinstance(v, str) and "{{" in v
+                     and not _is_helm_placeholder(v)]
+        # V057: the opt-out disables startup and runtime
+        # confinement for the whole sink (measured: the
+        # no-prefix kafka topic validates again). Only flag
+        # when a templated field actually exists to unconfine.
+        if opt_out and templated:
+            f.append(Finding(
+                "V057", "low",
+                "dangerously_allow_unconfined_template_"
+                "resolution が有効でテンプレート境界が無い",
+                "この sink は dangerously_allow_unconfined_"
+                "template_resolution: true で、0.57 以降の "
+                "template confinement（起動時の接頭辞検証と"
+                "実行時の境界外 drop の両方）を sink 全体の"
+                "テンプレート項目について無効化している"
+                "（0.64.0 実測: 接頭辞なし kafka topic が "
+                "validate を通過した）。イベント項目を制御"
+                "できるログ生産者がいれば、意図した境界の"
+                "外のパス／トピック／キーへ書ける。移行期の"
+                "一時措置なら期限を決めること。",
+                "テンプレートに静的接頭辞を付ける（file は "
+                "base_dir でも可）か、対象項目を 0.58 以降の"
+                "免除項目（cloudwatch stream_name、loki "
+                "ラベル値等）に寄せて opt-out を外す。残す"
+                "場合は vector_security_confinement_disabled "
+                "メトリクスと理由を運用記録に残す。",
+                VECTOR_CONFINEMENT + "／" + OWN_MEASUREMENT_2030,
+                VECTOR_APPLIES, c.label))
+        # V056: confined routing field whose template starts
+        # with {{ has no literal prefix: 0.57+ refuses to
+        # start; older versions accept it and the field value
+        # alone decides the destination.
+        if opt_out:
+            continue
+        for field in _V056_CONFINED_FIELDS.get(ctype, ()):
+            raw = c.get(field)
+            if raw is None:
+                continue
+            val = str(raw).strip().strip("\"'")
+            if "{{" not in val:
+                continue
+            if ctype == "file" and c.get("base_dir"):
+                continue
+            if _is_helm_placeholder(val):
+                f.append(Finding(
+                    "V056", "info",
+                    f"{field} はプレースホルダで接頭辞不明",
+                    f"{field}={val} はプレースホルダで実効値"
+                    "不明。接頭辞なしテンプレート（{{ ... }} "
+                    "始まり）に展開されると、Vector 0.57 以降"
+                    "は template confinement で起動／validate "
+                    "に失敗する（0.64.0 実測）。",
+                    "展開後の値に静的接頭辞があるか確認する"
+                    "（file.path は base_dir でも可）。",
+                    VECTOR_CONFINEMENT + "／"
+                    + OWN_MEASUREMENT_2030,
+                    VECTOR_APPLIES, c.label))
+            elif val.startswith("{{"):
+                f.append(Finding(
+                    "V056", "medium",
+                    f"{field} テンプレートに接頭辞が無く "
+                    "0.57+ で起動失敗する",
+                    f"{field}={val} はイベント項目参照から"
+                    "始まり、静的接頭辞が無い。Vector 0.57 "
+                    "以降の template confinement ではこの形"
+                    "は起動／validate で拒否される（0.64.0 "
+                    "実測: file.path / kafka.topic / "
+                    "aws_s3.key_prefix / loki.tenant_id / "
+                    "aws_cloudwatch_logs.group_name で確認。"
+                    "cloudwatch stream_name と loki ラベル"
+                    "値は 0.58 以降免除）。0.56 以前では起動"
+                    "する代わりに項目値だけで配送先が決まり、"
+                    "境界外へ書ける。接頭辞があっても、"
+                    "レンダリング結果が境界外に出たイベント"
+                    "は実行時に confinement_failed で drop "
+                    "される（../escape で実測）ため、"
+                    "component_errors_total の監視も要る。",
+                    "静的接頭辞を付ける（例 logs-{{ ... }}、"
+                    "file.path は base_dir 明示でも可）。"
+                    "dangerously_allow_unconfined_template_"
+                    "resolution での回避は境界そのものを"
+                    "外すので最終手段にする。",
+                    VECTOR_CONFINEMENT + "／"
+                    + OWN_MEASUREMENT_2030,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f093_f094_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "parser":
+            continue
+        time_key = (c.get("time_key") or "").strip()
+        time_format = (c.get("time_format") or "").strip()
+        # F093: Time_Key alone is a no-op (measured).
+        if time_key and not time_format:
+            if _is_placeholder(time_key):
+                sev, title = "info", (
+                    "パーサ Time_Key はプレースホルダで "
+                    "Time_Format が無い")
+            else:
+                sev, title = "low", (
+                    "パーサ Time_Key のみで Time_Format が"
+                    "無く時刻抽出が効かない")
+            f.append(Finding(
+                "F093", sev, title,
+                f"Time_Key={time_key} があるのに Time_Format "
+                "が無い。この組み合わせでは時刻抽出そのもの"
+                "が丸ごとスキップされる（5.2.2 実測: "
+                "ts=2020-06-01T12:00:00.000Z のレコードは "
+                "ts 項目を残したまま取り込み時刻がイベント"
+                "時刻になり、警告も出なかった）。元ログの"
+                "時刻で検索・保持判定をしているつもりでも、"
+                "実際は到着時刻で並ぶ。遅延配送・再送・"
+                "バックフィルで時刻が静かにずれる。",
+                "Time_Key の形式に合う Time_Format を明示"
+                "する。取り込み時刻でよいなら Time_Key を"
+                "外して意図を明確にする。",
+                FLUENT_CONFIGURING_PARSER + "（time_key）／"
+                + OWN_MEASUREMENT_2030,
+                FLUENT_APPLIES, c.label))
+        # F094: Time_Format alone targets the literal "time"
+        # field and deletes it (measured).
+        if time_format and not time_key:
+            if _is_placeholder(time_format):
+                sev, title = "info", (
+                    "パーサ Time_Format はプレースホルダで "
+                    "Time_Key が無い")
+            else:
+                sev, title = "low", (
+                    "パーサ Time_Format のみで対象は既定の "
+                    "time 項目になる")
+            f.append(Finding(
+                "F094", sev, title,
+                f"Time_Format={time_format} があるのに "
+                "Time_Key が無い。この場合対象は既定で "
+                "time という名前の項目になり、解釈できた"
+                "レコードでは time 項目が削除されてイベン"
+                "ト時刻になる（5.2.2 実測: time=2020-06-"
+                "01T12:00:00.000Z は epoch 1591012800 に"
+                "なり項目は消えた。ts という名前の項目は"
+                "対象外で取り込み時刻のままだった）。"
+                "意図した項目名が time でないと時刻抽出は"
+                "効かず、逆に偶然 time 項目があると勝手に"
+                "イベント時刻化して消える。",
+                "対象項目を Time_Key で明示する。time 項目"
+                "が対象で正しい場合も Time_Key time と"
+                "書いて前提を残す。項目を残したいなら "
+                "Time_Keep On を併記する。",
+                FLUENT_CONFIGURING_PARSER + "（time_format）／"
+                + OWN_MEASUREMENT_2030,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -5451,6 +5668,7 @@ def _audit_vector_components(comps, global_ack: bool,
                          OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
     f.extend(_v051_v052_findings(comps))
     f.extend(_v053_v055_findings(comps))
+    f.extend(_v056_v057_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -6514,6 +6732,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f086_findings(comps))
     f.extend(_f087_f089_findings(comps))
     f.extend(_f090_f092_findings(comps))
+    f.extend(_f093_f094_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

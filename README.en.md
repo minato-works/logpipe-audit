@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (147 + G001/G002)
+## Rules (151 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -394,7 +394,16 @@ new group or expired offsets skip the backlog, medium; explicit
 `largest` is low; measured via 0.64.0 generate-schema) /
 V055 journald `current_boot_only` unset (defaults to true, so
 previous-boot entries written after Vector stopped are never read,
-low; `false` fails at startup on systemd 250-257).
+low; `false` fails at startup on systemd 250-257) /
+V056 routing template without a literal prefix (`file.path`,
+`kafka.topic`, `aws_s3.key_prefix`, `loki.tenant_id`, cloudwatch
+`group_name` starting with `{{ ... }}` fails startup under 0.57+
+template confinement, medium; cloudwatch `stream_name` and loki
+label values are exempt since 0.58, `file` accepts `base_dir`;
+out-of-boundary renders drop at runtime; measured on 0.64.0) /
+V057 `dangerously_allow_unconfined_template_resolution` enabled
+(disables both startup and runtime confinement for the whole sink,
+low; measured on 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -702,7 +711,14 @@ so a JST log lands 9 hours off, low; an explicit
 F092 parser `Logfmt_No_Bare_Keys On` (a line with a bare key
 fails wholesale and passes through raw, losing every
 structured field, low; the default Off keeps bare keys as
-true; measured on 5.2.2).
+true; measured on 5.2.2) /
+F093 parser `Time_Key` without `Time_Format` (time extraction is
+skipped wholesale and ingest time is used, no warning, low;
+measured on 5.2.2) /
+F094 parser `Time_Format` without `Time_Key` (the target defaults
+to the field literally named `time`, which is deleted when parsed;
+a differently named field is never promoted, low; measured on
+5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

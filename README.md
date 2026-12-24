@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（147件＋G001/G002）
+## ルール（151件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -297,7 +297,14 @@ V054 kafka auto_offset_reset（未指定は既定 largest で新規 group・
 は low。0.64.0 generate-schema 実測） /
 V055 journald current_boot_only 未指定（既定 true で前回ブートの
 停止後エントリを読まない、low。false は systemd 250〜257 で
-起動エラーになる環境あり）
+起動エラーになる環境あり） /
+V056 ルーティングテンプレートの接頭辞欠落（file.path / kafka.topic /
+aws_s3.key_prefix / loki.tenant_id / cloudwatch group_name が
+{{ ... }} 始まりだと 0.57+ の template confinement で起動失敗、
+medium。cloudwatch stream_name・loki ラベル値は 0.58+ 免除、
+file は base_dir でも可。境界外レンダリングは実行時 drop。0.64.0実測） /
+V057 dangerously_allow_unconfined_template_resolution 有効
+（confinement の起動時・実行時両方を sink 全体で無効化、low。0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -550,7 +557,12 @@ F091 パーサ Time_Format のタイムゾーン欠落（%z 等が無いとプ�
 Time_Offset 等の明示があれば対象外。5.2.2実測） /
 F092 パーサ Logfmt_No_Bare_Keys On（bare key を含む行は全体が
 パース失敗し構造化フィールドを全て失って原文のまま素通りする、
-low。既定 Off では bare key は true として保持。5.2.2実測）
+low。既定 Off では bare key は true として保持。5.2.2実測） /
+F093 パーサ Time_Key のみで Time_Format なし（時刻抽出が丸ごと
+スキップされ取り込み時刻になる、警告なし、low。5.2.2実測） /
+F094 パーサ Time_Format のみで Time_Key なし（対象は既定の time
+項目になり解釈できると項目が消える。意図した項目名が違うと
+効かない、low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
