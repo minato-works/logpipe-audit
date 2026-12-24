@@ -7773,3 +7773,225 @@ class Session0330RulesTest(unittest.TestCase):
                      "F125", "F126", "F127", "F128", "F129",
                      "F130", "F131", "F132"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0430RulesTest(unittest.TestCase):
+    """V077-V082 / F133-F140, measured 2026-12-25 on
+    Vector 0.64.0 / Fluent Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _sink(self, extra):
+        return ("sources:\n  in:\n    type: stdin\n"
+                "sinks:\n  o:\n    inputs: [in]\n" + extra)
+
+    def test_v077_pulsar_non_persistent(self):
+        def cfg(topic):
+            return self._sink(
+                "    type: pulsar\n"
+                "    endpoint: pulsar://127.0.0.1:6650\n"
+                f"    topic: {topic}\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg(
+            "non-persistent://public/default/logs")), "V077"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "persistent://public/default/logs")), "V077"), [])
+
+    def test_v078_nats_fixed_message_id(self):
+        def cfg(mid):
+            return self._sink(
+                "    type: nats\n"
+                "    url: nats://127.0.0.1:4222\n"
+                "    subject: logs\n"
+                "    encoding:\n      codec: json\n"
+                "    jetstream:\n      enabled: true\n"
+                "      headers:\n"
+                f"        message_id: {mid}\n")
+        self.assertEqual(self._sev(self._vec(cfg("fixed-id")),
+                                   "V078"), ["high"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "'{{ event_id }}'")), "V078"), [])
+
+    def test_v079_postgres_on_conflict(self):
+        def cfg(extra):
+            return self._sink(
+                "    type: postgres\n"
+                "    endpoint: postgres://u:p@127.0.0.1/db\n"
+                "    table: logs\n" + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    on_conflict: do_nothing\n")), "V079"),
+            ["low"])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V079"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    batch:\n      max_events: 5000\n")), "V079"),
+            ["medium"])
+
+    def test_v080_delay_drop_newest(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "transforms:\n  d:\n    type: delay\n"
+                    "    inputs: [in]\n    delay_ms: 1000\n"
+                    + extra
+                    + "sinks:\n  o:\n    type: console\n"
+                    "    inputs: [d]\n"
+                    "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    overflow_strategy: drop_newest\n"
+            "    queue_capacity: 2\n")), "V080"), ["high"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    overflow_strategy: drop_newest\n")), "V080"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V080"),
+                         [])
+
+    def test_v081_v082_amqp(self):
+        def cfg(extra):
+            return self._sink(
+                "    type: amqp\n"
+                "    connection_string: "
+                "amqp://guest:guest@127.0.0.1:5672/%2f\n"
+                "    exchange: logs\n"
+                "    encoding:\n      codec: json\n" + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    routing_key: app\n"
+            "    properties:\n"
+            "      expiration_ms: 1000\n")), "V081"),
+            ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    routing_key: app\n")), "V081"), [])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V082"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    routing_key: app\n")), "V082"), [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    routing_key: '{{ host }}'\n")), "V082"),
+            ["medium"])
+
+    def _fb_out(self, name, extra):
+        return ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n"
+                f"[OUTPUT]\n    Name {name}\n"
+                "    Match *\n" + extra)
+
+    def test_f133_file_template(self):
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n"
+            "    Format template\n")), "F133"), ["medium"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n"
+            "    Format template\n"
+            "    Template {time} {log}\n")), "F133"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n")), "F133"), [])
+
+    def test_f134_file_drop_actions(self):
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n"
+            "    On_Missing_Field drop\n")), "F134"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n"
+            "    On_Limit_Reached fallback\n")), "F134"), [])
+
+    def test_f135_file_rotate_small(self):
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n    Rotate true\n"
+            "    Rotate_Max_Files 1\n"
+            "    Rotate_Max_Size 1M\n")), "F135"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n    Rotate true\n")),
+            "F135"), [])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "file", "    Path /tmp/x\n"
+            "    Rotate_Max_Files 1\n")), "F135"), [])
+
+    def test_f136_raw_message_key(self):
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "tcp", "    Host 127.0.0.1\n    Port 5170\n"
+            "    Raw_Message_Key log\n")), "F136"),
+            ["high"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "udp", "    Host 127.0.0.1\n    Port 5170\n"
+            "    Raw_Message_Key log\n")), "F136"),
+            ["high"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "tcp", "    Host 127.0.0.1\n    Port 5170\n")),
+            "F136"), [])
+
+    def test_f137_stackdriver_text_payload_key(self):
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "stackdriver", "    Text_Payload_Key log\n")),
+            "F137"), ["low"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "stackdriver", "")), "F137"), [])
+
+    def test_f138_http_parser_limits(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name http\n"
+                    "    Listen 127.0.0.1\n    Port 9880\n"
+                    + extra
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Parser.Max_Records 2\n")), "F138"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Parser.Max_Records 5000\n")), "F138"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F138"),
+                         [])
+
+    def test_f139_multiline_partial_pending(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[FILTER]\n    Name multiline\n"
+                    "    Match *\n    Mode partial_message\n"
+                    + extra
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg("")), "F139"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Partial_Message.Max_Pending 10\n")),
+            "F139"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Partial_Message.Max_Pending 0\n")),
+            "F139"), [])
+
+    def test_f140_upload_timeout(self):
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "s3", "    Bucket b\n    Region us-east-1\n")),
+            "F140"), ["low"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "s3", "    Bucket b\n    Region us-east-1\n"
+            "    Upload_Timeout 1m\n")), "F140"), [])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "azure_blob", "    Account_Name a\n"
+            "    Container_Name c\n"
+            "    Buffering_Enabled true\n")), "F140"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(self._fb_out(
+            "azure_blob", "    Account_Name a\n"
+            "    Container_Name c\n")), "F140"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V077", "V078", "V079", "V080", "V081",
+                     "V082", "F133", "F134", "F135", "F136",
+                     "F137", "F138", "F139", "F140"):
+            self.assertIn(rule, KNOWN_RULES)

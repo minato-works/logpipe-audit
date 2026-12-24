@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 77)]
-    + [f"F{i:03d}" for i in range(1, 133)]
+    [f"V{i:03d}" for i in range(1, 83)]
+    + [f"F{i:03d}" for i in range(1, 141)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5987,6 +5987,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v066_v068_findings(comps))
     f.extend(_v069_v072_findings(comps))
     f.extend(_v073_v076_findings(comps))
+    f.extend(_v077_v082_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -9012,6 +9013,527 @@ def _f124_f132_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 04:30 session rules (V077-V082, F133-F140) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V077: pulsar non-persistent:// topic validates (exit 0);
+#   Pulsar docs: non-persistent topics are not stored, only
+#   connected subscribers receive messages.
+# - V078: nats jetstream.headers.message_id fixed string
+#   validates; JetStream dedupes on Nats-Msg-Id within the
+#   duplicate window (official docs), so distinct events with
+#   one fixed id collapse to the first.
+# - V079: postgres on_conflict do_nothing validates; schema
+#   text: skipped rows are intentionally discarded, and with
+#   the default error a single conflicting row fails the whole
+#   batch (jsonb_populate_recordset).
+# - V080: delay overflow_strategy drop_newest queue_capacity 2
+#   delay_ms 1000 delivered 2 of 10 stdin lines, exit 0.
+#   Schema defaults: overflow block, queue_capacity 500.
+# - V081: amqp properties.expiration_ms=1000 validates;
+#   per-message TTL expiry in queue is broker-side discard
+#   (RabbitMQ docs). Schema exposes no mandatory / publisher
+#   confirms key for the amqp sink (checked generate-schema).
+# - V082: amqp exchange/routing_key are templates, routing_key
+#   optional; with no mandatory flag an unroutable publish is
+#   silently discarded by the broker (RabbitMQ confirms docs).
+# - F133: file format template with no template wrote
+#   "<ts> msgtext" for {log,message,level} (help default
+#   template "{time} {message}"); with log only it wrote the
+#   literal "{message}".
+# - F134: file on_missing_field/on_limit_reached drop
+#   (help: error/drop/fallback, default error, max_dynamic_
+#   files default 1024); --dry-run passes. Dynamic file
+#   without fallback_file fails init (measured), so drop is
+#   only reachable with a fallback configured.
+# - F135: file rotate defaults rotate_max_size 100M,
+#   rotate_max_files 7 (help); small explicit values delete
+#   rotated history early. --dry-run passes.
+# - F136: tcp raw_message_key log delivered the literal bytes
+#   "log\n" (message likewise "message\n") for a record
+#   {log:hello,message:msgtext,level:error}, format
+#   json_lines and msgpack alike; without it the full JSON
+#   record was delivered. udp shares the option (help).
+# - F137: stackdriver text_payload_key (help: key for
+#   extracting text payload); --dry-run passes.
+# - F138: http parser.max_records=2 accepted a 2-record array
+#   (201) and rejected 3 records with 413 "request exceeds
+#   parser limits", delivering none of the batch. Help
+#   defaults max_records 64KiB, max_json_tokens 1MiB.
+# - F139: multiline partial_message.max_pending default 1024
+#   (help: beyond it fragments pass through unconcatenated,
+#   0 disables); --dry-run passes max_pending 1.
+# - F140: s3/gcs upload_timeout default 10m, azure_blob/
+#   azure_kusto 30m (help); s3 --dry-run passes. Buffered
+#   data waits that long (or upload_file_size) before upload.
+# Rejected / not claimed: azure_blob buffering --dry-run with
+# a dummy shared_key crashed again (exit -6), not evidence;
+# sensu/oracle/postgresql outputs do not exist in 5.2.2;
+# nightfall sampling_rate only samples scanning, not delivery.
+OWN_MEASUREMENT_0430 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_PULSAR = ("https://vector.dev/docs/reference/"
+                 "configuration/sinks/pulsar/")
+PULSAR_NONPERSISTENT = ("https://pulsar.apache.org/docs/"
+                        "cookbooks-non-persistent/")
+VECTOR_NATS = ("https://vector.dev/docs/reference/"
+               "configuration/sinks/nats/")
+VECTOR_POSTGRES = ("https://vector.dev/docs/reference/"
+                   "configuration/sinks/postgres/")
+VECTOR_DELAY = ("https://vector.dev/docs/reference/"
+                "configuration/transforms/delay/")
+VECTOR_AMQP = ("https://vector.dev/docs/reference/"
+               "configuration/sinks/amqp/")
+RABBITMQ_CONFIRMS = "https://www.rabbitmq.com/docs/confirms"
+FLUENT_FILE_OUT = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/outputs/file")
+FLUENT_TCP_OUT = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/tcp")
+FLUENT_STACKDRIVER = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/outputs/stackdriver")
+FLUENT_MULTILINE = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/filters/multiline-stacktrace")
+FLUENT_S3_OUT = ("https://docs.fluentbit.io/manual/"
+                 "pipeline/outputs/s3")
+
+
+def _v077_v082_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "pulsar":
+            topic = (c.get("topic") or "").strip().strip("\"'")
+            if topic.lower().startswith("non-persistent://"):
+                f.append(Finding(
+                    "V077", "medium",
+                    "pulsar non-persistent topic は購読者が"
+                    "いない間のイベントが保存されない",
+                    f"topic={topic}。non-persistent topic "
+                    "のメッセージはディスクに保存されず、"
+                    "接続中の購読者へ即時配信されるだけ"
+                    "（Pulsar 公式）。購読者の再接続・"
+                    "broker 障害の間のイベントは欠け、"
+                    "validate は通る（0.64.0 実測）。",
+                    "ログの欠落が困る経路では persistent://"
+                    "topic を使う。ライブ配信専用なら抑制"
+                    "設定に理由を残す。",
+                    VECTOR_PULSAR + "（topic）／"
+                    + PULSAR_NONPERSISTENT + "／"
+                    + OWN_MEASUREMENT_0430,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "nats":
+            mid = c.get("jetstream.headers.message_id")
+            if mid is not None:
+                value = str(mid).strip().strip("\"'")
+                if value and "{{" not in value \
+                        and not _is_placeholder(value):
+                    f.append(Finding(
+                        "V078", "high",
+                        "nats jetstream message_id が固定値で"
+                        "別イベントが重複排除される",
+                        f"jetstream.headers.message_id="
+                        f"{value} はテンプレートでない固定値。"
+                        "JetStream は Nats-Msg-Id で重複排除"
+                        "ウィンドウ内の同一 ID を duplicate "
+                        "として保存しない（公式）ため、"
+                        "2件目以降の別イベントが静かに消える。"
+                        "validate は通る（0.64.0 実測）。",
+                        "message_id にはイベントごとの一意な"
+                        "ID（{{ event_id }} 等）をテンプレート"
+                        "で入れるか、設定自体を外す。",
+                        VECTOR_NATS
+                        + "（jetstream.headers.message_id）／"
+                        + OWN_MEASUREMENT_0430,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "postgres":
+            on_conflict = (c.get("on_conflict") or "") \
+                .strip().strip("\"'").lower()
+            max_events = _to_float(c.get("batch.max_events"))
+            if on_conflict == "do_nothing":
+                f.append(Finding(
+                    "V079", "low",
+                    "postgres on_conflict=do_nothing で"
+                    "競合行が破棄される",
+                    "on_conflict=do_nothing は一意制約に"
+                    "競合した行をスキップして残りを挿入"
+                    "する（schema 明記: スキップ行は"
+                    "意図的破棄として報告）。再送の重複"
+                    "対策のつもりでも、ID の衝突や"
+                    "テンプレート誤りで別イベントが"
+                    "競合するとその行だけ消える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "競合が本当に重複だけか（キー設計）を"
+                    "確認し、破棄メトリクスを監視する。",
+                    VECTOR_POSTGRES + "（on_conflict）／"
+                    + OWN_MEASUREMENT_0430,
+                    VECTOR_APPLIES, c.label))
+            elif on_conflict in ("", "error") \
+                    and not _is_placeholder(
+                        c.get("batch.max_events")):
+                sev = ("medium" if max_events is not None
+                       and max_events >= 1000 else "low")
+                shown = ("on_conflict 未設定（既定 error）"
+                         if not on_conflict
+                         else "on_conflict=error")
+                if max_events is not None:
+                    shown += (f"、batch.max_events="
+                              f"{max_events:g}")
+                f.append(Finding(
+                    "V079", sev,
+                    "postgres の1行の制約違反でバッチ"
+                    "全体が失敗する",
+                    shown + "。挿入は jsonb_populate_"
+                    "recordset でバッチ単位のため、1行でも"
+                    "一意制約等に違反するとバッチ全体が"
+                    "失敗する（schema 明記）。同じバッチの"
+                    "再送では成功しないため、毒行1件で"
+                    "後続が滞留・破棄につながる。",
+                    "batch.max_events を小さくする、"
+                    "on_conflict=do_nothing（競合行破棄と"
+                    "引き換え）を検討する、または投入前に"
+                    "制約違反行を弾く。",
+                    VECTOR_POSTGRES
+                    + "（on_conflict / batch）／"
+                    + OWN_MEASUREMENT_0430,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "delay":
+            strategy = (c.get("overflow_strategy") or "") \
+                .strip().strip("\"'").lower()
+            if strategy == "drop_newest":
+                queue = _to_float(c.get("queue_capacity"))
+                sev = ("high" if queue is not None
+                       and queue <= 10 else "medium")
+                shown = ("queue_capacity 未設定（既定 500）"
+                         if queue is None
+                         else f"queue_capacity={queue:g}")
+                f.append(Finding(
+                    "V080", sev,
+                    "delay overflow_strategy=drop_newest で"
+                    "キュー溢れ分が破棄される",
+                    shown + "。delay キューが満杯の間、"
+                    "新規イベントは待たずに破棄される"
+                    "（0.64.0 実測: queue_capacity=2、"
+                    "delay_ms=1000 で10行中2行だけ配送、"
+                    "終了コード0）。遅延を入れるほど"
+                    "バースト時に欠ける。",
+                    "欠落が困る経路では overflow_strategy "
+                    "を既定の block に戻すか、queue_capacity "
+                    "と delay_ms から想定バースト量を"
+                    "見積もる。破棄が意図なら抑制設定に"
+                    "理由を残す。",
+                    VECTOR_DELAY
+                    + "（overflow_strategy）／"
+                    + OWN_MEASUREMENT_0430,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "amqp":
+            raw_exp = c.get("properties.expiration_ms")
+            exp = _to_float(raw_exp)
+            if exp is not None and exp < 3600000 \
+                    and not _is_placeholder(raw_exp):
+                f.append(Finding(
+                    "V081",
+                    "medium" if exp < 60000 else "low",
+                    "amqp properties.expiration_ms が短く"
+                    "キュー滞留分が期限切れ破棄される",
+                    f"properties.expiration_ms={exp:g}。"
+                    "per-message TTL を過ぎてキューに"
+                    "残ったメッセージは broker 側で"
+                    "期限切れ破棄される（RabbitMQ 公式）。"
+                    "購読側の停止・遅延がこの時間を超える"
+                    "と、その間のログが静かに消える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "想定する購読側停止時間より十分長く"
+                    "するか、expiration_ms を外す。",
+                    VECTOR_AMQP
+                    + "（properties.expiration_ms）／"
+                    + RABBITMQ_CONFIRMS + "／"
+                    + OWN_MEASUREMENT_0430,
+                    VECTOR_APPLIES, c.label))
+            exchange = (c.get("exchange") or "").strip()
+            routing = c.get("routing_key")
+            templated = "{{" in exchange or (
+                routing is not None and "{{" in str(routing))
+            if templated or routing is None:
+                sev = "medium" if templated else "low"
+                shown = ("exchange / routing_key が"
+                         "テンプレート" if templated
+                         else "routing_key 未設定")
+                f.append(Finding(
+                    "V082", sev,
+                    "amqp は unroutable な publish を"
+                    "検知できない",
+                    shown + "。この sink には mandatory / "
+                    "publisher confirms 相当の設定キーが"
+                    "なく（0.64.0 generate-schema 確認）、"
+                    "binding のない exchange・routing_key "
+                    "への publish は broker に黙って"
+                    "捨てられても成功扱いになる"
+                    "（RabbitMQ 公式）。テンプレートの"
+                    "値が想定外だと宛先ごと消える。",
+                    "exchange / routing_key の値域と"
+                    "queue binding を固定・検証し、"
+                    "alternate exchange や broker 側の"
+                    "unroutable 監視を併用する。",
+                    VECTOR_AMQP + "（exchange / "
+                    "routing_key）／" + RABBITMQ_CONFIRMS
+                    + "／" + OWN_MEASUREMENT_0430,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f133_f140_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "output" and name == "file":
+            fmt = (c.get("format") or "").strip().lower()
+            if fmt == "template":
+                tmpl = c.get("template")
+                if tmpl is None:
+                    f.append(Finding(
+                        "F133", "medium",
+                        "file format template の既定"
+                        "テンプレートで他フィールドが消える",
+                        "format template で template 未設定"
+                        "（既定 {time} {message}）。5.2.2 "
+                        "実測では {log,message,level} が"
+                        "時刻と message だけになり、message "
+                        "が無いレコードは literal な "
+                        "{message} が書かれた。level 等の"
+                        "フィールドはファイルに残らない。",
+                        "template に残したいフィールドを"
+                        "全て書くか、format json_lines 等の"
+                        "全フィールド形式にする。",
+                        FLUENT_FILE_OUT
+                        + "（format / template）／"
+                        + OWN_MEASUREMENT_0430,
+                        FLUENT_APPLIES, c.label))
+                else:
+                    f.append(Finding(
+                        "F133", "low",
+                        "file format template で"
+                        "テンプレート外フィールドが消える",
+                        f"template={tmpl} に書かれた"
+                        "フィールド以外はファイルに"
+                        "残らない。後から必要になる"
+                        "フィールド（level、trace id 等）が"
+                        "含まれているか確認が要る。",
+                        "残したいフィールドを template に"
+                        "全て書くか、全フィールド形式に"
+                        "する。意図的な絞り込みなら抑制"
+                        "設定に理由を残す。",
+                        FLUENT_FILE_OUT
+                        + "（format / template）／"
+                        + OWN_MEASUREMENT_0430,
+                        FLUENT_APPLIES, c.label))
+            drop_actions = [
+                k for k in ("on_missing_field",
+                            "on_limit_reached")
+                if (c.get(k) or "").strip().lower() == "drop"]
+            if drop_actions:
+                f.append(Finding(
+                    "F134", "medium",
+                    "file の動的宛先 drop 設定で"
+                    "レコードが破棄される",
+                    " / ".join(drop_actions)
+                    + " が drop。動的宛先の値が欠けた"
+                    "レコード、または max_dynamic_files"
+                    "（既定 1,024）を超えた宛先の"
+                    "レコードは fallback にも書かれず"
+                    "破棄される（ヘルプ明記、--dry-run "
+                    "通過を 5.2.2 実測）。カーディナリティ"
+                    "の高い宛先では上限到達後が全滅する。",
+                    "fallback へ書く設定にするか、"
+                    "max_dynamic_files と宛先の値域を"
+                    "見積もる。drop が意図なら破棄数を"
+                    "監視する。",
+                    FLUENT_FILE_OUT
+                    + "（on_missing_field / "
+                    "on_limit_reached）／"
+                    + OWN_MEASUREMENT_0430,
+                    FLUENT_APPLIES, c.label))
+            if _truthy(c.get("rotate") or ""):
+                max_files = _to_float(
+                    c.get("rotate_max_files"))
+                max_size = _parse_size_value(
+                    c.get("rotate_max_size"))
+                small_files = (max_files is not None
+                               and max_files <= 2)
+                small_size = (max_size is not None
+                              and max_size <= 10 * 1024**2)
+                if small_files or small_size:
+                    f.append(Finding(
+                        "F135", "medium" if small_files
+                        and small_size else "low",
+                        "file rotate の保持量が小さく"
+                        "古いログが早く削除される",
+                        "rotate 有効で "
+                        + (f"rotate_max_files="
+                           f"{max_files:g} " if small_files
+                           else "")
+                        + (f"rotate_max_size="
+                           f"{c.get('rotate_max_size')} "
+                           if small_size else "")
+                        + "（既定は 100M × 7 ファイル）。"
+                        "保持量を超えた分はローテーション"
+                        "で削除されるため、障害調査時に"
+                        "必要な期間が残らない。",
+                        "保持したい期間と流量から "
+                        "rotate_max_size × rotate_max_files "
+                        "を見積もる。別途集約しているなら"
+                        "抑制設定に理由を残す。",
+                        FLUENT_FILE_OUT
+                        + "（rotate_max_size / "
+                        "rotate_max_files）／"
+                        + OWN_MEASUREMENT_0430,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name in ("tcp", "udp"):
+            raw_key = (c.get("raw_message_key") or "").strip()
+            if raw_key:
+                f.append(Finding(
+                    "F136", "high",
+                    f"{name} raw_message_key でキー名の"
+                    "文字列だけが送信される",
+                    f"raw_message_key={raw_key}。5.2.2 "
+                    "実測では tcp 出力でレコード "
+                    "{log:hello,message:msgtext,level:error}"
+                    " に対して literal な "
+                    f'"{raw_key}" だけが送信され、本文も'
+                    "他フィールドも届かなかった"
+                    "（format json_lines / msgpack とも）。"
+                    "未設定では全フィールドの JSON が"
+                    "届く。udp も同じオプションを持つ。",
+                    "raw_message_key を外す。本文だけ"
+                    "送りたい場合は record_modifier 等で"
+                    "絞ってから通常形式で送る。",
+                    FLUENT_TCP_OUT
+                    + "（raw_message_key）／"
+                    + OWN_MEASUREMENT_0430,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "stackdriver":
+            payload_key = (c.get("text_payload_key")
+                           or "").strip()
+            if payload_key:
+                f.append(Finding(
+                    "F137", "low",
+                    "stackdriver text_payload_key で"
+                    "送信が本文フィールドに絞られる",
+                    f"text_payload_key={payload_key} は"
+                    "text payload として抽出するキー"
+                    "（ヘルプ明記、--dry-run 通過を "
+                    "5.2.2 実測）。構造化フィールドが"
+                    "jsonPayload に残る形と違い、"
+                    "level や trace id 等の検索可能な"
+                    "フィールドが落ちる。",
+                    "構造化ログとして残したいなら "
+                    "text_payload_key を外す。意図的な"
+                    "絞り込みなら抑制設定に理由を残す。",
+                    FLUENT_STACKDRIVER
+                    + "（text_payload_key）／"
+                    + OWN_MEASUREMENT_0430,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "http":
+            for key, default in (
+                    ("parser.max_records", "64KiB"),
+                    ("parser.max_json_tokens", "1MiB")):
+                raw = c.get(key)
+                size = _parse_size_value(raw)
+                if size is not None and size < 10000 \
+                        and not _is_placeholder(raw):
+                    f.append(Finding(
+                        "F138",
+                        "medium" if size < 1000 else "low",
+                        f"http 入力 {key} が小さく"
+                        "バッチ全体が 413 で拒否される",
+                        f"{key}={raw}（既定 {default}）。"
+                        "上限超過はレコード単位でなく"
+                        "リクエスト全体が 413 で拒否される"
+                        "（5.2.2 実測: max_records=2 で"
+                        "3件配列は 413、配送0件。2件は "
+                        "201）。送信側が 413 を再送しない"
+                        "とバッチ丸ごと消える。",
+                        f"{key} を送信側の最大バッチより"
+                        "大きくするか、送信側で分割と "
+                        "413 時の再送を実装する。",
+                        FLUENT_HTTP_IN + f"（{key}）／"
+                        + OWN_MEASUREMENT_0430,
+                        FLUENT_APPLIES, c.label))
+                    break
+        if c.kind == "filter" and name == "multiline":
+            mode = (c.get("mode") or "").strip().lower()
+            if mode == "partial_message":
+                raw = c.get("partial_message.max_pending")
+                pending = _to_float(raw)
+                if raw is None or (pending is not None
+                                   and 0 < pending < 1024):
+                    sev = ("medium" if pending is not None
+                           and pending < 100 else "low")
+                    shown = ("partial_message.max_pending "
+                             "未設定（既定 1,024）"
+                             if raw is None else
+                             f"partial_message.max_pending="
+                             f"{pending:g}")
+                    f.append(Finding(
+                        "F139", sev,
+                        "multiline partial_message の"
+                        "待機上限で断片が未結合のまま流れる",
+                        shown + "。同時待機できる部分"
+                        "メッセージが上限に達すると、"
+                        "他の断片は結合されず到着時のまま"
+                        "下流へ流れる（ヘルプ明記、"
+                        "--dry-run 通過を 5.2.2 実測）。"
+                        "壊れた形で届くため下流パース"
+                        "失敗として無言化しやすい。",
+                        "同時断片数の想定より大きく"
+                        "設定する（0 で無制限）。emitter "
+                        "側のメモリ上限も併せて確認する。",
+                        FLUENT_MULTILINE
+                        + "（partial_message.max_pending）／"
+                        + OWN_MEASUREMENT_0430,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name in (
+                "s3", "gcs", "azure_blob", "azure_kusto"):
+            buffering = name in ("s3", "gcs") or _truthy(
+                c.get("buffering_enabled") or "")
+            if buffering:
+                raw = c.get("upload_timeout")
+                secs = _parse_duration_secs(raw)
+                default_secs = (1800 if name.startswith(
+                    "azure") else 600)
+                effective = (default_secs if raw is None
+                             else secs)
+                if effective is not None \
+                        and effective >= 600 \
+                        and not _is_placeholder(raw):
+                    shown = ("upload_timeout 未設定（既定 "
+                             + ("30m" if default_secs == 1800
+                                else "10m") + "）"
+                             if raw is None else
+                             f"upload_timeout={raw}")
+                    f.append(Finding(
+                        "F140",
+                        "medium" if effective >= 1800
+                        else "low",
+                        f"{name} upload_timeout が長く"
+                        "未アップロード分が滞留する",
+                        shown + "。バッファは "
+                        "upload_timeout か upload_file_size"
+                        "（azure 系既定 200M）に達するまで"
+                        "アップロードされず、ローカル"
+                        "（既定 /tmp 配下）に滞留する。"
+                        "Pod 再作成・ノード再起動で"
+                        "未アップロード分が消える窓が"
+                        "そのまま開く。",
+                        "upload_timeout を短くするか、"
+                        "バッファ置き場を永続ボリュームに"
+                        "する。遅延が許容範囲なら抑制"
+                        "設定に理由を残す。",
+                        FLUENT_S3_OUT
+                        + "（upload_timeout）／"
+                        + OWN_MEASUREMENT_0430,
+                        FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -9042,6 +9564,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f114_f117_findings(comps))
     f.extend(_f118_f123_findings(comps))
     f.extend(_f124_f132_findings(comps))
+    f.extend(_f133_f140_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

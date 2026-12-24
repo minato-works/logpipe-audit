@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (208 + G001/G002)
+## Rules (222 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -460,7 +460,22 @@ V075 websocket_server without `message_buffering`
 docs + validate) /
 V076 azure_logs_ingestion `batch.max_bytes` above the
 Logs Ingestion API 1MB-per-call limit (default
-10,000,000 bytes, medium; Microsoft docs + validate).
+10,000,000 bytes, medium; Microsoft docs + validate) /
+V077 pulsar `non-persistent://` topic (not stored while no
+subscriber is connected, medium; official docs + validate) /
+V078 nats jetstream fixed `message_id` (dedupe drops every
+event after the first, high; official docs + validate) /
+V079 postgres `on_conflict` (`do_nothing` discards
+conflicting rows, low; default `error` fails the whole
+batch on one row, low/medium; official docs) /
+V080 delay `overflow_strategy=drop_newest` (queue overflow
+discard, medium/high; measured on 0.64.0) /
+V081 short amqp `properties.expiration_ms` (queued messages
+expire in the broker, low/medium; official docs +
+validate) /
+V082 amqp cannot detect unroutable publishes (no mandatory
+equivalent; templated destination or no `routing_key`,
+low/medium; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -873,7 +888,26 @@ F131 azure_kusto `log_key` (default `log`) / chronicle
 `log_key` narrows sent fields (low; official docs +
 dry-run) /
 F132 http input `buffer_max_size` too small (413
-rejections, medium; measured on 5.2.2).
+rejections, medium; measured on 5.2.2) /
+F133 file `format template` (default `{time} {message}`
+drops other fields, low/medium; measured on 5.2.2) /
+F134 file `on_missing_field` / `on_limit_reached` drop
+(dynamic destinations discarded, medium; official docs +
+dry-run) /
+F135 small file rotate retention (old logs deleted early,
+low/medium; official docs) /
+F136 tcp/udp `raw_message_key` (only the literal key name
+is sent, high; measured on 5.2.2) /
+F137 stackdriver `text_payload_key` (narrowed to the body
+field, structured fields lost, low; official docs +
+dry-run) /
+F138 small http input `parser.max_records` etc. (whole
+batch 413, low/medium; measured on 5.2.2) /
+F139 multiline `partial_message` pending cap (fragments
+pass through unconcatenated, low/medium; official docs +
+dry-run) /
+F140 long s3/gcs/azure `upload_timeout` (un-uploaded data
+lingers locally, low/medium; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

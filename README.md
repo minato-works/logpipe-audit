@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（208件＋G001/G002）
+## ルール（222件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -357,6 +357,18 @@ V075 websocket_server message_buffering 未設定
 V076 azure_logs_ingestion batch.max_bytes が
 Logs Ingestion API の1MB/回を超える（既定
 10,000,000バイト、medium。Microsoft公式＋validate実測） /
+V077 pulsar non-persistent topic（購読者不在で保存されず
+欠落、medium。公式＋validate実測） /
+V078 nats jetstream message_id 固定値（重複排除で
+2件目以降が消える、high。公式＋validate実測） /
+V079 postgres on_conflict（do_nothing は競合行破棄 low、
+既定 error は1行でバッチ全体失敗 low/medium。公式） /
+V080 delay overflow_strategy=drop_newest（キュー溢れ破棄、
+medium/high。0.64.0実測） /
+V081 amqp properties.expiration_ms が短い（キュー滞留分が
+期限切れ破棄、low/medium。公式＋validate実測） /
+V082 amqp unroutable publish 検知不可（mandatory 相当なし、
+テンプレート宛先・routing_key 未設定、low/medium。公式） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -695,7 +707,23 @@ F130 chronicle api legacy のまま（廃止予定、info。公式） /
 F131 azure_kusto log_key（既定 log）/ chronicle
 log_key で送信フィールドが絞られる（low。公式＋dry-run） /
 F132 http 入力 buffer_max_size が小さい（413で拒否、
-medium。5.2.2実測）
+medium。5.2.2実測） /
+F133 file format template（既定 {time} {message} で
+他フィールド消失、low/medium。5.2.2実測） /
+F134 file on_missing_field / on_limit_reached drop
+（動的宛先の破棄、medium。公式＋dry-run） /
+F135 file rotate 保持量が小さい（古いログ早期削除、
+low/medium。公式） /
+F136 tcp/udp raw_message_key（キー名の文字列だけ送信、
+high。5.2.2実測） /
+F137 stackdriver text_payload_key（本文に絞られ
+構造化フィールド消失、low。公式＋dry-run） /
+F138 http 入力 parser.max_records 等が小さい
+（バッチ全体413、low/medium。5.2.2実測） /
+F139 multiline partial_message 待機上限（断片が
+未結合のまま流れる、low/medium。公式＋dry-run） /
+F140 s3/gcs/azure upload_timeout が長い（未アップロード
+滞留、low/medium。公式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
