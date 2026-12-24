@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（185件＋G001/G002）
+## ルール（195件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -337,7 +337,15 @@ V067 remap が del(.) / . = {} でイベント全体を空にする
 （{} が配送される、high。0.64.0実測） /
 V068 azure_blob のキー衝突（blob_append_uuid 無効＋粗い
 blob_time_format は上書き、append＋粗い粒度は 50,000 ブロック
-上限。公式＋0.64.0実測）
+上限。公式＋0.64.0実測） /
+V069 file source の exclude が include を包含（対象が
+収集されない、high。0.64.0実測） /
+V070 journald include_units と exclude_units の重なり
+（.service 補完込み、medium。validate通過を実測） /
+V071 clickhouse skip_unknown_fields で未知フィールド破棄
+（low。公式＋validate実測） /
+V072 loki remove_label_fields でラベル元フィールドが
+本文から消える（low。既定false、validate実測） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -646,7 +654,19 @@ F115 tail exclude_path が path を包含（対象ファイルが
 F116 syslog UDP の buffer_max_size はメッセージ上限を
 上げない（buffer_chunk_size のみ、既定32,768、low。公式明記） /
 F117 http body_key で他フィールドが落ちる
-（headers_key 併記時、low。5.2.2実測）
+（headers_key 併記時、low。5.2.2実測） /
+F118 grep Logical_Op and で同一フィールドの排他的な
+Regex が矛盾（配送0件、medium/high。5.2.2実測） /
+F119 forward 入力 buffer_max_size が小さい（既定
+6,144,000、受信チャンク破棄、medium。5.2.2実測） /
+F120 kafka message_key / message_key_field で送信
+フィールドが絞られる（low。公式＋dry-run実測） /
+F121 bigquery skip_invalid_rows（不正行破棄、medium）
+/ ignore_unknown_values（未知フィールド破棄、low） /
+F122 loki remove_keys で本文 log/message が消える
+（medium。5.2.2実測） /
+F123 exec 入力 buf_size が小さい（既定4,096、長い行が
+分割される、low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (185 + G001/G002)
+## Rules (195 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -440,7 +440,16 @@ V067 remap wipes the whole event with `del(.)` / `. = {}`
 V068 azure_blob key collisions (`blob_append_uuid` off with a
 coarse `blob_time_format` overwrites; append with coarse
 granularity hits the 50,000-block cap; official docs +
-measured on 0.64.0).
+measured on 0.64.0) /
+V069 file source `exclude` glob covering `include`
+(nothing is collected, high; measured on 0.64.0) /
+V070 journald `include_units` overlapping
+`exclude_units` (with `.service` completion, medium;
+validate passes) /
+V071 clickhouse `skip_unknown_fields` discards fields
+not in the table (low; official docs + validate) /
+V072 loki `remove_label_fields` deletes label source
+fields from the body (low; default false, validate).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -816,7 +825,22 @@ F116 syslog UDP `buffer_max_size` does not raise the message
 cap (only `buffer_chunk_size`, default 32,768, low; official
 docs) /
 F117 http `body_key` drops other fields (with `headers_key`,
-low; measured on 5.2.2).
+low; measured on 5.2.2) /
+F118 grep `Logical_Op and` with mutually exclusive
+`Regex` on one field (zero delivery, medium/high;
+measured on 5.2.2) /
+F119 forward input `buffer_max_size` too small
+(default 6,144,000; chunks dropped, medium; measured
+on 5.2.2) /
+F120 kafka `message_key` / `message_key_field` narrows
+sent fields (low; official docs + dry-run) /
+F121 bigquery `skip_invalid_rows` (invalid rows
+dropped, medium) / `ignore_unknown_values` (unknown
+fields dropped, low) /
+F122 loki `remove_keys` deletes the body `log`/`message`
+field (medium; measured on 5.2.2) /
+F123 exec input `buf_size` too small (default 4,096;
+long lines split, low; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

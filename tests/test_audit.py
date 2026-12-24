@@ -2048,7 +2048,7 @@ class TestSuppressions(unittest.TestCase):
         from pathlib import Path as _P
         from logpipe_audit.cli import main
         with tempfile.TemporaryDirectory() as td:
-            cfg = _P(td) / ".logpipe-audit.yaml"
+            cfg = _P(td) / ".logpipe_audit.yaml"
             # Suppress every high rule in vector-risky.toml by rule.
             _, findings = audit(
                 (EXAMPLES / "vector-risky.toml").read_text())
@@ -3647,7 +3647,7 @@ class TestBufferTopology20261223(unittest.TestCase):
             cfg.mkdir(parents=True)
             (cfg / "vector.yaml").write_text(
                 "sinks:\n  out:\n    type: http\n    inputs: [in]\n")
-            (cfg / ".logpipe-audit.yaml").write_text("suppressions: []\n")
+            (cfg / ".logpipe_audit.yaml").write_text("suppressions: []\n")
             _, findings = audit_files([str(cfg)])
             self.assertNotIn("G002", {f.rule for f in findings})
             self.assertIn("V002", {f.rule for f in findings})
@@ -7350,4 +7350,189 @@ class Session0130RulesTest(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V066", "V067", "V068", "F114", "F115",
                      "F116", "F117"):
+            self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0230RulesTest(unittest.TestCase):
+    """V069-V072 / F118-F123, measured 2026-12-25 on
+    Vector 0.64.0 / Fluent Bit 5.2.2."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def test_v069_file_exclude_superset(self):
+        def cfg(exclude):
+            return ("sources:\n  in:\n    type: file\n"
+                    "    include: ['/var/log/app/*.log']\n"
+                    + exclude
+                    + "sinks:\n  o:\n    type: console\n"
+                    "    inputs: [in]\n    encoding:\n"
+                    "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    exclude: ['/var/log/app/*']\n")), "V069"),
+            ["high"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    exclude: ['/var/log/app/*.log']\n")), "V069"),
+            ["high"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    exclude: ['/var/log/app/vector*']\n")),
+            "V069"), [])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V069"),
+                         [])
+
+    def test_v070_journald_unit_overlap(self):
+        def cfg(inc, exc):
+            return ("sources:\n  in:\n    type: journald\n"
+                    f"    include_units: [{inc}]\n"
+                    f"    exclude_units: [{exc}]\n"
+                    "sinks:\n  o:\n    type: console\n"
+                    "    inputs: [in]\n    encoding:\n"
+                    "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg(
+            "'api', 'worker.service'", "'api.service'")),
+            "V070"), ["medium"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "'api'", "'worker'")), "V070"), [])
+
+    def test_v071_clickhouse_skip_unknown(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    type: clickhouse\n"
+                    "    inputs: [in]\n"
+                    "    endpoint: 'http://127.0.0.1:8123'\n"
+                    "    database: db\n    table: tbl\n"
+                    + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    skip_unknown_fields: true\n")), "V071"),
+            ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    skip_unknown_fields: false\n")), "V071"), [])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V071"),
+                         [])
+
+    def test_v072_loki_remove_label_fields(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  o:\n    type: loki\n"
+                    "    inputs: [in]\n"
+                    "    endpoint: 'http://127.0.0.1:3100'\n"
+                    "    labels:\n      level: '{{ level }}'\n"
+                    "    encoding:\n      codec: json\n"
+                    + extra)
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    remove_label_fields: true\n")), "V072"),
+            ["low"])
+        self.assertEqual(self._sev(self._vec(cfg("")), "V072"),
+                         [])
+
+    def test_f118_grep_and_exclusive(self):
+        def cfg(op, conds):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[FILTER]\n    Name grep\n    Match *\n"
+                    f"    Logical_Op {op}\n" + conds
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        both = ("    Regex level error\n"
+                "    Regex level warn\n")
+        self.assertEqual(self._sev(self._fb(
+            cfg("and", both)), "F118"), ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "and", "    Regex level ^error$\n"
+            "    Regex level ^warn$\n")), "F118"), ["high"])
+        self.assertEqual(self._sev(self._fb(
+            cfg("or", both)), "F118"), [])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "and", "    Regex level error\n"
+            "    Regex trace_id .+\n")), "F118"), [])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "and", "    Regex level err\n"
+            "    Regex level error\n")), "F118"), [])
+
+    def test_f119_forward_buffer_max_size(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name forward\n"
+                    "    Listen 127.0.0.1\n    Port 24224\n"
+                    + extra
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Max_Size 100\n")), "F119"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Max_Size 10K\n")), "F119"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buffer_Max_Size 1M\n")), "F119"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F119"),
+                         [])
+
+    def test_f120_kafka_message_key(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name kafka\n    Match *\n"
+                "    Brokers kafka:9092\n    Topics logs\n"
+                "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Message_Key_Field log\n"), "F120"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Message_Key log\n"), "F120"), ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F120"), [])
+
+    def test_f121_bigquery_skip_invalid(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name bigquery\n    Match *\n"
+                "    Google_Service_Credentials /tmp/k.json\n"
+                "    Dataset_Id ds\n    Table_Id tbl\n"
+                "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Skip_Invalid_Rows On\n"), "F121"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Ignore_Unknown_Values On\n"),
+            "F121"), ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F121"), [])
+
+    def test_f122_loki_remove_keys_body(self):
+        base = ("[SERVICE]\n    Flush 1\n"
+                "[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name loki\n    Match *\n"
+                "    Host example.com\n    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Remove_Keys $log\n"), "F122"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Remove_Keys $level,$host\n"),
+            "F122"), [])
+        self.assertEqual(self._sev(self._fb(base), "F122"), [])
+
+    def test_f123_exec_buf_size(self):
+        def cfg(extra):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name exec\n"
+                    "    Command echo hi\n" + extra
+                    + "[OUTPUT]\n    Name stdout\n"
+                    "    Match *\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buf_Size 10\n")), "F123"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Buf_Size 100000\n")), "F123"), [])
+        self.assertEqual(self._sev(self._fb(cfg("")), "F123"),
+                         [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V069", "V070", "V071", "V072", "F118",
+                     "F119", "F120", "F121", "F122", "F123"):
             self.assertIn(rule, KNOWN_RULES)

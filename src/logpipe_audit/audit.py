@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 69)]
-    + [f"F{i:03d}" for i in range(1, 118)]
+    [f"V{i:03d}" for i in range(1, 73)]
+    + [f"F{i:03d}" for i in range(1, 124)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5985,6 +5985,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v058_v059_findings(comps))
     f.extend(_v060_v065_findings(comps))
     f.extend(_v066_v068_findings(comps))
+    f.extend(_v069_v072_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -8177,6 +8178,378 @@ def _f114_f117_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 02:30 session rules (V069-V072, F118-F123) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2:
+# - V069: file source exclude glob identical to include delivered
+#   0 lines; unrelated exclude and no-exclude controls delivered
+#   both lines. Conservative glob-superset shapes only (as F115).
+# - V070: journald include_units/exclude_units overlap validates
+#   (exit 0); schema: include matches _SYSTEMD_UNIT, a name
+#   without a dot gets ".service" appended, so "api" in include
+#   and "api.service" in exclude are the same unit.
+# - V071: clickhouse skip_unknown_fields schema text: ClickHouse
+#   discards fields not present in the table schema; validate
+#   passes skip_unknown_fields=true.
+# - V072: loki remove_label_fields default false (schema);
+#   validate passes true with a templated label.
+# - F118: grep Logical_Op and with Regex level error + Regex
+#   level warn delivered 0/1 (classic and YAML duplicate-key);
+#   or delivered 1/1, and across two fields delivered 1/1.
+# - F119: forward input buffer_max_size=100 dropped a ~500B
+#   record ("invalid frame or MessagePack allocation budget
+#   exceeded", 0 delivered); 1M delivered. Help defaults:
+#   buffer_chunk_size 1,024,000 / buffer_max_size 6,144,000.
+# - F120: kafka message_key / message_key_field (help: "which
+#   record key to use as the message data", default sentinel
+#   "default"); --dry-run passes message_key_field log.
+# - F121: bigquery skip_invalid_rows / ignore_unknown_values
+#   default false (help); --dry-run passes both true.
+# - F122: loki remove_keys $log delivered a body without log
+#   ({"level":"info"} only) to a local listener; remove_keys
+#   $level likewise dropped only level, label_keys+remove_keys
+#   kept the label and dropped the body field.
+# - F123: exec buf_size=10 split a 52-char line into 9-char
+#   records; buf_size=100000 delivered it whole. Help default
+#   buf_size is 4096.
+# Rejected after measurement: Vector http batch.max_bytes=10
+# still delivered oversized single events (2 requests);
+# dedupe cache.num_events=0 is a validate error; Fluent Bit
+# throttle rate=0 delivered everything; tcp input
+# buffer_size/chunk_size=100 delivered a 500B record whole;
+# tail refresh_interval=0 fails init; parser skip_empty_values
+# kept an empty-string field; loki drop_single_key alone did
+# not change a multi-key body.
+OWN_MEASUREMENT_0230 = ("自社実測（2026-12-25、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_CLICKHOUSE = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/clickhouse/")
+FLUENT_GREP = ("https://docs.fluentbit.io/manual/pipeline/"
+               "filters/grep")
+FLUENT_FORWARD_IN = ("https://docs.fluentbit.io/manual/"
+                     "data-pipeline/inputs/forward")
+FLUENT_BIGQUERY = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/bigquery")
+FLUENT_EXEC_IN = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/inputs/exec")
+
+
+def _split_list_prop(value):
+    if value is None:
+        return []
+    # List props arrive comma-joined from the mapping parser and
+    # as "['a', 'b']" from the fallback parser; strip both forms.
+    return [x.strip().strip("[]\"'") for x in
+            str(value).split(",") if x.strip("[]\"' ")]
+
+
+def _v069_v072_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "file":
+            includes = _split_list_prop(c.get("include"))
+            excludes = _split_list_prop(c.get("exclude"))
+            hit = [(e, i) for e in excludes for i in includes
+                   if _glob_superset(e, i)]
+            covered = {i for _, i in hit}
+            if includes and len(covered) >= len(includes):
+                f.append(Finding(
+                    "V069", "high",
+                    "file source の exclude が include を包含し"
+                    "対象ファイルが収集されない",
+                    "exclude " + hit[0][0] + " は include "
+                    + hit[0][1] + " の対象を全て含むため、"
+                    "一致するファイルは1つも監視されない"
+                    "（0.64.0 実測: 包含形では配送0件、"
+                    "exclude なし／無関係な exclude の対照"
+                    "では全行配送）。自己除外のつもりで"
+                    "広げすぎた形が典型で、validate は通り"
+                    "エラーなくゼロ件になる。",
+                    "exclude を自己ログ等の狭いパターンに"
+                    "絞るか、include 側を対象ファイルに"
+                    "限定する。",
+                    VECTOR_FILE + "（include / exclude）／"
+                    + OWN_MEASUREMENT_0230,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "journald":
+            def _unit(name):
+                n = name.strip().strip("\"'")
+                return n if "." in n else n + ".service"
+            inc = {_unit(x) for x in
+                   _split_list_prop(c.get("include_units"))}
+            exc = {_unit(x) for x in
+                   _split_list_prop(c.get("exclude_units"))}
+            both = sorted(inc & exc)
+            if both:
+                f.append(Finding(
+                    "V070", "medium",
+                    "journald の include_units と "
+                    "exclude_units が重なる（対象ユニットが"
+                    "収集されない）",
+                    "include_units と exclude_units の両方に "
+                    + ", ".join(both) + " がある。ドットなし"
+                    "の名前には .service が補われるため、"
+                    "api と api.service の表記違いも同一"
+                    "ユニットとして重なる。validate は通る"
+                    "（0.64.0 実測）が、除外側が勝ちその"
+                    "ユニットのログは収集されない。",
+                    "収集したいユニットは exclude_units から"
+                    "外す。除外が意図なら include_units から"
+                    "外して意図を明確にする。",
+                    VECTOR_JOURNALD + "（include_units / "
+                    "exclude_units）／" + OWN_MEASUREMENT_0230,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "clickhouse":
+            if _truthy(c.get("skip_unknown_fields") or ""):
+                f.append(Finding(
+                    "V071", "low",
+                    "clickhouse skip_unknown_fields で"
+                    "テーブルに無いフィールドが破棄される",
+                    "skip_unknown_fields=true は ClickHouse "
+                    "側でテーブルスキーマに無いフィールドを"
+                    "黙って捨てる（generate-schema の公式"
+                    "説明、validate 通過を 0.64.0 実測）。"
+                    "後から追加されたフィールドや改名された"
+                    "キーは配送成功のまま落ち、スキーマ変更"
+                    "の漏れに気づきにくい。",
+                    "フィールド追加時はテーブル側も同時に"
+                    "更新する運用にするか、未知フィールドで"
+                    "失敗させて気づける形に戻す。意図的なら"
+                    "抑制設定に理由を残す。",
+                    VECTOR_CLICKHOUSE
+                    + "（skip_unknown_fields）／"
+                    + OWN_MEASUREMENT_0230,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "loki":
+            has_labels = any(k == "labels" or
+                             k.startswith("labels.")
+                             for k in c.props)
+            if has_labels and _truthy(
+                    c.get("remove_label_fields") or ""):
+                f.append(Finding(
+                    "V072", "low",
+                    "loki remove_label_fields でラベル元"
+                    "フィールドが本文から消える",
+                    "remove_label_fields の既定は false だが、"
+                    "true にすると labels に使ったフィールド"
+                    "がイベント本文から削除される"
+                    "（generate-schema 既定値確認、validate "
+                    "通過を 0.64.0 実測）。level 等をラベル化"
+                    "しつつ本文でも検索したい場合に、本文側"
+                    "だけ静かに欠ける。",
+                    "本文にも残すなら remove_label_fields を"
+                    "外す（既定 false）。ラベル専用が意図なら"
+                    "抑制設定に理由を残す。",
+                    VECTOR_LOKI + "（remove_label_fields）／"
+                    + OWN_MEASUREMENT_0230,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f118_f123_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "filter" and name == "grep":
+            op = (c.get("logical_op") or "").strip().lower()
+            if op == "and":
+                conds = []
+                for entry in _prop_values(c, "regex"):
+                    parts = str(entry).strip().split(None, 1)
+                    if len(parts) == 2:
+                        conds.append((parts[0], parts[1].strip()))
+                hit = None
+                for i in range(len(conds)):
+                    for j in range(i + 1, len(conds)):
+                        if conds[i][0] != conds[j][0]:
+                            continue
+                        lits = []
+                        anchored = True
+                        ok = True
+                        for _, pat in (conds[i], conds[j]):
+                            body = pat
+                            if body.startswith("^"):
+                                body = body[1:]
+                            else:
+                                anchored = False
+                            if body.endswith("$"):
+                                body = body[:-1]
+                            else:
+                                anchored = False
+                            if not re.fullmatch(
+                                    r"[A-Za-z0-9_.\-]+", body):
+                                ok = False
+                                break
+                            lits.append(body)
+                        if not ok or lits[0] == lits[1]:
+                            continue
+                        if anchored:
+                            hit = (conds[i], conds[j], "high")
+                            break
+                        if lits[0] not in lits[1] and \
+                                lits[1] not in lits[0]:
+                            hit = (conds[i], conds[j], "medium")
+                            break
+                    if hit:
+                        break
+                if hit:
+                    (f1, p1), (f2, p2), sev = hit
+                    f.append(Finding(
+                        "F118", sev,
+                        "grep Logical_Op and で同一フィールドの"
+                        "排他的な Regex が矛盾する",
+                        f"Regex {f1} {p1} と Regex {f2} {p2} "
+                        "を Logical_Op and で結合すると、単一値"
+                        "フィールドでは両方を同時に満たせず、"
+                        "対象レコードが全て除外される"
+                        "（5.2.2 実測: and では配送0件、or と"
+                        "異フィールド and の対照では配送）。"
+                        "「error か warn」のつもりで and にした"
+                        "形が典型。",
+                        "どちらか一方でよいなら Logical_Op or "
+                        "にするか、Regex を1本の選択肢"
+                        "（^(error|warn)$ 等）にまとめる。",
+                        FLUENT_GREP + "（Logical_Op / Regex）／"
+                        + OWN_MEASUREMENT_0230,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "forward":
+            raw = c.get("buffer_max_size")
+            size = _parse_size_value(raw)
+            if size is not None and size < 65536 and \
+                    not _is_placeholder(raw):
+                f.append(Finding(
+                    "F119", "medium",
+                    "forward 入力 buffer_max_size が小さく"
+                    "受信チャンクが破棄される",
+                    f"buffer_max_size={raw}（{size}バイト）は"
+                    "既定 6,144,000 バイトに対して極端に"
+                    "小さい。5.2.2 実測では buffer_max_size="
+                    "100 で約500バイトのレコードが invalid "
+                    "frame 警告とともに破棄され配送0件、"
+                    "1M の対照では配送された。送信側は"
+                    "chunk 単位で送るため、通常のバッチでも"
+                    "上限を超えて静かに欠ける。",
+                    "buffer_max_size を既定級（数MB）に戻す"
+                    "か、送信側 chunk サイズより十分大きく"
+                    "する。",
+                    FLUENT_FORWARD_IN
+                    + "（buffer_max_size）／"
+                    + OWN_MEASUREMENT_0230,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "kafka":
+            keys = [k for k in ("message_key",
+                                "message_key_field")
+                    if (c.get(k) or "").strip().strip("\"'")
+                    not in ("", "default")]
+            if keys:
+                f.append(Finding(
+                    "F120", "low",
+                    "kafka " + "/".join(keys)
+                    + " で送信フィールドが絞られる",
+                    "message_key / message_key_field を"
+                    "指定すると、そのキーの値だけが Kafka "
+                    "メッセージ本文になる（公式ヘルプ明記、"
+                    "--dry-run 通過を 5.2.2 実測）。後から"
+                    "追加されたフィールド（kubernetes "
+                    "メタデータ等）や改名されたキーは黙って"
+                    "落ち、配送自体は成功する。",
+                    "全体送信に戻すか、送るべき内容がその"
+                    "キーに全て入っているか確認する。"
+                    "意図的な絞り込みなら抑制設定に理由を"
+                    "残す。",
+                    FLUENT_KAFKA
+                    + "（message_key / message_key_field）／"
+                    + OWN_MEASUREMENT_0230,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "bigquery":
+            if _truthy(c.get("skip_invalid_rows") or ""):
+                f.append(Finding(
+                    "F121", "medium",
+                    "bigquery skip_invalid_rows で不正行が"
+                    "破棄され成功扱いになる",
+                    "skip_invalid_rows の既定は false だが、"
+                    "true にすると BigQuery が受け付けない"
+                    "行だけを捨てて残りを成功として完了する"
+                    "（公式ヘルプ既定値確認、--dry-run 通過"
+                    "を 5.2.2 実測）。型不一致や必須列欠落の"
+                    "行が再送されず静かに欠ける。",
+                    "破棄より失敗で気づきたいなら "
+                    "skip_invalid_rows を外す。維持するなら"
+                    "BigQuery 側のエラー件数を監視し、抑制"
+                    "設定に理由を残す。",
+                    FLUENT_BIGQUERY
+                    + "（skip_invalid_rows）／"
+                    + OWN_MEASUREMENT_0230,
+                    FLUENT_APPLIES, c.label))
+            if _truthy(c.get("ignore_unknown_values") or ""):
+                f.append(Finding(
+                    "F121", "low",
+                    "bigquery ignore_unknown_values で"
+                    "未知フィールドが破棄される",
+                    "ignore_unknown_values の既定は false "
+                    "だが、true にするとテーブルスキーマに"
+                    "無いフィールドが黙って捨てられる"
+                    "（公式ヘルプ既定値確認、--dry-run 通過"
+                    "を 5.2.2 実測）。後から追加された"
+                    "フィールドや改名されたキーは配送成功の"
+                    "まま落ちる。",
+                    "フィールド追加時はテーブル側も同時に"
+                    "更新する運用にするか、未知フィールドで"
+                    "失敗させて気づける形に戻す。意図的なら"
+                    "抑制設定に理由を残す。",
+                    FLUENT_BIGQUERY
+                    + "（ignore_unknown_values）／"
+                    + OWN_MEASUREMENT_0230,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "loki":
+            removed = [x.strip().lstrip("$") for x in
+                       str(c.get("remove_keys") or "").split(",")
+                       if x.strip()]
+            body_keys = [k for k in removed
+                         if k in ("log", "message")]
+            if body_keys:
+                f.append(Finding(
+                    "F122", "medium",
+                    "loki remove_keys で本文フィールド "
+                    + "/".join(body_keys) + " が消える",
+                    "remove_keys に " + ", ".join(
+                        "$" + k for k in body_keys)
+                    + " を含めると、Loki へ送る本文から"
+                    "そのフィールドが削除される（5.2.2 実測: "
+                    "remove_keys $log では本文が level のみ"
+                    "で配送、HTTP 204）。ラベル化に伴う"
+                    "整理のつもりでも、本文検索の対象が"
+                    "静かに欠ける。",
+                    "本文に残すなら remove_keys から外す。"
+                    "ラベル専用が意図なら抑制設定に理由を"
+                    "残す。",
+                    FLUENT_LOKI + "（remove_keys）／"
+                    + OWN_MEASUREMENT_0230,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "exec":
+            raw = c.get("buf_size")
+            size = _parse_size_value(raw)
+            if size is not None and size < 4096 and \
+                    not _is_placeholder(raw):
+                f.append(Finding(
+                    "F123", "low",
+                    "exec 入力 buf_size が小さく長い行が"
+                    "分割される",
+                    f"buf_size={raw}（{size}バイト）は既定 "
+                    "4,096 バイト未満。5.2.2 実測では "
+                    "buf_size=10 で52文字の行が9文字ごとの"
+                    "レコードに分割され、100000 の対照では"
+                    "1行のまま配送された。スタックトレース"
+                    "等の長い行が断片化し、後段のパースや"
+                    "検索が静かに壊れる。",
+                    "buf_size を既定級（4KB以上、長い行が"
+                    "あるならそれ以上）に戻す。",
+                    FLUENT_EXEC_IN + "（buf_size）／"
+                    + OWN_MEASUREMENT_0230,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -8205,6 +8578,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f105_f109_findings(comps))
     f.extend(_f110_f113_findings(comps))
     f.extend(_f114_f117_findings(comps))
+    f.extend(_f118_f123_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -11760,7 +12134,7 @@ def expand_config_paths(paths):
         path = Path(raw)
         if path.is_dir():
             # Skip hidden entries below the given directory (e.g.
-            # .github/, .logpipe-audit.yaml), but not because an ancestor
+            # .github/, .logpipe_audit.yaml), but not because an ancestor
             # is hidden or the path is relative: auditing
             # ~/.config/vector or ../configs must find its files.
             found = []
