@@ -10,6 +10,29 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rules V051-V052 and Fluent Bit rules F078-F081
+  (all measured on the real binaries, Vector 0.64.0 /
+  Fluent Bit 5.2.2): V051 a `${VAR}` reference in a string
+  position is not expanded by default (env interpolation is
+  off by default since 0.57; without the launch flag,
+  credentials/endpoints are sent literally; credential
+  fields high, others medium). V052 file `read_from: end`
+  with `ignore_checkpoints: true` skips downtime lines on
+  every restart (medium; alone, a quiet file keeps an
+  empty checkpoint and keeps skipping, low). F078 syslog
+  output truncation at the 2048-byte default when
+  `syslog_maxsize` is unset/0 (low; <=512 medium). F079
+  es/opensearch `id_key` on a low-cardinality field
+  (`$level` etc.) collapses records onto one `_id`; after
+  the first, create accepts the 409 / index overwrites
+  (medium). F080 an unbalanced regex in a `modify`
+  condition passes `--dry-run` but crashes the process on
+  the first record (high). F081 a leftover `alter_size`
+  filter (`remove` deterministically deletes chunk tails,
+  medium; `add` injects synthetic records, low). Also
+  added `skills/logpipe-audit/SKILL.md`, an Agent Skill
+  wrapper so coding agents can discover and run the audit.
+
 - Fluent Bit rule F077: a tag reaching a `nats` output that is
   not a valid publish subject (space, `*`, `>`, empty segment,
   leading/trailing dot) drops the whole chunk with no retry

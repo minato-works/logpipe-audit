@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 51)]
-    + [f"F{i:03d}" for i in range(1, 78)]
+    [f"V{i:03d}" for i in range(1, 53)]
+    + [f"F{i:03d}" for i in range(1, 82)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -4141,6 +4141,336 @@ def _v050_findings(comps, global_ack: bool) -> list[Finding]:
     return f
 
 
+# --- 2026-12-24 13:30 session rules (V051/V052, F078-F081) ---
+# Measured on the real binaries (Vector 0.64.0 / Fluent Bit
+# 5.2.2): an http sink Authorization header "Bearer ${LOG_TOKEN}"
+# was sent literally with LOG_TOKEN set and no interpolation
+# flag (validate exit 0); with
+# --dangerously-allow-env-var-interpolation it was substituted.
+# file source read_from=end + ignore_checkpoints=true lost the
+# downtime line on every restart (live lines delivered 1/2/3,
+# downtime never); read_from=end alone lost downtime lines
+# while the file was quiet (0/0/0 across restarts, checkpoint
+# stays empty until a line is actually read) but recovered
+# them once a checkpoint existed (1/3/5); default delivered
+# downtime lines (3/4/5). Fluent Bit syslog output truncated a
+# 3000-char message to 2048 bytes total by default (2001 x's +
+# header), to 101 bytes with syslog_maxsize 100, 0 behaved as
+# the 2048 default, and 64KB delivered it whole; --dry-run
+# passes all of these. es output id_key $level sent _id=error
+# for 3 different records, the mock stored 1 and returned 409
+# for the rest, and Fluent Bit did not retry (3 sends total
+# with Retry_Limit 3); bare id_key level resolved the same.
+# modify filter Condition Key_Value_Matches with an unbalanced
+# regex "(error|warn" passed --dry-run and crashed on the first
+# record (exit -6, 0 delivered); the balanced form delivered.
+# alter_size remove 3 delivered 0 dummy records where the same
+# pipeline without it delivered every sample.
+OWN_MEASUREMENT_1330 = ("自社実測（2026-12-24、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_ENV_DOC = ("https://vector.dev/docs/reference/"
+                  "environment_variables/")
+FLUENT_SYSLOG = ("https://docs.fluentbit.io/manual/pipeline/"
+                 "outputs/syslog")
+FLUENT_MODIFY = ("https://docs.fluentbit.io/manual/pipeline/"
+                 "filters/modify")
+
+_ENV_REF = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)"
+                      r"(?::[-?+][^}]*)?\}")
+_V051_STRING_KEYS = (
+    "uri", "endpoint", "url", "host", "hostname", "address",
+    "password", "token", "secret", "api_key", "apikey",
+    "authorization", "username", "bucket", "index", "topic",
+    "brokers", "bootstrap_servers", "path", "region",
+    "access_key_id", "secret_access_key", "private_key",
+    "connection_string", "dsn")
+_V051_CREDENTIAL_KEYS = (
+    "password", "token", "secret", "api_key", "apikey",
+    "authorization", "access_key_id", "secret_access_key",
+    "private_key", "connection_string", "dsn")
+
+
+def _v051_v052_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        # V051: ${VAR} in a string position stays literal unless
+        # interpolation is enabled at launch (off by default
+        # since 0.57). Enum/bool positions are load errors and
+        # already downgraded to info by their own rules, so
+        # only string-ish keys are judged here. VRL source and
+        # condition strings are excluded: ${...} there can be
+        # an intentional literal/regex.
+        hits = []
+        credential = False
+        for k, v in c.props.items():
+            if not isinstance(v, str) or "${" not in v:
+                continue
+            leaf = k.rsplit(".", 1)[-1]
+            if leaf in ("source", "condition", "hooks.process",
+                        "hooks.init", "hooks.timer") or \
+                    k.startswith("hooks"):
+                continue
+            if leaf not in _V051_STRING_KEYS and \
+                    not k.startswith("request.headers") and \
+                    ".headers." not in k and \
+                    not k.startswith("auth."):
+                continue
+            m = _ENV_REF.search(v)
+            if m:
+                hits.append(f"{k}=${{{m.group(1)}}}")
+                if leaf in _V051_CREDENTIAL_KEYS or \
+                        leaf == "authorization":
+                    credential = True
+        if hits:
+            f.append(Finding(
+                "V051", "high" if credential else "medium",
+                "${VAR} は既定で展開されずリテラルのまま送られる",
+                "、".join(sorted(set(hits))) + " を含む。Vector の"
+                "環境変数補間は 0.57 以降既定で無効で、起動時に"
+                "--dangerously-allow-env-var-interpolation（または"
+                "VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true）"
+                "が無ければ文字列位置の ${VAR} はそのままの文字列"
+                "として使われる（0.64.0 実測: Authorization "
+                "ヘッダが Bearer ${LOG_TOKEN} のまま送信され、"
+                "validate は終了コード0）。認証情報・接続先なら"
+                "401/接続失敗が続き、リトライ枯渇でバッチが"
+                "捨てられる。起動フラグは設定ファイルからは"
+                "見えないため、フラグ無し前提の指摘である。",
+                "起動フラグで補間を有効化しているか確認する。"
+                "有効化していないなら secret 管理（env secret / "
+                "file secret）へ移すか、envsubst 等の前処理を"
+                "明示する。",
+                VECTOR_ENV_DOC + "／" + OWN_MEASUREMENT_1330,
+                "Vector 0.57-0.64（実測 0.64.0）", c.label))
+        # V052: read_from=end seeks to EOF; with checkpoints
+        # ignored that happens on every restart, and even
+        # without it a quiet file keeps an empty checkpoint so
+        # downtime lines are skipped restart after restart
+        # until a live line establishes a checkpoint.
+        if c.kind == "source" and \
+                (c.get("type") or "").lower() == "file":
+            read_from = (c.get("read_from") or "").strip().lower()
+            ignore = c.get("ignore_checkpoints")
+            if read_from == "end" and _truthy(ignore or ""):
+                f.append(Finding(
+                    "V052", "medium",
+                    "read_from=end + ignore_checkpoints で停止中の"
+                    "行が毎回捨てられる",
+                    "ignore_checkpoints=true ではチェックポイントを"
+                    "読まないため、再起動のたびに read_from=end が"
+                    "ファイル末尾へシークし、停止中（デプロイ・"
+                    "クラッシュ・ノードドレイン）に書かれた行は"
+                    "永久に読まれない（0.64.0 実測: 稼働中の行は"
+                    "届くが停止中の行は3回の再起動とも0件）。"
+                    "エラーは出ず、チェックポイントだけが先へ進む。",
+                    "停止中の行も要るなら ignore_checkpoints を"
+                    "外す（既定 false）。末尾だけ追う意図なら"
+                    "その旨を明記し、欠落を許容できるか確認する。",
+                    VECTOR_FILE + "（read_from / "
+                    "ignore_checkpoints）／" + OWN_MEASUREMENT_1330,
+                    VECTOR_APPLIES, c.label))
+            elif read_from == "end":
+                f.append(Finding(
+                    "V052", "low",
+                    "read_from=end は静かなファイルで停止中の行を"
+                    "捨て続ける",
+                    "read_from=end は初回発見時に末尾へシークする。"
+                    "1行も読まないうちはチェックポイントが空の"
+                    "ままなので、静かなファイルでは再起動のたびに"
+                    "再び末尾へシークし、停止中の行が捨てられ"
+                    "続ける（0.64.0 実測: 停止中の行は3回の"
+                    "再起動とも0件。稼働中に行を読んでチェック"
+                    "ポイントができれば停止中の行も回収された）。"
+                    "初回デプロイ前の既存行も読まれない。",
+                    "既存行・停止中の行が要るなら read_from を"
+                    "beginning（既定）に戻す。末尾追尾が意図なら"
+                    "静かなファイルでの再起動欠落を許容できるか"
+                    "確認する。",
+                    VECTOR_FILE + "（read_from）／"
+                    + OWN_MEASUREMENT_1330,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+_F079_LOW_CARDINALITY = {
+    "level", "severity", "host", "hostname", "namespace",
+    "namespace_name", "service", "app", "stream", "tag", "env",
+    "environment", "region", "container", "container_name",
+    "pod", "pod_name", "logger", "source", "status",
+    "status_code", "method", "facility", "priority", "type",
+    "kind", "component", "node", "node_name", "cluster",
+    "datacenter", "zone", "version", "name"}
+_F079_UNIQUE_HINTS = ("id", "uuid", "guid", "hash",
+                      "fingerprint", "request", "trace",
+                      "event", "seq", "offset", "key")
+
+
+def _regex_unbalanced(pattern: str) -> bool:
+    depth = {"(": 0, "[": 0}
+    pairs = {")": "(", "]": "["}
+    i = 0
+    in_class = False
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            if i > len(pattern):
+                return True
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            depth["["] += 1
+        elif ch == "]" and in_class:
+            in_class = False
+            depth["["] -= 1
+        elif not in_class and ch == "(":
+            depth["("] += 1
+        elif not in_class and ch == ")":
+            depth["("] -= 1
+            if depth["("] < 0:
+                return True
+        i += 1
+    return depth["("] != 0 or depth["["] != 0 or \
+        pattern.endswith("\\")
+
+
+def _f078_f081_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").lower()
+        if c.kind == "output" and name == "syslog":
+            raw = c.get("syslog_maxsize")
+            size = _parse_size_value(raw) if raw is not None \
+                else None
+            if raw is None or size == 0:
+                f.append(Finding(
+                    "F078", "low",
+                    "syslog 出力は既定で2048バイトに切り捨てられる",
+                    "syslog_maxsize 未指定（0も同じ）は既定2048"
+                    "バイトで、超過分は分割も再送もされず末尾が"
+                    "切り捨てられる（5.2.2 実測: 3000文字の"
+                    "メッセージが合計2049バイトで届き、--dry-run "
+                    "は通る）。スタックトレースやJSONログでは"
+                    "容易に超え、肝心の末尾が静かに消える。",
+                    "受信側が受け付けるなら syslog_maxsize を"
+                    "64KB 等へ上げる。短文専用と割り切るなら"
+                    "切り捨てを許容できるか確認する。",
+                    FLUENT_SYSLOG + "（syslog_maxsize）／"
+                    + OWN_MEASUREMENT_1330,
+                    FLUENT_APPLIES, c.label))
+            elif size is not None and 0 < size <= 2048:
+                f.append(Finding(
+                    "F078",
+                    "medium" if size <= 512 else "low",
+                    "syslog_maxsize が小さく末尾が切り捨てられる",
+                    f"syslog_maxsize={raw}（{int(size)}バイト）。"
+                    "超過分は分割も再送もされず末尾が切り捨て"
+                    "られる（5.2.2 実測: 100指定で3000文字が"
+                    "101バイトに、既定2048でも切り捨て）。"
+                    "コピペ由来の1024/2048指定ではスタック"
+                    "トレースやJSONログの末尾が静かに消える。",
+                    "受信側が受け付けるなら syslog_maxsize を"
+                    "64KB 等へ上げる。",
+                    FLUENT_SYSLOG + "（syslog_maxsize）／"
+                    + OWN_MEASUREMENT_1330,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name in ("es", "opensearch"):
+            id_key = (c.get("id_key") or "").strip()
+            if id_key and not _is_placeholder(id_key):
+                terminal = re.split(r"[\[\].'\"$ ]+", id_key)
+                terminal = [t for t in terminal if t]
+                leaf = terminal[-1].lower() if terminal else ""
+                if leaf in _F079_LOW_CARDINALITY and not any(
+                        h in leaf for h in _F079_UNIQUE_HINTS):
+                    op = (c.get("write_operation") or "create") \
+                        .strip().lower()
+                    f.append(Finding(
+                        "F079", "medium",
+                        "id_key が低カーディナリティ項目で同一 _id "
+                        "に潰れる",
+                        f"id_key={id_key} はレコードの {leaf} の値を"
+                        "そのまま _id にする。write_operation="
+                        f"{op} では同じ _id の2件目以降が"
+                        "（create なら409で受理扱い、index なら"
+                        "上書き）静かに捨てられる（5.2.2 実測: "
+                        "level=error の異なる3件が _id=error で"
+                        "送られ、保存は1件、Retry_Limit 3でも"
+                        "再送なし）。level/host/namespace のような"
+                        "項目は一意IDではない。",
+                        "id_key には event_id / uuid 等の一意な"
+                        "項目を指定するか、id_key 自体を外して"
+                        "自動採番に戻す。重複排除が意図なら"
+                        "その旨を明記する。",
+                        FLUENT_ES + "（id_key / write_operation）／"
+                        + OWN_MEASUREMENT_1330,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "filter" and name == "modify":
+            conds = []
+            for k, v in c.props.items():
+                if k == "condition" or \
+                        k.startswith("condition."):
+                    conds.append(str(v))
+            for cond in conds:
+                m = re.search(
+                    r"(?i)(?:key_value_matches|"
+                    r"key_value_does_not_match|key_matches|"
+                    r"matching_keys|key_value_match)\s+"
+                    r"(?:\S+\s+)?(.+)$", cond.strip())
+                if not m:
+                    continue
+                pattern = m.group(1).strip().strip("\"'")
+                if pattern and _regex_unbalanced(pattern):
+                    f.append(Finding(
+                        "F080", "high",
+                        "modify 条件の正規表現が壊れており初回"
+                        "レコードで落ちる",
+                        f"Condition の正規表現 {pattern!r} は括弧・"
+                        "角括弧が未バランス（または末尾が単独の"
+                        "バックスラッシュ）。--dry-run は通るが、"
+                        "最初のレコード処理時にプロセスが落ちる"
+                        "（5.2.2 実測: (error|warn で終了コード"
+                        "-6、配送0件。閉じ括弧を補うと正常配送）。"
+                        "設定検証では捕まらず、本番投入直後に"
+                        "全ログが止まる形になる。",
+                        "正規表現の括弧・角括弧を閉じ、実レコード"
+                        "を1件流して落ちないことを確認する。",
+                        FLUENT_MODIFY + "（Condition）／"
+                        + OWN_MEASUREMENT_1330,
+                        FLUENT_APPLIES, c.label))
+                    break
+        if c.kind == "filter" and name == "alter_size":
+            remove = _to_float(c.get("remove"))
+            add = _to_float(c.get("add"))
+            if remove is not None and remove > 0:
+                f.append(Finding(
+                    "F081", "medium",
+                    "alter_size remove がチャンク末尾を決定的に消す",
+                    f"alter_size remove={c.get('remove')} は"
+                    "チャンクごとに末尾のレコードを差し引く"
+                    "テスト用フィルタで、通常の本番パイプライン"
+                    "に置く理由はない（5.2.2 実測: remove 3 で"
+                    "dummy レコードの配送が0件、フィルタ無しでは"
+                    "全件配送）。負荷試験設定の残留だと、流量に"
+                    "よらず一定割合が静かに欠ける。",
+                    "本番設定から alter_size フィルタを外す。"
+                    "試験用なら試験タグだけに Match を絞る。",
+                    OWN_MEASUREMENT_1330,
+                    FLUENT_APPLIES, c.label))
+            elif add is not None and add > 0:
+                f.append(Finding(
+                    "F081", "low",
+                    "alter_size add が合成レコードを混入させる",
+                    f"alter_size add={c.get('add')} はチャンクに"
+                    "合成レコードを追加するテスト用フィルタで、"
+                    "下流では重複・水増しとして見える。通常の"
+                    "本番パイプラインに置く理由はない。",
+                    "本番設定から alter_size フィルタを外す。"
+                    "試験用なら試験タグだけに Match を絞る。",
+                    OWN_MEASUREMENT_1330,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_vector_components(comps, global_ack: bool,
                              global_ack_bool: bool = False,
                              wildcard_relaxed: bool = False) -> list[Finding]:
@@ -4187,6 +4517,7 @@ def _audit_vector_components(comps, global_ack: bool,
                          "global の acknowledgements = true/false は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object、2026-12-23 実測）。アップグレードでパイプライン自体が起動しなくなる。",
                          "acknowledgements.enabled = true/false のオブジェクト形式に書き換える。単に削除すると配送確認の意図が消える。",
                          OWN_MEASUREMENT_064, "Vector 0.64（実測）", "acknowledgements"))
+    f.extend(_v051_v052_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -5244,6 +5575,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "アンカー定義を追加するか、参照を実値に書き換えてから"
                 "再監査する。",
                 OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）", c.label))
+    f.extend(_f078_f081_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

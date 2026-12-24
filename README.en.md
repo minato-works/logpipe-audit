@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (127 + G001/G002)
+## Rules (133 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -376,7 +376,16 @@ V050 lua transform breaks acknowledgements (ack-capable source ->
 lua -> ack-enabled sink: events count as acknowledged on reaching
 lua; measured on 0.64.0, the file checkpoint advanced to EOF
 behind a hanging sink while validate stayed silent; medium;
-remap/reduce preserve ack state and are exempt).
+remap/reduce preserve ack state and are exempt) /
+V051 `${VAR}` in a string position is not expanded by default
+(env interpolation is off by default since 0.57; without the
+launch flag credentials/endpoints are sent literally and
+401/connect failures persist, measured on 0.64.0; credential
+fields high, others medium) /
+V052 `read_from: end` (with `ignore_checkpoints: true` downtime
+lines are skipped on every restart, medium; alone, a quiet
+file keeps an empty checkpoint and keeps skipping downtime
+lines, low; measured on 0.64.0).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -628,7 +637,20 @@ F077 tag reaching a `nats` output is not a valid subject
 with no retry, measured on 5.2.2, medium;
 `invalid_subject_action encode` avoids it, any value other
 than reject/encode fails plugin init at startup, high; a
-tail `*` expansion is exempt).
+tail `*` expansion is exempt) /
+F078 syslog output truncation (`syslog_maxsize` unset/0 is the
+2048-byte default and the tail is cut, low; <=512 medium;
+measured on 5.2.2) /
+F079 es/opensearch `id_key` on a low-cardinality field
+(`$level` etc. collapses onto one `_id`; create accepts the
+409, index overwrites, so records after the first vanish,
+medium; measured on 5.2.2) /
+F080 unbalanced regex in a `modify` condition (`--dry-run`
+passes but the process crashes on the first record, high;
+measured on 5.2.2) /
+F081 leftover `alter_size` filter (`remove` deterministically
+deletes chunk tails, medium; `add` injects synthetic records,
+low; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

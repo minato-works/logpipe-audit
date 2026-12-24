@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（127件＋G001/G002）
+## ルール（133件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -282,7 +282,13 @@ pulsar 等の対応 source は対象外） /
 V050 lua transform で ack が途切れる（ack 対応 source→lua→ack 有効
 sink で、イベントは lua 到達時点で acknowledged 扱い。応答しない
 sink の背後でも file チェックポイントが全量進むことを0.64.0実測、
-validate は無警告。medium。remap/reduce は ack を保持し対象外）
+validate は無警告。medium。remap/reduce は ack を保持し対象外） /
+V051 文字列位置の ${VAR} は既定で展開されない（環境変数補間は0.57以降
+既定無効で、起動フラグが無ければ認証情報・接続先がリテラルのまま送られ
+401/接続失敗が続く。0.64.0実測、認証情報 high、他 medium） /
+V052 read_from=end（ignore_checkpoints 併用で停止中の行が毎回の再起動で
+捨てられる、medium。単体でも静かなファイルではチェックポイントが空のまま
+停止中の行を捨て続ける、low。0.64.0実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -496,7 +502,16 @@ rewrite_tag 併用時は抑制） /
 F077 nats 出力に届くタグが有効な subject でない（空白・*・>・
 空セグメント等は chunk ごと破棄されリトライなし、5.2.2実測、
 medium。invalid_subject_action encode で回避可、reject/encode
-以外の値は起動時初期化失敗で high。tail の * 展開は対象外）
+以外の値は起動時初期化失敗で high。tail の * 展開は対象外） /
+F078 syslog 出力の切り捨て（syslog_maxsize 未指定・0は既定2048バイトで
+末尾が切り捨てられる、low。512以下 medium。5.2.2実測） /
+F079 es/opensearch の id_key が低カーディナリティ項目（$level 等は
+同一 _id に潰れ、create の409受理・index の上書きで2件目以降が消える、
+medium。5.2.2実測） /
+F080 modify 条件の正規表現が未バランス（--dry-run は通るが初回レコードで
+プロセスが落ちる、high。5.2.2実測） /
+F081 alter_size フィルタの残留（remove はチャンク末尾を決定的に消す
+medium、add は合成レコード混入 low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

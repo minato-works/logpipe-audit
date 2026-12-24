@@ -5756,3 +5756,122 @@ class NatsInvalidSubjectTest(unittest.TestCase):
         self.assertEqual(
             self._sev(self._fb("app bad", match="other.*"), "F077"),
             [])
+
+
+class Session1330RulesTest(unittest.TestCase):
+    """V051/V052/F078-F081, measured 2026-12-24 on the real
+    binaries (Vector 0.64.0 / Fluent Bit 5.2.2). See the
+    measurement comment above _v051_v052_findings.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def test_v051_env_ref_in_credential_high_uri_medium(self):
+        cfg = (
+            "sources:\n  in:\n    type: demo_logs\n"
+            "sinks:\n  out:\n    type: http\n    inputs: [in]\n"
+            "    uri: http://127.0.0.1:9000/\n"
+            "    encoding:\n      codec: json\n"
+            "    request:\n      headers:\n"
+            "        Authorization: \"Bearer ${LOG_TOKEN}\"\n")
+        self.assertEqual(self._sev(self._vec(cfg), "V051"),
+                         ["high"])
+        cfg_uri = cfg.replace(
+            "uri: http://127.0.0.1:9000/",
+            "uri: \"https://${LOG_HOST}/ingest\"").replace(
+            "        Authorization: \"Bearer ${LOG_TOKEN}\"\n",
+            "        X-Test: ok\n")
+        self.assertEqual(self._sev(self._vec(cfg_uri), "V051"),
+                         ["medium"])
+
+    def test_v051_no_env_ref_no_finding(self):
+        cfg = (
+            "sources:\n  in:\n    type: demo_logs\n"
+            "sinks:\n  out:\n    type: http\n    inputs: [in]\n"
+            "    uri: http://127.0.0.1:9000/\n"
+            "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg), "V051"), [])
+
+    def test_v052_ignore_checkpoints_read_end_medium(self):
+        cfg = (
+            "sources:\n  in:\n    type: file\n"
+            "    include: [\"/var/log/app.log\"]\n"
+            "    ignore_checkpoints: true\n"
+            "    read_from: end\n"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [in]\n    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(cfg), "V052"),
+                         ["medium"])
+        self.assertEqual(
+            self._sev(self._vec(cfg.replace(
+                "    ignore_checkpoints: true\n", "")), "V052"),
+            ["low"])
+        self.assertEqual(
+            self._sev(self._vec(cfg.replace(
+                "read_from: end", "read_from: beginning")),
+                "V052"), [])
+
+    def test_f078_syslog_maxsize(self):
+        base = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name syslog\n    Match *\n"
+                "    Host 127.0.0.1\n")
+        self.assertEqual(self._sev(self._fb(base), "F078"),
+                         ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base + "    syslog_maxsize 100\n"),
+                      "F078"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(base + "    syslog_maxsize 2048\n"),
+                      "F078"), ["low"])
+        self.assertEqual(
+            self._sev(self._fb(base + "    syslog_maxsize 64KB\n"),
+                      "F078"), [])
+
+    def test_f079_es_id_key_low_cardinality(self):
+        base = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[OUTPUT]\n    Name es\n    Match *\n"
+                "    Host 127.0.0.1\n    Index app-logs\n")
+        self.assertEqual(
+            self._sev(self._fb(base + "    id_key $level\n"),
+                      "F079"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(
+                base + "    id_key $kubernetes['namespace_name']\n"),
+                "F079"), ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(base + "    id_key $event_id\n"),
+                      "F079"), [])
+        self.assertEqual(self._sev(self._fb(base), "F079"), [])
+
+    def test_f080_modify_broken_regex_high(self):
+        base = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[FILTER]\n    Name modify\n    Match *\n"
+                "    Condition Key_Value_Matches level %s\n"
+                "    Add alert true\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            self._sev(self._fb(base % "(error|warn"), "F080"),
+            ["high"])
+        self.assertEqual(
+            self._sev(self._fb(base % "(error|warn)"), "F080"),
+            [])
+
+    def test_f081_alter_size(self):
+        base = ("[INPUT]\n    Name dummy\n    Tag app\n"
+                "[FILTER]\n    Name alter_size\n    Match *\n"
+                "    %s\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(
+            self._sev(self._fb(base % "remove 3"), "F081"),
+            ["medium"])
+        self.assertEqual(
+            self._sev(self._fb(base % "add 2"), "F081"), ["low"])
