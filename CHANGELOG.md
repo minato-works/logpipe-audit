@@ -10,6 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rules F105-F109 and Vector rules V058-V059
+  (measured on the real Fluent Bit 5.2.2 / Vector 0.64.0
+  binaries; 168 rules total): F105
+  `storage.backlog.mem_limit` 0 means chunks left from the
+  previous run are never delivered (medium; non-numeric
+  becomes unlimited, tiny values drain serially, low). F106
+  invalid `storage.checksum` silently means off (low). F107
+  invalid SERVICE `storage.type` is warn-only and treated as
+  memory even with `storage.inherit on` (medium). F108
+  invalid or tiny `storage.rejected.limit` skips the DLQ copy
+  even with `storage.keep.rejected on` (medium/low). F109
+  `record_modifier` allowlist without a body key delivers
+  records with the body stripped (low). V058 Parquet
+  `batch_encoding` with `schema_mode` relaxed (the default)
+  silently drops fields outside the schema (low). V059
+  top-level `compression` alongside `batch_encoding` is
+  bypassed (info). F103 corrected: a negative
+  `storage.max_chunks_up` disables the cap instead of
+  falling back to 128.
+
 - Fluent Bit rules F101-F104 and a wider V056 confinement
   field set (measured on the real Fluent Bit 5.2.2 /
   Vector 0.64.0 binaries; 161 rules total): F101 SERVICE

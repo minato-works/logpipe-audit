@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (161 + G001/G002)
+## Rules (168 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -412,7 +412,12 @@ values and ES `data_stream.dataset` are exempt, `file` accepts
 on 0.64.0) /
 V057 `dangerously_allow_unconfined_template_resolution` enabled
 (disables both startup and runtime confinement for the whole sink,
-low; measured on 0.64.0).
+low; measured on 0.64.0) /
+V058 Parquet `batch_encoding` with `schema_mode` relaxed (the
+default; fields outside the schema are silently dropped, low;
+official docs + validate measured on 0.64.0) /
+V059 top-level `compression` alongside `batch_encoding` (bypassed,
+so it does nothing, info; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -753,11 +758,23 @@ F102 `storage.delete_irrecoverable_chunks` enabled (corrupt
 chunks are deleted at startup, removing recovery/forensic
 material, low; measured on 5.2.2) /
 F103 invalid `storage.max_chunks_up` (0 or non-numeric silently
-falls back to the default 128, so the cap does nothing, low;
-measured on 5.2.2) /
+falls back to the default 128, so the cap does nothing; a negative
+value disables the cap, low; measured on 5.2.2) /
 F104 no DLQ for retry-exhausted chunks (filesystem + finite
 `Retry_Limit` without `storage.keep.rejected` deletes exhausted
-chunks with no copy left, info; measured on 5.2.2).
+chunks with no copy left, info; measured on 5.2.2) /
+F105 `storage.backlog.mem_limit` 0 / tiny / non-numeric (0 means
+chunks left from the previous run are never delivered, medium;
+non-numeric becomes unlimited, low; measured on 5.2.2) /
+F106 invalid `storage.checksum` (a typo silently means off, low;
+measured on 5.2.2) /
+F107 invalid SERVICE `storage.type` (warn only, treated as memory
+even with `storage.inherit on`, medium; measured on 5.2.2) /
+F108 invalid or tiny `storage.rejected.limit` (DLQ copy is skipped
+even with `storage.keep.rejected on`, medium/low; measured on
+5.2.2) /
+F109 `record_modifier` allowlist without a body key (records are
+delivered with the body stripped, low; measured on 5.2.2).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

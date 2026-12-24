@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 58)]
-    + [f"F{i:03d}" for i in range(1, 105)]
+    [f"V{i:03d}" for i in range(1, 60)]
+    + [f"F{i:03d}" for i in range(1, 110)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5965,6 +5965,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v051_v052_findings(comps))
     f.extend(_v053_v055_findings(comps))
     f.extend(_v056_v057_findings(comps))
+    f.extend(_v058_v059_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -7106,10 +7107,28 @@ def _f101_f104_findings(comps) -> list[Finding]:
         raw = str(mcu).strip().strip("\"'")
         try:
             val = int(raw)
-            dead = val <= 0
+            dead = val == 0
         except ValueError:
+            val = None
             dead = True
-        if dead:
+        if val is not None and val < 0:
+            # Measured 2026-12-24: -1 is honoured as-is in the
+            # startup log (max_chunks_up=-1), i.e. the cap is
+            # effectively disabled, not a fallback to 128.
+            f.append(Finding(
+                "F103", "low",
+                "storage.max_chunks_up が負数（上限が実質無効）",
+                f"storage.max_chunks_up={raw} は既定128への"
+                "フォールバックではなく、そのまま効く（5.2.2 "
+                "実測: 起動ログ max_chunks_up=-1）。メモリに"
+                "上がるチャンク数の上限が実質無効になり、"
+                "backlog が大きい再起動時にメモリを圧迫する。",
+                "上限を絞る意図なら 1 以上の整数にする。"
+                "無制限でよい設計なら抑制設定に理由を残す。",
+                FLUENT_BUFFERING + "（storage.max_chunks_up）／"
+                + OWN_MEASUREMENT_2230,
+                FLUENT_APPLIES, service.label))
+        elif dead:
             f.append(Finding(
                 "F103", "low",
                 "storage.max_chunks_up が無効値で既定128に"
@@ -7169,6 +7188,294 @@ def _f101_f104_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-24 23:30 session rules (F105-F109, V058-V059) ---
+# Measured on Fluent Bit 5.2.2 / Vector 0.64.0:
+# - F105: storage.backlog.mem_limit 0 -> queue memory limit 0b;
+#   pre-existing filesystem chunks are registered but never
+#   queued/delivered (0/20 delivered, fresh input flowed);
+#   5M control delivered 20/20. Non-numeric "abc" -> queue
+#   memory limit inf(null): the intended cap becomes unlimited.
+#   1 -> 1b honoured.
+# - F106: storage.checksum abc -> checksum=off in startup log,
+#   no warning, --dry-run passes; "on" -> checksum=on.
+# - F107: SERVICE storage.type bogus + storage.inherit on ->
+#   warn "invalid global storage type 'bogus', using default
+#   'memory'" and inputs run memory. (INPUT-level bogus is a
+#   startup error, so only the SERVICE line is silent.)
+# - F108: storage.keep.rejected on + storage.rejected.limit
+#   10K with a ~120KB chunk -> "DLQ size limit exceeded ...
+#   rejected chunk copy skipped", 0 files; 100M quarantined.
+#   abc / 0 -> "invalid DLQ size limit" at reject time and the
+#   copy is skipped. The DLQ the operator enabled saves nothing.
+# - F109: record_modifier Allowlist_key level delivered
+#   {"level":"info"} with the log body gone; allowlist matching
+#   no field delivered 0 records. Counts can look normal while
+#   the body is gone.
+# - V058/V059: aws_s3 batch_encoding parquet validates on
+#   0.64.0 with schema_mode unset (relaxed default: extra fields
+#   silently dropped per official docs) and with compression:
+#   gzip alongside (docs: top-level compression is bypassed
+#   when batch_encoding is used). Bogus schema_mode is a load
+#   error, so only the silent defaults are flagged.
+OWN_MEASUREMENT_2330B = ("自社実測（2026-12-24、Fluent Bit 5.2.2 / "
+                         "Vector 0.64.0 実バイナリ再現）")
+VECTOR_S3 = "https://vector.dev/docs/reference/configuration/sinks/aws_s3/"
+
+
+def _f105_f109_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    service = next((c for c in comps if c.kind == "service"),
+                   None)
+    inputs = [c for c in comps if c.kind == "input"]
+    if service is not None:
+        has_fs = any((c.get("storage.type") or "").strip().lower()
+                     == "filesystem" for c in inputs) or \
+            (service.get("storage.type") or "").strip().lower() \
+            == "filesystem"
+        # F105: backlog.mem_limit 0 / tiny / non-numeric.
+        raw = service.get("storage.backlog.mem_limit")
+        if raw is not None and not _is_placeholder(raw):
+            val = _parse_size_value(str(raw).strip().strip("\"'"))
+            if val is None:
+                f.append(Finding(
+                    "F105", "low",
+                    "storage.backlog.mem_limit が無効値で無制限化",
+                    f"storage.backlog.mem_limit={raw} は数値として"
+                    "読めず、上限が無制限になる（5.2.2 実測: "
+                    "queue memory limit: inf(null)、警告なし、"
+                    "--dry-run 通過）。絞ったつもりでも再起動時の"
+                    "backlog 昇格でメモリを圧迫しうる。",
+                    "5M のようなサイズ表記にする。既定（5M）で"
+                    "よいなら行自体を消す。",
+                    FLUENT_BUFFERING
+                    + "（storage.backlog.mem_limit）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+            elif val == 0:
+                f.append(Finding(
+                    "F105", "medium" if has_fs else "info",
+                    "storage.backlog.mem_limit 0（backlog が"
+                    "配送されない）",
+                    "storage.backlog.mem_limit 0 では、前回実行の"
+                    "未配送 filesystem チャンクは登録されるだけで"
+                    "メモリへ昇格せず、一切配送されない（5.2.2 "
+                    "実測: 既存20件中0件配送、新規入力は通常配送。"
+                    "5M では20件全て配送）。障害復旧・再起動の"
+                    "たびに滞留分だけが静かに取り残される。",
+                    "既定の 5M 以上にする。意図的に backlog 配送を"
+                    "止める運用なら抑制設定に理由を残す。",
+                    FLUENT_BUFFERING
+                    + "（storage.backlog.mem_limit）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+            elif val < 256 * 1024:
+                f.append(Finding(
+                    "F105", "low",
+                    "storage.backlog.mem_limit が極小"
+                    "（backlog 回復が極端に遅い）",
+                    f"storage.backlog.mem_limit={raw} はチャンク"
+                    "1個分（平均約2MB）よりはるかに小さい。"
+                    "backlog チャンクは1個ずつ昇格・配送の直列"
+                    "ドレインになり、再起動後の回復が極端に"
+                    "遅くなる（0 では全く配送されないことを"
+                    "5.2.2 で実測）。",
+                    "既定の 5M 以上を目安にする。メモリ制約で"
+                    "絞る場合もチャンクサイズより大きくする。",
+                    FLUENT_BUFFERING
+                    + "（storage.backlog.mem_limit）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+        # F106: storage.checksum invalid value -> off.
+        raw = service.get("storage.checksum")
+        if raw is not None and not _is_placeholder(raw):
+            v = str(raw).strip().strip("\"'").lower()
+            if v not in ("on", "off", "true", "false", "yes",
+                         "no", "1", "0"):
+                f.append(Finding(
+                    "F106", "low",
+                    "storage.checksum が無効値で off 扱い",
+                    f"storage.checksum={raw} は有効な真偽値では"
+                    "なく、checksum=off として起動する（5.2.2 "
+                    "実測: abc で起動ログ checksum=off、警告なし、"
+                    "--dry-run 通過。on では checksum=on）。"
+                    "整合性検査を有効化したつもりでも、化けた"
+                    "チャンクを検出できない。",
+                    "on / off のどちらかを正確に書く。起動ログの "
+                    "checksum= 行で実効値を確認すること。",
+                    FLUENT_BUFFERING + "（storage.checksum）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+        # F107: SERVICE storage.type invalid -> memory default.
+        raw = service.get("storage.type")
+        if raw is not None and not _is_placeholder(raw):
+            v = str(raw).strip().strip("\"'").lower()
+            if v and v not in ("memory", "filesystem", "memrb"):
+                f.append(Finding(
+                    "F107", "medium",
+                    "SERVICE の storage.type が無効値で memory "
+                    "扱い",
+                    f"SERVICE の storage.type={raw} は無効値で、"
+                    "既定の memory として扱われる（5.2.2 実測: "
+                    "invalid global storage type の warn のみで"
+                    "起動し、storage.inherit on でも入力は "
+                    "memory のまま）。INPUT 側の無効値は起動"
+                    "エラーになるが、SERVICE 側は静かに"
+                    "メモリバッファへ倒れるため、"
+                    "filesystem 化したつもりで再起動・OOM 時に"
+                    "滞留分が消える。",
+                    "filesystem / memory / memrb のどれかを正確に"
+                    "書く。起動ログの storage_strategy 行で"
+                    "実効値を確認すること。",
+                    FLUENT_BUFFERING + "（storage.type）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+        # F108: rejected.limit invalid / tiny with DLQ enabled.
+        keep = service.get("storage.keep.rejected")
+        raw = service.get("storage.rejected.limit")
+        if (keep is not None and _truthy(keep)
+                and raw is not None
+                and not _is_placeholder(raw)):
+            val = _parse_size_value(str(raw).strip().strip("\"'"))
+            if val is None or val == 0:
+                f.append(Finding(
+                    "F108", "medium",
+                    "storage.rejected.limit が無効値で DLQ が"
+                    "何も保存しない",
+                    f"storage.keep.rejected on でも "
+                    f"storage.rejected.limit={raw} は無効値で、"
+                    "リトライ枯渇時に invalid DLQ size limit の "
+                    "warn とともに隔離コピーがスキップされる"
+                    "（5.2.2 実測: abc でも 0 でも rejected "
+                    "配下にファイルは残らなかった）。DLQ を"
+                    "有効化したつもりで救済が無い。",
+                    "100M のようなサイズ表記にする。DLQ の"
+                    "容量管理が不要なら行自体を消す。",
+                    FLUENT_BUFFERING
+                    + "（storage.rejected.limit）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+            elif val < 1024 * 1024:
+                f.append(Finding(
+                    "F108", "low",
+                    "storage.rejected.limit が極小（DLQ が"
+                    "チャンクを保存できない）",
+                    f"storage.rejected.limit={raw} はチャンク"
+                    "1個分（平均約2MB）未満で、最初の rejected "
+                    "チャンクから上限超過でコピーがスキップ"
+                    "されうる（5.2.2 実測: 10K 制限に約120KB の"
+                    "チャンクで DLQ size limit exceeded、保存"
+                    "0件。100M では隔離保存された）。古いものの"
+                    "追い出しではなく、新規保存の拒否である点に"
+                    "注意。",
+                    "チャンク数個分（10M 以上を目安）にする。"
+                    "小さいレコード専用で意図的なら抑制設定に"
+                    "理由を残す。",
+                    FLUENT_BUFFERING
+                    + "（storage.rejected.limit）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, service.label))
+    # F109: record_modifier allowlist without a body key.
+    body_keys = {"log", "message", "msg", "event",
+                 "original_message", "text", "body"}
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        if (c.get("name") or "").strip().lower() \
+                != "record_modifier":
+            continue
+        keys = []
+        for raw in _prop_values(c, "allowlist_key",
+                                "whitelist_key"):
+            if _is_placeholder(raw):
+                keys = None
+                break
+            value = raw.strip()
+            if value.startswith("[") and value.endswith("]"):
+                keys.extend(k.strip().strip("\"'")
+                            for k in value[1:-1].split(",")
+                            if k.strip())
+            elif value:
+                keys.append(value.strip("\"'"))
+        if keys and not (set(k.lower() for k in keys)
+                         & body_keys):
+            f.append(Finding(
+                "F109", "low",
+                "record_modifier allowlist に本文キーが無い",
+                f"allowlist_key は {sorted(keys)} 以外を全て"
+                "除去する。本文キー（log / message 等）が"
+                "含まれていないため、レコードは配送されても"
+                "本文が消えた空同然のレコードになる（5.2.2 "
+                "実測: allowlist_key level で {\"level\":"
+                "\"info\"} のみ配送され log 本文は消えた。"
+                "どのキーにも一致しない allowlist では0件"
+                "配送）。件数メトリクスは正常に見えるため"
+                "気づきにくい。",
+                "本文キーを allowlist_key に加える。意図的な"
+                "フィールド絞り込み（コスト削減・PII 除去）"
+                "なら抑制設定に理由を残す。",
+                FLUENT_FILTERS + "record-modifier／"
+                + OWN_MEASUREMENT_2330B,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
+def _v058_v059_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "sink":
+            continue
+        codec = (c.get("batch_encoding.codec") or "") \
+            .strip().strip("\"'").lower()
+        if codec != "parquet":
+            continue
+        mode = c.get("batch_encoding.schema_mode")
+        mode_v = (str(mode).strip().strip("\"'").lower()
+                  if mode is not None else None)
+        if mode_v is None or mode_v == "relaxed":
+            if mode is not None and _is_placeholder(mode):
+                continue
+            f.append(Finding(
+                "V058", "low",
+                "Parquet batch_encoding の schema_mode relaxed"
+                "（余分フィールドが無言破棄）",
+                "batch_encoding.codec parquet で schema_mode が"
+                + ("未指定（既定 relaxed）" if mode_v is None
+                   else "relaxed")
+                + " の場合、スキーマに無いフィールドは無言で"
+                "破棄され、欠落フィールドは null 化される"
+                "（公式ドキュメント明記。0.64.0 実測: "
+                "validate は警告なく通過）。上流が新フィールドを"
+                "追加しても Parquet には永遠に現れず、"
+                "エラーも出ない。",
+                "schema_mode: strict にして余分フィールドを"
+                "エラーとして検出するか、relaxed が設計意図"
+                "なら明示して抑制設定に理由を残す。",
+                VECTOR_S3 + "（batch_encoding.schema_mode）／"
+                + OWN_MEASUREMENT_2330B,
+                VECTOR_APPLIES, c.label))
+        comp = c.get("compression")
+        if comp is not None and not _is_placeholder(comp):
+            comp_v = str(comp).strip().strip("\"'").lower()
+            if comp_v and comp_v != "none":
+                f.append(Finding(
+                    "V059", "info",
+                    "batch_encoding 使用時は compression が"
+                    "無効（bypass）",
+                    f"batch_encoding 使用時はトップレベルの "
+                    f"compression={comp} が bypass され、"
+                    "圧縮は Parquet 側の codec 設定に従う"
+                    "（公式ドキュメント明記。0.64.0 実測: "
+                    "compression gzip 併記でも validate 通過）。"
+                    "「gzip 圧縮されているはず」という前提の"
+                    "読み手・ライフサイクル設計と実態がずれる。",
+                    "compression 行を消し、圧縮は batch_encoding "
+                    "側（parquet compression codec）で明示する。",
+                    VECTOR_S3 + "（batch_encoding / compression）／"
+                    + OWN_MEASUREMENT_2330B,
+                    VECTOR_APPLIES, c.label))
+    return f
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -7194,6 +7501,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f093_f094_findings(comps))
     f.extend(_f095_f100_findings(comps))
     f.extend(_f101_f104_findings(comps))
+    f.extend(_f105_f109_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -10499,7 +10807,7 @@ _FLUENT_OPERATOR_CRD = re.compile(
 
 def _unknown_kind_finding(text: str) -> Finding:
     # A Fluent Operator CRD is a recognized Fluent Bit configuration
-    # shape that Pipewatch does not parse yet. Reporting it as a mere
+    # shape that logpipe-audit does not parse yet. Reporting it as a mere
     # info G001 would let CI pass on a completely unaudited config --
     # the false-assurance failure G002 exists to prevent.
     if _FLUENT_OPERATOR_CRD.search(text):
@@ -10510,11 +10818,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "Pipewatch 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
     return Finding("G001", "info", "設定種別を判定できない",
                    "Vector / Fluent Bit の特徴が見つからなかった。",
                    "--kind vector|fluent-bit で明示する。",
-                   "Pipewatch 本体の判定ロジック", "—")
+                   "logpipe-audit 本体の判定ロジック", "—")
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:

@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（161件＋G001/G002）
+## ルール（168件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -312,7 +312,11 @@ confinement で起動失敗、medium。cloudwatch stream_name・loki
 ラベル値・ES data_stream dataset は免除、file は base_dir でも
 可。境界外レンダリングは実行時 drop。0.64.0実測） /
 V057 dangerously_allow_unconfined_template_resolution 有効
-（confinement の起動時・実行時両方を sink 全体で無効化、low。0.64.0実測）
+（confinement の起動時・実行時両方を sink 全体で無効化、low。0.64.0実測） /
+V058 Parquet batch_encoding の schema_mode relaxed（既定。スキーマ外
+フィールドが無言破棄、low。公式明記＋0.64.0 validate実測） /
+V059 batch_encoding 使用時の compression 併記（トップレベル圧縮は
+bypass され効かない、info。公式明記）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -592,10 +596,19 @@ F101 SERVICE の storage.type filesystem が入力に継承されて
 F102 storage.delete_irrecoverable_chunks 有効（破損チャンクが
 起動時に削除され復旧・調査の材料が消える、low。5.2.2実測） /
 F103 storage.max_chunks_up の無効値（0・非数値は警告なく既定128に
-フォールバックし上限が効かない、low。5.2.2実測） /
+フォールバックし上限が効かない。負数は上限が実質無効、low。5.2.2実測） /
 F104 リトライ枯渇チャンクの DLQ が無い（filesystem＋有限
 Retry_Limit で storage.keep.rejected 未有効だと枯渇分が無言削除、
-info。5.2.2実測）
+info。5.2.2実測） /
+F105 storage.backlog.mem_limit の 0・極小・非数値（0では前回実行の
+未配送チャンクが一切配送されず medium、非数値は無制限化 low。5.2.2実測） /
+F106 storage.checksum の無効値（typo が警告なく off 扱い、low。5.2.2実測） /
+F107 SERVICE storage.type の無効値（warn のみで memory 扱い、
+inherit on でも入力はメモリのまま、medium。5.2.2実測） /
+F108 storage.rejected.limit の無効値・極小（keep.rejected on でも
+DLQ コピーがスキップされ何も保存されない、medium/low。5.2.2実測） /
+F109 record_modifier allowlist に本文キーが無い（本文が消えた
+空同然のレコードが配送される、low。5.2.2実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

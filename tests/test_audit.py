@@ -6843,3 +6843,127 @@ class Session2230RulesTest(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F101", "F102", "F103", "F104"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session2330RulesTest(unittest.TestCase):
+    """F105-F109 / V058-V059, measured 2026-12-24 on
+    Fluent Bit 5.2.2 / Vector 0.64.0."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        from logpipe_audit.audit import audit_fluent_bit
+        return audit_fluent_bit(body)
+
+    def _vec(self, body):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(body)
+
+    def _svc(self, svc_extra, input_extra="    storage.type filesystem\n"):
+        return ("[SERVICE]\n    Flush 1\n"
+                "    storage.path /tmp/store\n" + svc_extra
+                + "[INPUT]\n    Name tail\n"
+                "    Path /var/log/app.log\n"
+                "    DB /tmp/tail.db\n" + input_extra
+                + "[OUTPUT]\n    Name http\n    Match *\n"
+                "    Host example.com\n    Port 443\n"
+                "    Retry_Limit 5\n")
+
+    def test_f105_backlog_mem_limit(self):
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.backlog.mem_limit 0\n")), "F105"),
+            ["medium"])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.backlog.mem_limit abc\n")), "F105"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.backlog.mem_limit 1K\n")), "F105"),
+            ["low"])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.backlog.mem_limit 5M\n")), "F105"), [])
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.backlog.mem_limit ${LIMIT}\n")),
+            "F105"), [])
+
+    def test_f106_checksum_invalid(self):
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.checksum abc\n")), "F106"), ["low"])
+        for ok in ("on", "off"):
+            self.assertEqual(self._sev(self._fb(self._svc(
+                "    storage.checksum " + ok + "\n")), "F106"),
+                [], ok)
+
+    def test_f107_service_storage_type_invalid(self):
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.type filesytem\n"
+            "    storage.inherit on\n", "")), "F107"),
+            ["medium"])
+        for ok in ("filesystem", "memory", "memrb"):
+            self.assertEqual(self._sev(self._fb(self._svc(
+                "    storage.type " + ok + "\n")), "F107"),
+                [], ok)
+
+    def test_f108_rejected_limit(self):
+        base = "    storage.keep.rejected on\n"
+        for bad, sev in (("abc", "medium"), ("0", "medium"),
+                         ("10K", "low")):
+            self.assertEqual(self._sev(self._fb(self._svc(
+                base + "    storage.rejected.limit " + bad
+                + "\n")), "F108"), [sev], bad)
+        self.assertEqual(self._sev(self._fb(self._svc(
+            base + "    storage.rejected.limit 100M\n")),
+            "F108"), [])
+        # DLQ not enabled: limit alone is F104 territory
+        self.assertEqual(self._sev(self._fb(self._svc(
+            "    storage.rejected.limit abc\n")), "F108"), [])
+
+    def test_f109_allowlist_without_body_key(self):
+        def cfg(allow):
+            return ("[SERVICE]\n    Flush 1\n"
+                    "[INPUT]\n    Name tail\n"
+                    "    Path /var/log/app.log\n"
+                    "    DB /tmp/tail.db\n"
+                    "    storage.type filesystem\n"
+                    "[FILTER]\n    Name record_modifier\n"
+                    "    Match *\n" + allow
+                    + "[OUTPUT]\n    Name http\n    Match *\n"
+                    "    Host example.com\n    Port 443\n"
+                    "    Retry_Limit 5\n")
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Allowlist_key level\n"
+            "    Allowlist_key hostname\n")), "F109"), ["low"])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Allowlist_key log\n"
+            "    Allowlist_key level\n")), "F109"), [])
+        self.assertEqual(self._sev(self._fb(cfg(
+            "    Remove_key password\n")), "F109"), [])
+
+    def test_v058_v059_parquet(self):
+        def cfg(extra):
+            return ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  out:\n    type: aws_s3\n"
+                    "    inputs: [in]\n    bucket: b\n"
+                    "    region: us-east-1\n" + extra
+                    + "    encoding:\n      codec: json\n"
+                    "    batch_encoding:\n"
+                    "      codec: parquet\n"
+                    "      schema_file: /etc/schema.txt\n")
+        self.assertEqual(self._sev(self._vec(cfg("")), "V058"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    compression: gzip\n")), "V059"), ["info"])
+        strict = cfg("").replace(
+            "schema_file: /etc/schema.txt\n",
+            "schema_file: /etc/schema.txt\n"
+            "      schema_mode: strict\n")
+        self.assertEqual(self._sev(self._vec(strict), "V058"),
+                         [])
+        self.assertEqual(self._sev(self._vec(cfg(
+            "    compression: none\n")), "V059"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F105", "F106", "F107", "F108", "F109",
+                     "V058", "V059"):
+            self.assertIn(rule, KNOWN_RULES)
