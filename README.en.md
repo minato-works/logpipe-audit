@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (126 + G001/G002)
+## Rules (127 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -365,11 +365,13 @@ that loses it whole; lines=5 delivered 0 from a 3-line file and all 6
 at 6 lines, measured on 0.64.0; medium at >=10, otherwise low;
 kubernetes_logs `fingerprint_lines` is unmeasured, one notch lower) /
 V049 ack-unsupported source (socket in every mode / syslog / stdin /
-statsd / docker_logs / kubernetes_logs) feeding an ack-enabled sink
-(the sink ack never becomes end-to-end and the sender cannot
-retransmit; validate only warns and exits 0, measured on 0.64.0;
-UDP info, TCP/unix and docker/kubernetes low; ack-capable sources
-such as file/http_server are exempt) /
+statsd / docker_logs / kubernetes_logs / http_client / mqtt /
+okta / redis / nats / websocket / exec / dnstap / file_descriptor)
+feeding an ack-enabled sink (the sink ack never becomes end-to-end
+and the sender cannot retransmit; validate only warns and exits 0,
+full source matrix measured on 0.64.0; UDP/dnstap/file_descriptor
+info, the rest low; ack-capable sources such as file/http_server/
+amqp/gcp_pubsub/pulsar are exempt) /
 V050 lua transform breaks acknowledgements (ack-capable source ->
 lua -> ack-enabled sink: events count as acknowledged on reaching
 lua; measured on 0.64.0, the file checkpoint advanced to EOF
@@ -620,7 +622,13 @@ F076 `Kube_Tag_Prefix` mismatch with the tail `Tag`/`Path` (a length
 difference breaks the pod name, no kubernetes metadata is attached and
 `Merge_Log` is not applied, measured on 5.2.2, medium; same length
 info; a static Tag is also medium; suppressed with `Regex_Parser` /
-`rewrite_tag`).
+`rewrite_tag`) /
+F077 tag reaching a `nats` output is not a valid subject
+(space / * / > / empty segment: the whole chunk is dropped
+with no retry, measured on 5.2.2, medium;
+`invalid_subject_action encode` avoids it, any value other
+than reject/encode fails plugin init at startup, high; a
+tail `*` expansion is exempt).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

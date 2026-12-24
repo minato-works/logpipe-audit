@@ -10,6 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Fluent Bit rule F077: a tag reaching a `nats` output that is
+  not a valid publish subject (space, `*`, `>`, empty segment,
+  leading/trailing dot) drops the whole chunk with no retry
+  (measured on 5.2.2 against a mock NATS server; medium).
+  `invalid_subject_action encode` publishes under
+  `_flb_encoded.<hex>` instead; any value other than
+  reject/encode fails plugin init at startup (high, measured).
+
+- Completed the Vector acknowledgement source matrix against
+  0.64.0 (validate warning, exit 0, measured): V049 now also
+  covers http_client, mqtt, okta, redis, nats, websocket and
+  exec (low) plus dnstap and file_descriptor (info); the V050
+  ack-capable list now also includes amqp, aws_kinesis_firehose,
+  datadog_agent, gcp_pubsub, heroku_logs, opentelemetry and
+  pulsar (no validate warning, measured).
+
 - Vector rule V050 and a V049 extension: a `lua` transform
   breaks end-to-end acknowledgements (events count as
   acknowledged on reaching lua; measured on 0.64.0, the file

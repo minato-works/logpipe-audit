@@ -5654,3 +5654,105 @@ class TestSession1130Rules(unittest.TestCase):
                 'encoding.codec = "json"\n'
                 'acknowledgements.enabled = true\n')
             self.assertEqual(self._sev(f, "V049"), ["low"], stype)
+
+
+class AckMatrixCompletionTest(unittest.TestCase):
+    """V049/V050 source matrix completion, measured 2026-12-24.
+
+    Vector 0.64.0 validate with an ack-enabled http sink (exit 0
+    throughout): http_client/mqtt/okta/redis/dnstap/exec/
+    file_descriptor/nats/websocket warn that acknowledgements
+    are not supported; amqp/aws_kinesis_firehose/datadog_agent/
+    gcp_pubsub/heroku_logs/opentelemetry/pulsar/aws_s3/aws_sqs
+    do not.
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _cfg(self, stype, lua=False):
+        mid = ('[transforms.t]\ntype = "lua"\ninputs = ["in"]\n'
+               'version = "2"\n'
+               'hooks.process = "function(event, emit) '
+               'emit(event) end"\n' if lua else "")
+        inp = "t" if lua else "in"
+        return ('[sources.in]\ntype = "' + stype + '"\n' + mid
+                + '[sinks.out]\ntype = "http"\ninputs = ["'
+                + inp + '"]\nuri = "http://127.0.0.1:9/"\n'
+                'encoding.codec = "json"\n'
+                'acknowledgements.enabled = true\n')
+
+    def test_v049_new_unsupported_sources_low(self):
+        from logpipe_audit.audit import audit_vector
+        for stype in ("http_client", "mqtt", "okta", "redis",
+                      "nats", "websocket", "exec"):
+            f = audit_vector(self._cfg(stype))
+            self.assertEqual(self._sev(f, "V049"), ["low"], stype)
+
+    def test_v049_tap_like_sources_info(self):
+        from logpipe_audit.audit import audit_vector
+        for stype in ("dnstap", "file_descriptor"):
+            f = audit_vector(self._cfg(stype))
+            self.assertEqual(self._sev(f, "V049"), ["info"], stype)
+
+    def test_v050_new_supported_sources_via_lua(self):
+        from logpipe_audit.audit import audit_vector
+        for stype in ("amqp", "gcp_pubsub", "pulsar",
+                      "opentelemetry", "aws_s3"):
+            f = audit_vector(self._cfg(stype, lua=True))
+            self.assertEqual(self._sev(f, "V050"), ["medium"], stype)
+            self.assertEqual(self._sev(f, "V049"), [], stype)
+
+
+class NatsInvalidSubjectTest(unittest.TestCase):
+    """F077, measured 2026-12-24 on Fluent Bit 5.2.2.
+
+    Mock NATS server: tags with space / * / > / empty segment /
+    leading or trailing dot publish nothing (per-chunk error
+    log); invalid_subject_action encode publishes under
+    _flb_encoded.<hex>; reject is the only other valid value,
+    anything else fails plugin init (exit 255).
+    """
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, tag="app.good", action=None, inp="dummy",
+            match="*"):
+        from logpipe_audit.audit import audit_fluent_bit
+        body = ("[INPUT]\n    Name " + inp + "\n    Tag " + tag
+                + "\n[OUTPUT]\n    Name nats\n    Match " + match
+                + "\n    Host 127.0.0.1\n")
+        if action:
+            body += "    invalid_subject_action " + action + "\n"
+        return audit_fluent_bit(body)
+
+    def test_f077_invalid_literal_tags_medium(self):
+        for tag in ("app bad", "app.*", "app>bad", "app..bad",
+                    ".app", "app."):
+            self.assertEqual(self._sev(self._fb(tag), "F077"),
+                             ["medium"], tag)
+
+    def test_f077_valid_tag_and_encode_no_finding(self):
+        self.assertEqual(self._sev(self._fb("app.good"), "F077"), [])
+        self.assertEqual(
+            self._sev(self._fb("app bad", action="encode"), "F077"),
+            [])
+        self.assertEqual(
+            self._sev(self._fb("app bad", action="reject"), "F077"),
+            ["medium"])
+
+    def test_f077_bogus_action_high(self):
+        for action in ("drop", "bogus"):
+            self.assertEqual(
+                self._sev(self._fb(action=action), "F077"),
+                ["high"], action)
+
+    def test_f077_tail_star_expansion_not_literal(self):
+        self.assertEqual(
+            self._sev(self._fb("kube.*", inp="tail"), "F077"), [])
+
+    def test_f077_unmatched_output_no_finding(self):
+        self.assertEqual(
+            self._sev(self._fb("app bad", match="other.*"), "F077"),
+            [])

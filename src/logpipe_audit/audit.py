@@ -248,12 +248,40 @@ FLUENT_KUBERNETES = ("https://docs.fluentbit.io/manual/pipeline/"
 # buffer warn), 256k and 0 attach it -- already covered by F064.
 OWN_MEASUREMENT_1130 = ("自社実測（2026-12-24、Vector 0.64.0 / "
                         "Fluent Bit 5.2.2 実バイナリ再現）")
+# Measured 2026-12-24 (12:30 session). Vector 0.64.0 validate
+# ack-warning matrix completed for the remaining log-relevant
+# sources (ack-enabled http sink, exit 0 in every case):
+# warn "acknowledgements are not supported" for http_client,
+# mqtt, okta, redis, dnstap, exec, file_descriptor, nats and
+# websocket; no warning for amqp, aws_kinesis_firehose,
+# datadog_agent, gcp_pubsub, heroku_logs, opentelemetry, pulsar,
+# aws_s3 and aws_sqs (prometheus_pushgateway /
+# prometheus_remote_write also silent but metrics-only, not
+# listed). This completes the V049/V050 source lists against the
+# 0.64.0 source catalogue except metrics generators/scrapers.
+OWN_MEASUREMENT_1230 = ("自社実測（2026-12-24、Vector 0.64.0 "
+                        "実バイナリ再現）")
+# Measured 2026-12-24 (12:30 session), Fluent Bit 5.2.2 with a
+# mock NATS server: a tag that is not a valid publish subject
+# (space, *, >, empty segment, leading/trailing dot) is never
+# published; each chunk logs "invalid NATS publish subject in
+# tag" and is dropped. invalid_subject_action encode publishes
+# under _flb_encoded.<hex>; reject is the other valid value;
+# any other value (drop/discard/ignore/error/fail/bogus) fails
+# plugin init at startup (exit 255). --dry-run with a nats
+# output segfaults in flb_output_exit on 5.2.2 (also for a valid
+# tag; stdout output dry-runs clean), so dry-run cannot be
+# relied on to catch this.
+OWN_MEASUREMENT_1230_FB = ("自社実測（2026-12-24、Fluent Bit 5.2.2 "
+                           "実バイナリ再現）")
+FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
+               "outputs/nats")
 
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 51)]
-    + [f"F{i:03d}" for i in range(1, 77)]
+    + [f"F{i:03d}" for i in range(1, 78)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -3901,7 +3929,12 @@ def _vector_buffer_findings(c: Component, debug_sink: bool,
 # TCP/unix-stream looks reliable and invites false confidence (low).
 _ACK_UNSUPPORTED_SOURCES = frozenset(
     {"socket", "syslog", "stdin", "statsd",
-     "docker_logs", "kubernetes_logs"})
+     "docker_logs", "kubernetes_logs",
+     # 12:30 matrix: queue/polling sources whose users plausibly
+     # expect redelivery (mqtt/nats/redis), plus exec/http_client/
+     # okta/websocket/dnstap/file_descriptor.
+     "http_client", "mqtt", "okta", "redis", "nats", "websocket",
+     "exec", "dnstap", "file_descriptor"})
 
 
 def _v049_findings(comps, global_ack: bool) -> list[Finding]:
@@ -3966,7 +3999,7 @@ def _v049_findings(comps, global_ack: bool) -> list[Finding]:
         stype = (src.get("type") or "").lower()
         mode = (src.get("mode") or "").strip().lower()
         datagram = mode in ("udp", "unix_datagram", "datagram") \
-            or stype == "stdin"
+            or stype in ("stdin", "dnstap", "file_descriptor")
         f.append(Finding(
             "V049", "info" if datagram else "low",
             f"{stype} source は acknowledgements 非対応"
@@ -3990,7 +4023,8 @@ def _v049_findings(comps, global_ack: bool) -> list[Finding]:
             "fluent / vector 等）か送信側 spool／queue に替える。"
             "許容する設計なら理由を記録して抑制する。disk buffer "
             "だけでは end-to-end 保証にはならない。",
-            VECTOR_ACK + "／" + OWN_MEASUREMENT_1030,
+            VECTOR_ACK + "／" + OWN_MEASUREMENT_1030 + "／"
+            + OWN_MEASUREMENT_1230,
             VECTOR_APPLIES, src.label))
     return f
 
@@ -4009,7 +4043,11 @@ def _v049_findings(comps, global_ack: bool) -> list[Finding]:
 # state, so they are not flagged.
 _ACK_SUPPORTED_SOURCES = frozenset({
     "file", "http_server", "kafka", "fluent", "vector",
-    "splunk_hec", "logstash", "journald", "aws_s3", "aws_sqs"})
+    "splunk_hec", "logstash", "journald", "aws_s3", "aws_sqs",
+    # 12:30 matrix, no validate warning: amqp, aws_kinesis_firehose,
+    # datadog_agent, gcp_pubsub, heroku_logs, opentelemetry, pulsar.
+    "amqp", "aws_kinesis_firehose", "datadog_agent", "gcp_pubsub",
+    "heroku_logs", "opentelemetry", "pulsar"})
 
 
 def _v050_findings(comps, global_ack: bool) -> list[Finding]:
@@ -5466,6 +5504,108 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     FLUENT_KUBERNETES + "（Kube_Tag_Prefix）／"
                     + OWN_MEASUREMENT_1030,
                     FLUENT_APPLIES, kf.label))
+
+    # F077: nats output publishes under the tag as subject, and
+    # 5.2 rejects tags that are not valid subjects (measured
+    # 5.2.2: space / * / > / empty segment / leading or trailing
+    # dot -> "invalid NATS publish subject in tag" per chunk,
+    # nothing published, no retry). invalid_subject_action
+    # encode publishes under _flb_encoded.<hex> instead; reject
+    # is the only other valid value and anything else fails
+    # plugin init at startup (exit 255, measured). Literal tags
+    # only: tail's * expands to the file path (not a literal *),
+    # dynamic <field> tags and placeholders are unknown, and a
+    # rewrite_tag filter makes the input tag stale, so then only
+    # its literal New_Tag is judged.
+    for c in outputs:
+        if (c.get("name") or "").lower() != "nats":
+            continue
+        action_raw = c.get("invalid_subject_action")
+        action = (action_raw or "").strip().strip("\"'").lower()
+        if action_raw is not None and _is_placeholder(action_raw):
+            f.append(Finding(
+                "F077", "info",
+                "nats invalid_subject_action はプレースホルダ",
+                "実効値不明。有効値は reject（既定、無効 subject の"
+                "タグは配送されず chunk ごと破棄、5.2.2 実測）と "
+                "encode（_flb_encoded.<hex> 宛に発行）のみで、"
+                "他の値は起動時に初期化失敗する。展開後の値を"
+                "確認すること。",
+                "展開後の invalid_subject_action が encode か、"
+                "reject なら全タグが有効な subject か確認する。",
+                FLUENT_NATS + "（invalid_subject_action）／"
+                + OWN_MEASUREMENT_1230_FB,
+                "Fluent Bit 5.2（5.2.2 実測）", c.label))
+            continue
+        if action and action not in ("reject", "encode"):
+            f.append(Finding(
+                "F077", "high",
+                "nats invalid_subject_action が不正値"
+                "（起動時に初期化失敗）",
+                f"invalid_subject_action={action} は有効値 "
+                "reject / encode のどちらでもない。5.2.2 実測では "
+                "drop 等の値は「invalid value for "
+                "invalid_subject_action」でプラグイン初期化に"
+                "失敗し、終了コード255で起動しない。",
+                "invalid_subject_action を reject か encode に"
+                "直す。タグが有効な subject でない構成では "
+                "encode が必要。",
+                FLUENT_NATS + "（invalid_subject_action）／"
+                + OWN_MEASUREMENT_1230_FB,
+                "Fluent Bit 5.2（5.2.2 実測）", c.label))
+            continue
+        if action == "encode":
+            continue
+        match = (c.get("match") or "").strip().strip("\"'")
+        if c.get("match_regex") is not None:
+            continue
+        candidates = []  # (tag, star_is_expansion, label)
+        rewrites = [x for x in comps if x.kind == "filter"
+                    and (x.get("name") or "").lower()
+                    == "rewrite_tag"]
+        if rewrites:
+            for rw in rewrites:
+                nt = (rw.get("new_tag") or "").strip().strip("\"'")
+                if nt:
+                    candidates.append((nt, False, rw.label))
+        else:
+            for inp in inputs:
+                tag = (inp.get("tag") or "").strip().strip("\"'")
+                if tag:
+                    candidates.append(
+                        (tag,
+                         (inp.get("name") or "").lower() == "tail",
+                         inp.label))
+        for tag, star_expands, label in candidates:
+            if "<" in tag or "$" in tag or _is_placeholder(tag):
+                continue
+            probe = tag.replace("*", "x") if star_expands else tag
+            invalid = (
+                any(ch in probe for ch in " \t*>")
+                or probe.startswith(".") or probe.endswith(".")
+                or ".." in probe)
+            if not invalid:
+                continue
+            if match and not _glob_intersects(match, probe):
+                continue
+            f.append(Finding(
+                "F077", "medium",
+                "nats 出力に届くタグが有効な subject でない"
+                "（chunk ごと破棄）",
+                f"タグ {tag} は NATS publish subject として"
+                "無効（空白・*・>・空セグメント・先頭/末尾ドット"
+                "のいずれか）。5.2.2 実測では invalid_subject_"
+                "action 未設定（reject）だと「invalid NATS "
+                "publish subject in tag」のエラーログとともに"
+                "chunk 全体が配送されず、リトライもされない。"
+                "タグが全件この形なら全件消える。",
+                "タグを有効な subject（ドット区切り、空白・*・> "
+                "なし）に直すか、invalid_subject_action encode "
+                "で _flb_encoded.<hex> 宛発行に切り替え、購読側"
+                "も追随させる。",
+                FLUENT_NATS + "（invalid_subject_action）／"
+                + OWN_MEASUREMENT_1230_FB,
+                "Fluent Bit 5.2（5.2.2 実測）", label))
 
     # F048: opentelemetry input tag_key is silently ignored
     # (measured 5.2.2; upstream #13174). The tag comes from the URI
