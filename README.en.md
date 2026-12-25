@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (324 + G001/G002)
+## Rules (336 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -557,7 +557,13 @@ V132 doris without `max_retries` retries without limit (low; official docs) /
 V133 prometheus_exporter without `address` binds 0.0.0.0:9598 (low; official docs) /
 V134 gcp_stackdriver_metrics `default_namespace` literal default (low; official docs) /
 V135 clickhouse without `database` uses the server default DB (low; official docs) /
-V136 vector sink scheme-less `address` defaults to https (medium; official docs).
+V136 vector sink scheme-less `address` defaults to https (medium; official docs) /
+V137 datadog_logs without `site` defaults to US (low; official docs) /
+V138 datadog_metrics without `site` defaults to US (low; official docs) /
+V139 prometheus_remote_write scheme-less `endpoint` defaults to https (medium; official docs) /
+V140 greptimedb_metrics without `dbname` defaults to public (low; official docs) /
+V141 socket `mode: udp` has no delivery confirmation (low; official docs) /
+V142 aws_cloudwatch_metrics without `region` depends on the AWS default chain (low; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1059,7 +1065,13 @@ F184 s3 `store_dir` defaults to /tmp with no size limit (medium; official docs) 
 F185 slack without `webhook` fails plugin init at startup (medium; measured) /
 F186 logdna without `api_key` fails plugin init at startup (medium; measured) /
 F187 influxdb without `database` writes to the fluentbit DB (low; official docs) /
-F188 blob without `database_file` re-sends files on every restart (medium; measured).
+F188 blob without `database_file` re-sends files on every restart (medium; measured) /
+F189 logdna without `app` defaults to Fluent Bit (low; official docs) /
+F190 gcs `store_dir` defaults to /tmp with no size limit (medium; official docs) /
+F191 splunk without `splunk_token` fails plugin init at startup (medium; measured) /
+F192 syslog without `syslog_message_key` sends an empty message (medium; official docs) /
+F193 azure_blob without `tls` defaults to plain HTTP (medium; official docs) /
+F194 kinesis_firehose without `delivery_stream` / `region` fails plugin init at startup (medium; measured).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 137)]
-    + [f"F{i:03d}" for i in range(1, 189)]
+    [f"V{i:03d}" for i in range(1, 143)]
+    + [f"F{i:03d}" for i in range(1, 195)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6001,6 +6001,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v119_v124_findings(comps))
     f.extend(_v125_v130_findings(comps))
     f.extend(_v131_v136_findings(comps))
+    f.extend(_v137_v142_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -12394,6 +12395,159 @@ def _v131_v136_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 14:30 session rules (V137-V142) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema):
+# - V137/V138: datadog_logs / datadog_metrics validate
+#   without site / endpoint; shared schema: DD_SITE env or
+#   default datadoghq.com (US), same as V113/V114.
+# - V139: prometheus_remote_write validates with a
+#   scheme-less endpoint; schema/docs: a missing scheme
+#   defaults to https (0.58 breaking change), so a plain
+#   Prometheus/Mimir gets TLS connection failures.
+# - V140: greptimedb_metrics validates without dbname;
+#   schema default public (same trap as V128 logs side).
+# - V141: socket sink mode udp validates; UDP has no
+#   delivery confirmation (same class as V063).
+# - V142: aws_cloudwatch_metrics validates without
+#   region; the AWS default credential/region chain
+#   decides, so metrics can land in another region.
+# Rejected: kafka key_field unset (null key is a common
+# legitimate shape) and redis source data_type unset
+# (list default is the usual intent) -- too noisy.
+OWN_MEASUREMENT_1430_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_DD_LOGS_1430 = ("https://vector.dev/docs/reference/"
+                       "configuration/sinks/datadog_logs/")
+VECTOR_DD_METRICS_1430 = ("https://vector.dev/docs/reference/"
+                          "configuration/sinks/"
+                          "datadog_metrics/")
+VECTOR_PROM_RW = ("https://vector.dev/docs/reference/"
+                  "configuration/sinks/"
+                  "prometheus_remote_write/")
+VECTOR_GREPTIME_METRICS = ("https://vector.dev/docs/reference/"
+                           "configuration/sinks/"
+                           "greptimedb_metrics/")
+VECTOR_SOCKET_SINK = ("https://vector.dev/docs/reference/"
+                      "configuration/sinks/socket/")
+VECTOR_CW_METRICS = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/"
+                     "aws_cloudwatch_metrics/")
+
+
+def _v137_v142_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "sink":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype in ("datadog_logs", "datadog_metrics"):
+            if not (c.get("site") or "").strip() and \
+                    not (c.get("endpoint") or "").strip():
+                rule = "V137" if ctype == "datadog_logs" else "V138"
+                src = (VECTOR_DD_LOGS_1430
+                       if ctype == "datadog_logs"
+                       else VECTOR_DD_METRICS_1430)
+                f.append(Finding(
+                    rule, "low",
+                    ctype + " site 未設定で既定の US "
+                    "(datadoghq.com) へ送られる",
+                    "site も endpoint も未設定。schema 明記: "
+                    "DD_SITE 環境変数が無ければ既定 "
+                    "datadoghq.com（US）になる。EU / AP 等の"
+                    "アカウントでは別リージョンへ送られ、"
+                    "認証エラーか別組織への誤配送で静かに"
+                    "見えなくなる。validate は通る"
+                    "（0.64.0 実測）。",
+                    "アカウントのリージョンに合わせて site "
+                    "（例 datadoghq.eu）を明示する。"
+                    "DD_SITE で運用している場合は抑制設定に"
+                    "理由を残す。",
+                    src + "（site）／" + OWN_MEASUREMENT_1430_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "prometheus_remote_write":
+            endpoint = (c.get("endpoint") or "").strip() \
+                .strip("\"'")
+            if endpoint and "://" not in endpoint and \
+                    "{{" not in endpoint and \
+                    "${" not in endpoint:
+                f.append(Finding(
+                    "V139", "medium",
+                    "prometheus_remote_write スキームなし "
+                    "endpoint は https 既定（平文先へ TLS "
+                    "接続し続ける）",
+                    "endpoint=" + endpoint + " にスキームが"
+                    "ない。schema 明記: スキームなしは https"
+                    "（0.58 以降の破壊的変更）。平文前提の "
+                    "Prometheus / Mimir へ TLS で接続し続け"
+                    "て失敗・リトライ・背圧になり、"
+                    "メトリクスが届かない。validate は通る"
+                    "（0.64.0 実測）。",
+                    "http:// または https:// を明示する。",
+                    VECTOR_PROM_RW + "（endpoint）／"
+                    + OWN_MEASUREMENT_1430_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "greptimedb_metrics":
+            dbname = (c.get("dbname") or "").strip() \
+                .strip("\"'")
+            if dbname in ("", "public"):
+                f.append(Finding(
+                    "V140", "low",
+                    "greptimedb_metrics dbname 未設定で既定 "
+                    "public DB へ入る",
+                    "dbname " + ("未設定" if not dbname
+                                 else "=public")
+                    + "。schema 既定は public。専用 DB を"
+                    "用意したつもりでも public へ入り、"
+                    "意図した DB からは見えない／"
+                    "GreptimeCloud では認証・権限で失敗する。"
+                    "validate は通る（0.64.0 実測）。",
+                    "dbname に書き込み先 DB を明示する。"
+                    "public が意図通りなら抑制設定に理由を"
+                    "残す。",
+                    VECTOR_GREPTIME_METRICS + "（dbname）／"
+                    + OWN_MEASUREMENT_1430_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "socket":
+            mode = (c.get("mode") or "").strip() \
+                .strip("\"'").lower()
+            if mode == "udp":
+                f.append(Finding(
+                    "V141", "low",
+                    "socket sink mode: udp（配送確認なし）",
+                    "mode=udp は fire-and-forget で、受信側"
+                    "停止・輻輳・経路障害でも送信成功扱いに"
+                    "なり、データグラムは保存されず消える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "配送確認が要るなら mode: tcp にする。"
+                    "リアルタイム用途で欠落許容なら抑制設定"
+                    "に理由を残す。",
+                    VECTOR_SOCKET_SINK + "（mode）／"
+                    + OWN_MEASUREMENT_1430_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "aws_cloudwatch_metrics":
+            region = (c.get("region") or "").strip() or \
+                (c.get("auth.region") or "").strip()
+            if not region and \
+                    not (c.get("endpoint") or "").strip():
+                f.append(Finding(
+                    "V142", "low",
+                    "aws_cloudwatch_metrics region 未設定で"
+                    "AWS 既定チェーン依存になる",
+                    "region 未設定。送信先リージョンは環境"
+                    "変数・設定ファイル・IMDS 等の AWS 既定"
+                    "チェーンで決まり、意図しないリージョン"
+                    "へ発行されるとダッシュボード側では"
+                    "欠落に見える。validate は通る"
+                    "（0.64.0 実測、default_namespace は必須）。",
+                    "region を明示する。環境側で固定して"
+                    "いる場合は抑制設定に理由を残す。",
+                    VECTOR_CW_METRICS + "（region）／"
+                    + OWN_MEASUREMENT_1430_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
 # --- 2026-12-25 13:30 session rules (F183-F188) ---
 # Measured on Fluent Bit 5.2.2 (--dry-run + plugin help +
 # real startup / local capture):
@@ -12565,6 +12719,165 @@ def _f183_f188_findings(comps) -> list[Finding]:
                     FLUENT_APPLIES, c.label))
     return f
 
+# --- 2026-12-25 14:30 session rules (F189-F194) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help +
+# real startup):
+# - F189: logdna app help default is "Fluent Bit".
+# - F190: gcs store_dir help default /tmp/fluent-bit/gcs,
+#   store_dir_limit_size default 0 = unlimited (F184 twin).
+# - F191: splunk without splunk_token passes --dry-run
+#   but real startup fails to initialize (host alone also
+#   fails; token alone starts, host defaults local).
+# - F192: syslog syslog_message_key help: mandatory,
+#   otherwise the message will be empty; --dry-run and
+#   startup both pass without it.
+# - F193: azure_blob tls help default off; official docs
+#   require tls on for Azure services. --dry-run crashed
+#   (SIGABRT) in measurement; real startup attempted a
+#   plain connection to <account>.blob.core.windows.net.
+# - F194: kinesis_firehose without delivery_stream or
+#   without region passes --dry-run but real startup
+#   fails to initialize (each measured separately).
+# Rejected: bigquery dataset/table (init also fails on
+# credentials, could not isolate), stackdriver resource
+# global (low signal), kafka/redis Vector-side noise.
+OWN_MEASUREMENT_1430_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_LOGDNA_1430 = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/outputs/logdna")
+FLUENT_GCS_1430 = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/outputs/gcs")
+FLUENT_SPLUNK_1430 = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/outputs/splunk")
+FLUENT_SYSLOG_OUT = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/syslog")
+FLUENT_AZURE_BLOB_1430 = ("https://docs.fluentbit.io/manual/"
+                          "pipeline/outputs/azure_blob")
+FLUENT_FIREHOSE = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/outputs/firehose")
+
+
+def _f189_f194_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind != "output":
+            continue
+        if name == "logdna" and \
+                not (c.get("app") or "").strip():
+            f.append(Finding(
+                "F189", "low",
+                "logdna app 未設定で既定 \"Fluent Bit\" "
+                "として記録される",
+                "app 未設定。help 既定は app=Fluent Bit で、"
+                "全アプリのログが同一 app に集約され、"
+                "アプリ単位の検索・絞り込みが効かなく"
+                "なる。--dry-run は通る（5.2.2 実測）。",
+                "app にサービス名を明示する。レコード側で"
+                "app を付けている場合は抑制設定に理由を"
+                "残す。",
+                FLUENT_LOGDNA_1430 + "（app）／"
+                + OWN_MEASUREMENT_1430_F,
+                FLUENT_APPLIES, c.label))
+        if name == "gcs":
+            store = (c.get("store_dir") or "").strip()
+            limit = (c.get("store_dir_limit_size")
+                     or "").strip()
+            volatile = (not store or store.startswith(
+                ("/tmp", "/run")))
+            if volatile and limit in ("", "0"):
+                f.append(Finding(
+                    "F190", "medium",
+                    "gcs store_dir 既定 /tmp/fluent-bit/gcs "
+                    "＋上限無制限で未送信分が揮発領域に滞留",
+                    "store_dir " + ("未設定（既定 "
+                                     "/tmp/fluent-bit/gcs）"
+                                     if not store else store)
+                    + " で store_dir_limit_size "
+                    + ("未設定" if not limit else "0")
+                    + "（既定 0 = 無制限）。未アップロード"
+                    "分が揮発領域に無制限滞留し、Pod "
+                    "再作成で消失＋ディスク圧迫になる。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "store_dir に永続パス、"
+                    "store_dir_limit_size に上限を明示する。",
+                    FLUENT_GCS_1430 + "（store_dir）／"
+                    + OWN_MEASUREMENT_1430_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "splunk" and \
+                not (c.get("splunk_token") or "").strip():
+            f.append(Finding(
+                "F191", "medium",
+                "splunk splunk_token 未設定（--dry-run は"
+                "通るが起動時に初期化失敗）",
+                "splunk_token 未設定。--dry-run は通るが"
+                "実起動では splunk プラグイン初期化に"
+                "失敗し、全件届かない（host だけでは失敗、"
+                "token だけで起動することを 5.2.2 実測）。",
+                "splunk_token を明示する（秘密情報は環境"
+                "変数経由で）。",
+                FLUENT_SPLUNK_1430 + "（splunk_token）／"
+                + OWN_MEASUREMENT_1430_F,
+                FLUENT_APPLIES, c.label))
+        if name == "syslog" and \
+                not (c.get("syslog_message_key")
+                     or "").strip():
+            f.append(Finding(
+                "F192", "medium",
+                "syslog syslog_message_key 未設定で本文が"
+                "空のまま送られる",
+                "syslog_message_key 未設定。help 明記: "
+                "必須項目で、無ければメッセージは空になる。"
+                "--dry-run も起動も通り、本文なしの "
+                "syslog が送られ続ける（5.2.2 実測）。",
+                "syslog_message_key に本文フィールド名"
+                "（例 log / message）を明示する。",
+                FLUENT_SYSLOG_OUT + "（syslog_message_key）／"
+                + OWN_MEASUREMENT_1430_F,
+                FLUENT_APPLIES, c.label))
+        if name == "azure_blob":
+            tls = (c.get("tls") or "").strip().lower()
+            if tls not in ("on", "true", "yes") and \
+                    not _truthy(c.get("emulator_mode")
+                                or ""):
+                f.append(Finding(
+                    "F193", "medium",
+                    "azure_blob tls 未設定で既定 off"
+                    "（平文 HTTP で Azure へ接続を試みる）",
+                    "tls " + ("未設定" if not tls else tls)
+                    + "。help 既定は tls=off で、公式は "
+                    "Azure サービスでは tls on が必須と"
+                    "明記する。平文接続は拒否され配送失敗が"
+                    "続く（実起動で接続試行を 5.2.2 実測）。",
+                    "tls on を明示する。ローカルエミュレータ"
+                    "専用なら emulator_mode を明示する。",
+                    FLUENT_AZURE_BLOB_1430 + "（tls）／"
+                    + OWN_MEASUREMENT_1430_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "kinesis_firehose":
+            missing = [k for k in ("delivery_stream",
+                                   "region")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F194", "medium",
+                    "kinesis_firehose " + " / ".join(missing)
+                    + " 未設定（--dry-run は通るが起動時に"
+                    "初期化失敗）",
+                    " / ".join(missing) + " 未設定。"
+                    "--dry-run は通るが実起動では "
+                    "kinesis_firehose プラグイン初期化に"
+                    "失敗し、全件届かない（どちらか一方の"
+                    "欠落でも失敗することを 5.2.2 実測）。",
+                    "delivery_stream と region の両方を"
+                    "明示する。",
+                    FLUENT_FIREHOSE
+                    + "（delivery_stream / region）／"
+                    + OWN_MEASUREMENT_1430_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -12605,6 +12918,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f171_f176_findings(comps))
     f.extend(_f177_f182_findings(comps))
     f.extend(_f183_f188_findings(comps))
+    f.extend(_f189_f194_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

@@ -9307,3 +9307,143 @@ class Session1330RulesTest(unittest.TestCase):
                      "V135", "V136", "F183", "F184",
                      "F185", "F186", "F187", "F188"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session1430RulesTest(unittest.TestCase):
+    """V137-V142/F189-F194 measured 2026-12-25 14:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink_yaml(self, body, source="demo_logs"):
+        fmt = "    format: json\n" if source == "demo_logs" else ""
+        return self._vec(
+            "sources:\n  s:\n    type: " + source + "\n" + fmt +
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v137_datadog_logs_site(self):
+        base = ("    type: datadog_logs\n"
+                "    default_api_key: x\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V137"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    site: datadoghq.eu\n"), "V137"), [])
+
+    def test_v138_datadog_metrics_site(self):
+        base = ("    type: datadog_metrics\n"
+                "    default_api_key: x\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base, "internal_metrics"), "V138"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    endpoint: https://api.datadoghq.eu\n",
+            "internal_metrics"), "V138"), [])
+
+    def test_v139_prometheus_remote_write_scheme(self):
+        base = ("    type: prometheus_remote_write\n"
+                "    endpoint: 127.0.0.1:9090/api/v1/write\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base, "internal_metrics"), "V139"), ["medium"])
+        plain = base.replace("127.0.0.1", "http://127.0.0.1")
+        self.assertEqual(self._sev(self._sink_yaml(
+            plain, "internal_metrics"), "V139"), [])
+
+    def test_v140_greptimedb_metrics_dbname(self):
+        base = ("    type: greptimedb_metrics\n"
+                "    endpoint: 127.0.0.1:4001\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base, "internal_metrics"), "V140"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    dbname: prod\n",
+            "internal_metrics"), "V140"), [])
+
+    def test_v141_socket_udp(self):
+        base = ("    type: socket\n"
+                "    address: 127.0.0.1:514\n"
+                "    mode: udp\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V141"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base.replace("udp", "tcp")), "V141"), [])
+
+    def test_v142_cloudwatch_metrics_region(self):
+        base = ("    type: aws_cloudwatch_metrics\n"
+                "    default_namespace: App\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base, "internal_metrics"), "V142"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    region: ap-northeast-1\n",
+            "internal_metrics"), "V142"), [])
+
+    def test_f189_logdna_app(self):
+        base = ("[OUTPUT]\n    Name logdna\n    Match *\n"
+                "    api_key dummy\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F189"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    app my-service\n"), "F189"), [])
+
+    def test_f190_gcs_store_dir(self):
+        base = ("[OUTPUT]\n    Name gcs\n    Match *\n"
+                "    bucket my-log-archive\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F190"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    store_dir /var/lib/fluent-bit/gcs\n"
+            "    store_dir_limit_size 1G\n"), "F190"), [])
+
+    def test_f191_splunk_token(self):
+        base = "[OUTPUT]\n    Name splunk\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F191"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    splunk_token dummy\n"), "F191"), [])
+
+    def test_f192_syslog_message_key(self):
+        base = ("[OUTPUT]\n    Name syslog\n    Match *\n"
+                "    host 127.0.0.1\n    port 514\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F192"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    syslog_message_key log\n"),
+            "F192"), [])
+
+    def test_f193_azure_blob_tls(self):
+        base = ("[OUTPUT]\n    Name azure_blob\n"
+                "    Match *\n    account_name a\n"
+                "    container_name c\n"
+                "    shared_key dummy\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F193"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    tls on\n"), "F193"), [])
+
+    def test_f194_firehose_required(self):
+        base = ("[OUTPUT]\n    Name kinesis_firehose\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F194"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    delivery_stream s\n"),
+            "F194"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    delivery_stream s\n"
+            "    region ap-northeast-1\n"), "F194"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V137", "V138", "V139", "V140",
+                     "V141", "V142", "F189", "F190",
+                     "F191", "F192", "F193", "F194"):
+            self.assertIn(rule, KNOWN_RULES)
