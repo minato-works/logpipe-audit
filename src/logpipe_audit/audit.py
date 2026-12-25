@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 131)]
-    + [f"F{i:03d}" for i in range(1, 183)]
+    [f"V{i:03d}" for i in range(1, 137)]
+    + [f"F{i:03d}" for i in range(1, 189)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6000,6 +6000,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v113_v118_findings(comps))
     f.extend(_v119_v124_findings(comps))
     f.extend(_v125_v130_findings(comps))
+    f.extend(_v131_v136_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -12217,6 +12218,353 @@ def _f177_f182_findings(comps) -> list[Finding]:
                 FLUENT_APPLIES, c.label))
     return f
 
+
+# --- 2026-12-25 13:30 session rules (V131-V136) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema defaults):
+# - V131: greptimedb_logs validates without pipeline_name;
+#   schema default greptime_identity (identity pipeline
+#   auto-creates columns from the JSON structure).
+# - V132: doris validates without max_retries; schema
+#   default -1 = unlimited sink-level retries (label_prefix
+#   default vector; final label is uniquified, so the
+#   retry layer is the finding).
+# - V133: prometheus_exporter validates with inputs only;
+#   schema address default 0.0.0.0:9598 (all interfaces,
+#   no auth on /metrics).
+# - V134: gcp_stackdriver_metrics validates without
+#   default_namespace; schema default is the literal
+#   string "namespace".
+# - V135: clickhouse validates with endpoint+table only;
+#   without database the server default database (usually
+#   "default") receives the writes.
+# - V136: vector sink validates with address 127.0.0.1:6000;
+#   schema: no scheme means https (since 0.61), so a plain
+#   aggregator gets TLS connection failures forever.
+# Rejected: http uri and file path are required (validate
+# exit 78 without them), no default trap exists.
+OWN_MEASUREMENT_1330_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_GREPTIME_1330 = ("https://vector.dev/docs/reference/"
+                        "configuration/sinks/greptimedb_logs/")
+VECTOR_DORIS_1330 = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/doris/")
+VECTOR_PROMEXP = ("https://vector.dev/docs/reference/"
+                  "configuration/sinks/prometheus_exporter/")
+VECTOR_GCP_METRICS = ("https://vector.dev/docs/reference/"
+                      "configuration/sinks/"
+                      "gcp_stackdriver_metrics/")
+VECTOR_CLICKHOUSE_1330 = ("https://vector.dev/docs/reference/"
+                          "configuration/sinks/clickhouse/")
+VECTOR_VECTOR_SINK = ("https://vector.dev/docs/reference/"
+                      "configuration/sinks/vector/")
+
+
+def _v131_v136_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "sink":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "greptimedb_logs" and \
+                not (c.get("pipeline_name") or "").strip():
+            f.append(Finding(
+                "V131", "low",
+                "greptimedb_logs pipeline_name 未設定で既定 "
+                "greptime_identity（自動列化）になる",
+                "pipeline_name 未設定。schema 既定は "
+                "greptime_identity で、JSON フィールドを"
+                "そのまま列化・型推論して自動作成する。"
+                "カスタムパイプライン（パース・型付け・"
+                "全文索引）を用意したつもりでも使われず、"
+                "意図と違うスキーマで静かに入り続ける。"
+                "validate は通る（0.64.0 実測）。",
+                "用意したパイプライン名を明示する。"
+                "identity が意図通りなら抑制設定に理由を"
+                "残す。",
+                VECTOR_GREPTIME_1330 + "（pipeline_name）／"
+                + OWN_MEASUREMENT_1330_V,
+                VECTOR_APPLIES, c.label))
+        if ctype == "doris":
+            retries = (c.get("max_retries") or "").strip()
+            if retries in ("", "-1"):
+                f.append(Finding(
+                    "V132", "low",
+                    "doris max_retries 未設定で既定 -1"
+                    "（無制限リトライ）になる",
+                    "max_retries " + ("未設定" if not retries
+                                      else "-1")
+                    + "。schema 既定は -1 = sink レベルで"
+                    "無制限リトライ。恒常エラー（毒バッチ）"
+                    "では ack が返らずバッファ滞留・背圧が"
+                    "続く。汎用 request.retry_attempts を"
+                    "有限化してもこちらは別レイヤーで残る。"
+                    "validate は通る（0.64.0 実測、"
+                    "encoding 必須）。",
+                    "max_retries に有限値を明示する。",
+                    VECTOR_DORIS_1330 + "（max_retries）／"
+                    + OWN_MEASUREMENT_1330_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "prometheus_exporter" and \
+                not (c.get("address") or "").strip():
+            f.append(Finding(
+                "V133", "low",
+                "prometheus_exporter address 未設定で既定 "
+                "0.0.0.0:9598（全インターフェース公開）",
+                "address 未設定。schema 既定は "
+                "0.0.0.0:9598 で、認証なしに /metrics を"
+                "全インターフェースへ公開する。内部"
+                "メトリクス用 9598 と競合すれば起動失敗、"
+                "競合しなければ意図せぬ外部公開になる。"
+                "validate は通る（0.64.0 実測）。",
+                "address に bind 先（例 127.0.0.1:9598）を"
+                "明示する。",
+                VECTOR_PROMEXP + "（address）／"
+                + OWN_MEASUREMENT_1330_V,
+                VECTOR_APPLIES, c.label))
+        if ctype == "gcp_stackdriver_metrics":
+            ns = (c.get("default_namespace") or "") \
+                .strip().strip("\"'")
+            if ns in ("", "namespace"):
+                f.append(Finding(
+                    "V134", "low",
+                    "gcp_stackdriver_metrics "
+                    "default_namespace 未設定で既定 "
+                    "リテラル \"namespace\" 配下に入る",
+                    "default_namespace "
+                    + ("未設定" if not ns else "namespace")
+                    + "。schema 既定は文字通り \"namespace\""
+                    "で、namespace を持たないメトリクスが"
+                    "全てそこへ入り、複数サービス・複数 "
+                    "Vector で同名メトリクスが衝突・混線"
+                    "する。validate は通る（0.64.0 実測）。",
+                    "default_namespace にサービス名等を"
+                    "明示する。",
+                    VECTOR_GCP_METRICS
+                    + "（default_namespace）／"
+                    + OWN_MEASUREMENT_1330_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "clickhouse":
+            table = (c.get("table") or "").strip().strip("\"'")
+            if not (c.get("database") or "").strip() and \
+                    table and "." not in table and \
+                    "{{" not in table:
+                f.append(Finding(
+                    "V135", "low",
+                    "clickhouse database 未設定でサーバ既定 "
+                    "DB（通常 default）へ入る",
+                    "database 未設定で table=" + table
+                    + " に DB 修飾もない。書き込み先は"
+                    "サーバ既定 DB（通常 default）の同名"
+                    "テーブルになり、意図した DB からは"
+                    "見えない／無ければエラーで滞留する。"
+                    "validate は通る（0.64.0 実測）。",
+                    "database を明示するか table を "
+                    "db.table 形式にする。",
+                    VECTOR_CLICKHOUSE_1330 + "（database）／"
+                    + OWN_MEASUREMENT_1330_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "vector":
+            addrs = []
+            for key in ("address", "routing.endpoints"):
+                val = (c.get(key) or "").strip()
+                if val:
+                    addrs.append(val.strip("[]\"' "))
+            bare = [a for a in addrs
+                    if "://" not in a and "{{" not in a
+                    and "${" not in a]
+            if bare:
+                f.append(Finding(
+                    "V136", "medium",
+                    "vector sink スキームなし address は "
+                    "https 既定（平文 aggregator へ TLS "
+                    "接続し続ける）",
+                    "address=" + bare[0] + " にスキームが"
+                    "ない。schema 明記: スキームなしは "
+                    "https（0.61 以降）。平文前提の "
+                    "aggregator へ TLS で接続し続けて失敗・"
+                    "リトライ・背圧になり、ログが届かない。"
+                    "validate は通る（0.64.0 実測）。",
+                    "http:// または https:// を明示する"
+                    "（address は非推奨、routing.endpoints "
+                    "推奨）。",
+                    VECTOR_VECTOR_SINK + "（address）／"
+                    + OWN_MEASUREMENT_1330_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 13:30 session rules (F183-F188) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help +
+# real startup / local capture):
+# - F183: kafka topic_key without dynamic_topic: official
+#   docs, a value not in topics falls back to the first
+#   topic silently; --dry-run passes.
+# - F184: s3 without store_dir defaults to
+#   /tmp/fluent-bit/s3 and store_dir_limit_size default 0
+#   = unlimited; --dry-run passes.
+# - F185: slack without webhook passes --dry-run but real
+#   startup fails to initialize the plugin.
+# - F186: logdna without api_key passes --dry-run but real
+#   startup fails (mandatory property).
+# - F187: influxdb without database writes db=fluentbit
+#   (local HTTP capture); org default fluent.
+# - F188: blob input without database_file and without a
+#   success action re-emits the same file on every restart
+#   (measured twice).
+# Rejected: s3 upload_timeout is already F140.
+OWN_MEASUREMENT_1330_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_KAFKA_1330 = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/kafka")
+FLUENT_S3_1330 = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/s3")
+FLUENT_SLACK = ("https://docs.fluentbit.io/manual/"
+                "pipeline/outputs/slack")
+FLUENT_LOGDNA = ("https://docs.fluentbit.io/manual/"
+                 "pipeline/outputs/logdna")
+FLUENT_INFLUXDB = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/outputs/influxdb")
+FLUENT_BLOB = ("https://docs.fluentbit.io/manual/"
+               "pipeline/inputs/blob")
+
+
+def _f183_f188_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "output" and name == "kafka" and \
+                (c.get("topic_key") or "").strip() and \
+                not _truthy(c.get("dynamic_topic") or ""):
+            f.append(Finding(
+                "F183", "medium",
+                "kafka topic_key の値が topics 一覧外だと"
+                "先頭トピックへ無言フォールバックする",
+                "topic_key 指定で dynamic_topic 無効"
+                "（既定 false）。公式明記: レコード値が "
+                "topics 一覧に無い／欠落すると先頭"
+                "トピックへ送られ、意図しない consumer "
+                "へ誤配送される。--dry-run は通る"
+                "（5.2.2 実測）。",
+                "dynamic_topic on にするか、想定値を全て "
+                "topics に列挙しフォールバック先を意図"
+                "通りか確認する。",
+                FLUENT_KAFKA_1330 + "（topic_key）／"
+                + OWN_MEASUREMENT_1330_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "s3":
+            store = (c.get("store_dir") or "").strip()
+            limit = (c.get("store_dir_limit_size")
+                     or "").strip()
+            volatile = (not store or store.startswith(
+                ("/tmp", "/run")))
+            if volatile and limit in ("", "0"):
+                f.append(Finding(
+                    "F184", "medium",
+                    "s3 store_dir 既定 /tmp/fluent-bit/s3 "
+                    "＋上限無制限で未送信分が揮発領域に滞留",
+                    "store_dir " + ("未設定（既定 "
+                                     "/tmp/fluent-bit/s3）"
+                                     if not store else store)
+                    + " で store_dir_limit_size "
+                    + ("未設定" if not limit else "0")
+                    + "（既定 0 = 無制限）。未アップロード"
+                    "分が揮発領域に無制限滞留し、Pod "
+                    "再作成で消失＋ディスク圧迫になる。"
+                    "公式は永続ストレージ推奨。--dry-run "
+                    "は通る（5.2.2 実測）。",
+                    "store_dir に永続パス、"
+                    "store_dir_limit_size に上限を明示する。",
+                    FLUENT_S3_1330 + "（store_dir）／"
+                    + OWN_MEASUREMENT_1330_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "slack" and \
+                not (c.get("webhook") or "").strip():
+            f.append(Finding(
+                "F185", "medium",
+                "slack webhook 未設定（--dry-run は通るが"
+                "起動時に初期化失敗）",
+                "webhook 未設定。--dry-run は通るが実起動"
+                "では webhook 未定義で slack プラグイン"
+                "初期化に失敗し、全件届かない（5.2.2 "
+                "実測）。",
+                "webhook URL を明示する（秘密情報は環境"
+                "変数経由で）。",
+                FLUENT_SLACK + "（webhook）／"
+                + OWN_MEASUREMENT_1330_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "logdna" and \
+                not (c.get("api_key") or "").strip():
+            f.append(Finding(
+                "F186", "medium",
+                "logdna api_key 未設定（--dry-run は通るが"
+                "起動時に初期化失敗）",
+                "api_key 未設定。--dry-run は通るが実起動"
+                "では必須プロパティ未設定で初期化に失敗"
+                "し、全件届かない（5.2.2 実測）。",
+                "api_key を明示する（秘密情報は環境変数"
+                "経由で）。",
+                FLUENT_LOGDNA + "（api_key）／"
+                + OWN_MEASUREMENT_1330_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "influxdb":
+            has_db = (c.get("database") or "").strip()
+            has_bucket = (c.get("bucket") or "").strip()
+            has_org = (c.get("org") or "").strip()
+            if not has_db and not has_bucket:
+                f.append(Finding(
+                    "F187", "low",
+                    "influxdb database 未設定で既定 "
+                    "fluentbit DB へ書かれる",
+                    "database も bucket も未設定。help 既定"
+                    "は database=fluentbit で、意図した DB "
+                    "からは見えない（ローカル HTTP 捕捉で "
+                    "POST /write?db=fluentbit を確認、"
+                    "5.2.2 実測）。",
+                    "database（v1）または bucket+org（v2）"
+                    "を明示する。",
+                    FLUENT_INFLUXDB + "（database）／"
+                    + OWN_MEASUREMENT_1330_F,
+                    FLUENT_APPLIES, c.label))
+            elif has_bucket and not has_org:
+                f.append(Finding(
+                    "F187", "low",
+                    "influxdb bucket 指定で org 未設定だと"
+                    "既定 fluent org 前提になる",
+                    "bucket 指定で org 未設定。help 既定は "
+                    "org=fluent で、実 org と違えば書き込み"
+                    "が失敗し続ける。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "org を明示する。",
+                    FLUENT_INFLUXDB + "（org）／"
+                    + OWN_MEASUREMENT_1330_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "blob":
+            action = (c.get("upload_success_action")
+                      or "").strip().lower()
+            if not (c.get("database_file") or "").strip() \
+                    and action not in ("delete", "add_suffix"):
+                f.append(Finding(
+                    "F188", "medium",
+                    "blob database_file 未設定＋成功時"
+                    "アクション未設定で再起動のたびに"
+                    "同一ファイルを再送する",
+                    "database_file 未設定で "
+                    "upload_success_action も delete / "
+                    "add_suffix でない。処理済み追跡がなく"
+                    "ファイルも残るため、再起動のたびに"
+                    "同一ファイルが再 emit／再アップロード"
+                    "される（2回起動で両回 emit を実測、"
+                    "5.2.2）。",
+                    "database_file を明示するか "
+                    "upload_success_action delete / "
+                    "add_suffix を設定する。冪等な宛先なら"
+                    "抑制設定に理由を残す。",
+                    FLUENT_BLOB + "（database_file）／"
+                    + OWN_MEASUREMENT_1330_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -12256,6 +12604,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f165_f170_findings(comps))
     f.extend(_f171_f176_findings(comps))
     f.extend(_f177_f182_findings(comps))
+    f.extend(_f183_f188_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

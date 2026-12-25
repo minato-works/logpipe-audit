@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (312 + G001/G002)
+## Rules (324 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -551,7 +551,13 @@ V126 elasticsearch without `bulk.index` defaults to vector-%Y.%m.%d (low; offici
 V127 elasticsearch without `suppress_type_name` sends doc_type (medium; official docs) /
 V128 greptimedb_logs without `dbname` defaults to public (low; official docs) /
 V129 pulsar short topic resolves to public/default (low; official docs) /
-V130 loki expanded label keys lowercased by default (low; official docs).
+V130 loki expanded label keys lowercased by default (low; official docs) /
+V131 greptimedb_logs without `pipeline_name` defaults to identity (low; official docs) /
+V132 doris without `max_retries` retries without limit (low; official docs) /
+V133 prometheus_exporter without `address` binds 0.0.0.0:9598 (low; official docs) /
+V134 gcp_stackdriver_metrics `default_namespace` literal default (low; official docs) /
+V135 clickhouse without `database` uses the server default DB (low; official docs) /
+V136 vector sink scheme-less `address` defaults to https (medium; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1047,7 +1053,13 @@ F178 loki without `labels` defaults to job=fluent-bit only (low; official docs) 
 F179 es without `index` defaults to fluent-bit (low; official docs) /
 F180 tcp without `format` defaults to msgpack (low; official docs) /
 F181 kinesis_streams without `time_key` adds no timestamp (low; official docs) /
-F182 s3 without `region` defaults to us-east-1 (low; official docs).
+F182 s3 without `region` defaults to us-east-1 (low; official docs) /
+F183 kafka `topic_key` value outside `topics` silently falls back to the first topic (medium; official docs) /
+F184 s3 `store_dir` defaults to /tmp with no size limit (medium; official docs) /
+F185 slack without `webhook` fails plugin init at startup (medium; measured) /
+F186 logdna without `api_key` fails plugin init at startup (medium; measured) /
+F187 influxdb without `database` writes to the fluentbit DB (low; official docs) /
+F188 blob without `database_file` re-sends files on every restart (medium; measured).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

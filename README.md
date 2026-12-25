@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（312件＋G001/G002）
+## ルール（324件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -438,7 +438,13 @@ V126 elasticsearch bulk.index 未設定で vector-%Y.%m.%d 既定（low。公式
 V127 elasticsearch suppress_type_name 未設定で doc_type 送信形（medium。公式） /
 V128 greptimedb_logs dbname 未設定で public 既定（low。公式） /
 V129 pulsar 短縮 topic は public/default 解決（low。公式） /
-V130 loki 展開ラベルキーの lowercase 化既定（low。公式）
+V130 loki 展開ラベルキーの lowercase 化既定（low。公式） /
+V131 greptimedb_logs pipeline_name 未設定で identity 既定（low。公式） /
+V132 doris max_retries 未設定で無制限リトライ既定（low。公式） /
+V133 prometheus_exporter address 未設定で 0.0.0.0:9598 既定（low。公式） /
+V134 gcp_stackdriver_metrics default_namespace リテラル既定（low。公式） /
+V135 clickhouse database 未設定でサーバ既定 DB（low。公式） /
+V136 vector sink スキームなし address は https 既定（medium。公式）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -846,7 +852,13 @@ F178 loki labels 未設定で job=fluent-bit のみ（low。公式） /
 F179 es index 未設定で fluent-bit 既定（low。公式） /
 F180 tcp format 未設定で msgpack 既定（low。公式） /
 F181 kinesis_streams time_key 未設定で時刻なし（low。公式） /
-F182 s3 region 未設定で us-east-1 既定（low。公式）
+F182 s3 region 未設定で us-east-1 既定（low。公式） /
+F183 kafka topic_key 一覧外で先頭トピックへ無言フォールバック（medium。公式） /
+F184 s3 store_dir 既定 /tmp ＋上限無制限（medium。公式） /
+F185 slack webhook 未設定で起動時初期化失敗（medium。実測） /
+F186 logdna api_key 未設定で起動時初期化失敗（medium。実測） /
+F187 influxdb database 未設定で fluentbit DB 既定（low。公式） /
+F188 blob database_file 未設定で再起動ごとに再送（medium。実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

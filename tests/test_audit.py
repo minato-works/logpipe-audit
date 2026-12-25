@@ -9151,3 +9151,159 @@ class Session1230RulesTest(unittest.TestCase):
                      "V129", "V130", "F177", "F178",
                      "F179", "F180", "F181", "F182"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+
+
+class Session1330RulesTest(unittest.TestCase):
+    """V131-V136/F183-F188 measured 2026-12-25 13:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink_yaml(self, body):
+        return self._vec(
+            "sources:\n  s:\n    type: demo_logs\n"
+            "    format: json\n"
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v131_greptime_pipeline(self):
+        base = ("    type: greptimedb_logs\n"
+                "    endpoint: http://localhost:4000\n"
+                "    table: logs\n    dbname: prod\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V131"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    pipeline_name: app_pipeline\n"),
+            "V131"), [])
+
+    def test_v132_doris_max_retries(self):
+        base = ("    type: doris\n"
+                "    endpoints: [\"http://localhost:8030\"]\n"
+                "    database: logs\n    table: app\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V132"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    max_retries: 3\n"), "V132"), [])
+
+    def test_v133_prometheus_exporter_address(self):
+        base = "    type: prometheus_exporter\n"
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V133"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    address: 127.0.0.1:9598\n"),
+            "V133"), [])
+
+    def test_v134_gcp_metrics_namespace(self):
+        base = ("    type: gcp_stackdriver_metrics\n"
+                "    project_id: my-project\n"
+                "    resource:\n      type: global\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V134"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    default_namespace: app\n"),
+            "V134"), [])
+
+    def test_v135_clickhouse_database(self):
+        base = ("    type: clickhouse\n"
+                "    endpoint: http://localhost:8123\n"
+                "    table: app_logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V135"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    database: prod\n"), "V135"), [])
+        qualified = base.replace("table: app_logs",
+                                 "table: prod.app_logs")
+        self.assertEqual(self._sev(self._sink_yaml(qualified),
+                                   "V135"), [])
+
+    def test_v136_vector_sink_scheme(self):
+        base = ("    type: vector\n"
+                "    address: 127.0.0.1:6000\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V136"), ["medium"])
+        plain = base.replace("127.0.0.1:6000",
+                             "http://127.0.0.1:6000")
+        self.assertEqual(self._sev(self._sink_yaml(plain),
+                                   "V136"), [])
+
+    def test_f183_kafka_topic_key_fallback(self):
+        base = ("[OUTPUT]\n    Name kafka\n    Match *\n"
+                "    Brokers kafka:9092\n"
+                "    Topics allowed,other\n"
+                "    Topic_Key dest\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F183"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Dynamic_Topic on\n"), "F183"), [])
+
+    def test_f184_s3_store_dir(self):
+        base = ("[OUTPUT]\n    Name s3\n    Match *\n"
+                "    bucket my-log-archive\n"
+                "    region ap-northeast-1\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F184"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    store_dir /var/lib/fluent-bit/s3\n"
+            "    store_dir_limit_size 1G\n"), "F184"), [])
+
+    def test_f185_slack_webhook(self):
+        base = "[OUTPUT]\n    Name slack\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F185"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    webhook https://hooks.example.com/x\n"),
+            "F185"), [])
+
+    def test_f186_logdna_api_key(self):
+        base = "[OUTPUT]\n    Name logdna\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F186"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    api_key dummy\n"), "F186"), [])
+
+    def test_f187_influxdb_database(self):
+        base = ("[OUTPUT]\n    Name influxdb\n    Match *\n"
+                "    Host 127.0.0.1\n    Port 8086\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F187"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Database app\n"), "F187"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Bucket app\n"), "F187"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Bucket app\n    Org myorg\n"),
+            "F187"), [])
+
+    def test_f188_blob_resend(self):
+        _, findings = audit(
+            "[INPUT]\n    Name blob\n    Tag t\n"
+            "    Path /data/*.bin\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(findings, "F188"),
+                         ["medium"])
+        _, findings = audit(
+            "[INPUT]\n    Name blob\n    Tag t\n"
+            "    Path /data/*.bin\n"
+            "    database_file /var/lib/fb/blob.db\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(findings, "F188"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V131", "V132", "V133", "V134",
+                     "V135", "V136", "F183", "F184",
+                     "F185", "F186", "F187", "F188"):
+            self.assertIn(rule, KNOWN_RULES)
