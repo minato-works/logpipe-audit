@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（336件＋G001/G002）
+## ルール（348件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -450,7 +450,12 @@ V138 datadog_metrics site 未設定で US 既定（low。公式） /
 V139 prometheus_remote_write スキームなし endpoint は https 既定（medium。公式） /
 V140 greptimedb_metrics dbname 未設定で public 既定（low。公式） /
 V141 socket mode: udp は配送確認なし（low。公式） /
-V142 aws_cloudwatch_metrics region 未設定で AWS 既定チェーン依存（low。公式）
+V142 aws_cloudwatch_metrics region 未設定で AWS 既定チェーン依存（low。公式） /
+V143 datadog_metrics default_namespace 未設定で裸の名前で送信・集約（low。公式） /
+V144 mqtt source topic 未設定で既定 topic vector を購読（medium。公式） /
+V145 amqp source queue 未設定で既定 queue vector を消費（medium。公式） /
+V146 eventstoredb_metrics endpoint 未設定で localhost:2113 既定（medium。公式） /
+V147 elasticsearch/opensearch data_stream dataset/namespace 未設定で generic/default 集約（low。公式）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -870,7 +875,14 @@ F190 gcs store_dir 既定 /tmp ＋上限無制限（medium。公式） /
 F191 splunk splunk_token 未設定で起動時初期化失敗（medium。実測） /
 F192 syslog syslog_message_key 未設定で本文空（medium。公式） /
 F193 azure_blob tls 未設定で平文 HTTP 既定（medium。公式） /
-F194 kinesis_firehose delivery_stream / region 未設定で起動時初期化失敗（medium。実測）
+F194 kinesis_firehose delivery_stream / region 未設定で起動時初期化失敗（medium。実測） /
+F195 datadog tls 未設定で APIキー・本文が平文 HTTP（high。公式＋実測） /
+F196 loki host 未設定で 127.0.0.1:3100 既定（medium。公式＋実測） /
+F197 opentelemetry host 未設定で 127.0.0.1:80 既定（medium。公式＋実測） /
+F198 http host 未設定で 127.0.0.1:80 既定（medium。実測） /
+F199 bigquery dataset_id/table_id 未設定で宛先不定（medium。公式） /
+F200 bigquery 認証未設定・ADC 未対応・環境変数名注意（low。公式） /
+F201 stackdriver resource 未設定で global 集約（low。公式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

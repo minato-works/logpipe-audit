@@ -853,6 +853,7 @@ class TestMultiFile20261222(unittest.TestCase):
                    "    Buffer_Max_Size 1M\n")
         self.write("outputs.conf",
                    "[OUTPUT]\n    Name http\n    Match *\n"
+                   "    Host collector.internal\n"
                    "    Retry_Limit False\n"
                    "    storage.total_limit_size 1G\n")
         kind, findings = audit_files([main])
@@ -1396,6 +1397,7 @@ pipeline:
   outputs:
     - name: loki
       match: "*"
+      host: loki.internal
       retry_limit: 10
       storage.total_limit_size: 1G
 """
@@ -9446,4 +9448,146 @@ class Session1430RulesTest(unittest.TestCase):
         for rule in ("V137", "V138", "V139", "V140",
                      "V141", "V142", "F189", "F190",
                      "F191", "F192", "F193", "F194"):
+            self.assertIn(rule, KNOWN_RULES)
+
+
+class Session20261225_1630RulesTest(unittest.TestCase):
+    """V143-V147/F195-F201 measured 2026-12-25 16:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v143_datadog_metrics_namespace(self):
+        base = ("sources:\n  s:\n    type: internal_metrics\n"
+                "sinks:\n  out:\n    type: datadog_metrics\n"
+                "    inputs: [s]\n    site: datadoghq.eu\n")
+        self.assertEqual(self._sev(self._vec(base), "V143"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    default_namespace: app\n"), "V143"), [])
+
+    def test_v144_mqtt_source_topic(self):
+        base = ("sources:\n  s:\n    type: mqtt\n"
+                "    host: 127.0.0.1\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [s]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V144"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(base.replace(
+            "host: 127.0.0.1", "host: 127.0.0.1\n"
+            "    topic: sensors/#")), "V144"), [])
+
+    def test_v145_amqp_source_queue(self):
+        base = ("sources:\n  s:\n    type: amqp\n"
+                "    connection_string: amqp://127.0.0.1\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [s]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V145"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(base.replace(
+            "connection_string: amqp://127.0.1".replace(
+                "127.0.1", "127.0.0.1"),
+            "connection_string: amqp://127.0.0.1\n"
+            "    queue: app-logs")), "V145"), [])
+
+    def test_v146_eventstoredb_endpoint(self):
+        base = ("sources:\n  s:\n"
+                "    type: eventstoredb_metrics\n"
+                "sinks:\n  out:\n"
+                "    type: prometheus_exporter\n"
+                "    inputs: [s]\n")
+        self.assertEqual(self._sev(self._vec(base), "V146"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(base.replace(
+            "type: eventstoredb_metrics",
+            "type: eventstoredb_metrics\n"
+            "    endpoint: https://esdb.internal:2113/stats")),
+            "V146"), [])
+
+    def test_v147_data_stream_defaults(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n    type: elasticsearch\n"
+                "    inputs: [s]\n"
+                "    endpoints: [http://127.0.0.1:9200]\n"
+                "    mode: data_stream\n")
+        self.assertEqual(self._sev(self._vec(base), "V147"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(base +
+            "    data_stream:\n      dataset: app\n"
+            "      namespace: prod\n"), "V147"), [])
+
+    def test_f195_datadog_tls(self):
+        base = ("[OUTPUT]\n    Name datadog\n    Match *\n"
+                "    apikey dummy\n")
+        self.assertEqual(self._sev(self._fb(base), "F195"),
+                         ["high"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    tls on\n"), "F195"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Host 127.0.0.1\n    Port 10518\n"),
+            "F195"), [])
+
+    def test_f196_loki_host(self):
+        base = "[OUTPUT]\n    Name loki\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F196"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Host loki.internal\n"), "F196"), [])
+
+    def test_f197_opentelemetry_host(self):
+        base = ("[OUTPUT]\n    Name opentelemetry\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F197"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Port 4318\n"), "F197"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Host collector\n    Port 4318\n"),
+            "F197"), [])
+
+    def test_f198_http_host(self):
+        base = "[OUTPUT]\n    Name http\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F198"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Host example.internal\n"), "F198"), [])
+
+    def test_f199_f200_bigquery(self):
+        base = "[OUTPUT]\n    Name bigquery\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F199"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(base), "F200"),
+                         ["low"])
+        full = (base + "    dataset_id logs\n"
+                "    table_id app\n"
+                "    google_service_credentials /etc/gcp.json\n")
+        self.assertEqual(self._sev(self._fb(full), "F199"), [])
+        self.assertEqual(self._sev(self._fb(full), "F200"), [])
+
+    def test_f201_stackdriver_resource(self):
+        base = "[OUTPUT]\n    Name stackdriver\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F201"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    resource k8s_container\n"),
+            "F201"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V143", "V144", "V145", "V146", "V147",
+                     "F195", "F196", "F197", "F198", "F199",
+                     "F200", "F201"):
             self.assertIn(rule, KNOWN_RULES)

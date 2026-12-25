@@ -10,10 +10,27 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V142 and Fluent Bit rules F114-F194
+- Vector rules V066-V147 and Fluent Bit rules F114-F201
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 336 rules total, 645 tests). The
+  binaries unless noted; 348 rules total, 657 tests). The
   batches below are newest first.
+
+- V143-V147 / F195-F201 (348 rules): datadog_metrics without
+  `default_namespace` sends bare metric names (low). mqtt
+  source without `topic` and amqp source without `queue`
+  default to `vector` (medium). eventstoredb_metrics without
+  `endpoint` scrapes localhost:2113 (medium).
+  elasticsearch/opensearch data_stream without
+  dataset/namespace aggregates into generic/default (low).
+  Fluent Bit datadog without `tls` sends the API key and log
+  bodies over plain HTTP to the public intake (high,
+  measured by local capture). loki / opentelemetry / http
+  without `host` default to 127.0.0.1 (3100 / 80 / 80;
+  medium, measured). bigquery without
+  `dataset_id`/`table_id` has no destination (medium) and
+  without credentials hits the no-ADC /
+  GOOGLE_SERVICE_CREDENTIALS trap (low). stackdriver
+  without `resource` aggregates under global (low).
 
 - V137-V142 / F189-F194 (336 rules): datadog_logs and
   datadog_metrics without `site`/`endpoint` default to the

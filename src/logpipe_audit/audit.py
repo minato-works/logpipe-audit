@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 143)]
-    + [f"F{i:03d}" for i in range(1, 195)]
+    [f"V{i:03d}" for i in range(1, 148)]
+    + [f"F{i:03d}" for i in range(1, 202)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6002,6 +6002,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v125_v130_findings(comps))
     f.extend(_v131_v136_findings(comps))
     f.extend(_v137_v142_findings(comps))
+    f.extend(_v143_v147_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -12878,6 +12879,339 @@ def _f189_f194_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-25 16:30 session rules (V143-V147) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema):
+# - V143: datadog_metrics validates without
+#   default_namespace (schema default null); metrics with
+#   no namespace are sent bare and can collide/aggregate
+#   with other services (twin of V134).
+# - V144: mqtt source validates without topic; schema
+#   default topic is "vector", so it subscribes to a
+#   topic nobody publishes to and delivers nothing.
+# - V145: amqp source validates without queue; schema
+#   default queue is "vector".
+# - V146: eventstoredb_metrics validates without
+#   endpoint; schema default https://localhost:2113/stats
+#   (twin of V122/V124 localhost defaults).
+# - V147: elasticsearch/opensearch data_stream mode
+#   validates without dataset/namespace; schema defaults
+#   dataset=generic, namespace=default, so streams land
+#   in logs-generic-default.
+# Rejected: doris label_prefix default "vector" (final
+# label carries timestamp+uuid, no collision), nats
+# connection_name / amqp consumer defaults (cosmetic).
+OWN_MEASUREMENT_1630_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_DD_METRICS_1630 = ("https://vector.dev/docs/reference/"
+                          "configuration/sinks/"
+                          "datadog_metrics/")
+VECTOR_MQTT_SRC = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/mqtt/")
+VECTOR_AMQP_SRC = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/amqp/")
+VECTOR_ESDB = ("https://vector.dev/docs/reference/"
+               "configuration/sources/"
+               "eventstoredb_metrics/")
+VECTOR_ES_1630 = ("https://vector.dev/docs/reference/"
+                  "configuration/sinks/elasticsearch/")
+
+
+def _v143_v147_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "datadog_metrics" and \
+                not (c.get("default_namespace") or "").strip():
+            f.append(Finding(
+                "V143", "low",
+                "datadog_metrics default_namespace 未設定で"
+                "namespace 無しメトリクスが裸の名前で送られる",
+                "default_namespace 未設定（schema 既定 "
+                "null）。namespace を持たないメトリクスは"
+                "接頭辞なしで送信され、同名・同タグの別"
+                "サービスと同一系列に集約される／prefix "
+                "前提のダッシュボードからは見えない。"
+                "validate は通る（0.64.0 実測）。",
+                "default_namespace にサービス名を明示する。"
+                "上流が全メトリクスに namespace を付ける"
+                "場合は抑制設定に理由を残す。",
+                VECTOR_DD_METRICS_1630
+                + "（default_namespace）／"
+                + OWN_MEASUREMENT_1630_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "mqtt" and \
+                not (c.get("topic") or "").strip():
+            f.append(Finding(
+                "V144", "medium",
+                "mqtt source topic 未設定で既定 topic "
+                "\"vector\" を購読する（何も届かない）",
+                "topic 未設定。schema 既定は topic=vector "
+                "で、誰も publish しないトピックを購読し"
+                "続け、エラーなく無データになる。"
+                "validate は通る（0.64.0 実測）。",
+                "topic に購読対象を明示する。",
+                VECTOR_MQTT_SRC + "（topic）／"
+                + OWN_MEASUREMENT_1630_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "amqp" and \
+                not (c.get("queue") or "").strip():
+            f.append(Finding(
+                "V145", "medium",
+                "amqp source queue 未設定で既定 queue "
+                "\"vector\" を消費する",
+                "queue 未設定。schema 既定は queue=vector "
+                "で、意図したキューではなく vector キュー"
+                "を消費する（無ければ無データ、あれば別"
+                "用途のメッセージを奪う）。validate は"
+                "通る（0.64.0 実測）。",
+                "queue に消費対象を明示する。",
+                VECTOR_AMQP_SRC + "（queue）／"
+                + OWN_MEASUREMENT_1630_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "source" and \
+                ctype == "eventstoredb_metrics" and \
+                not (c.get("endpoint") or "").strip():
+            f.append(Finding(
+                "V146", "medium",
+                "eventstoredb_metrics endpoint 未設定で"
+                "既定 https://localhost:2113/stats を"
+                "スクレイプする",
+                "endpoint 未設定。schema 既定は "
+                "https://localhost:2113/stats で、同一"
+                "ホストに EventStoreDB が無ければメトリ"
+                "クスは一切取れない。validate は通る"
+                "（0.64.0 実測）。",
+                "endpoint に実サーバを明示する。同一"
+                "ホスト同居が意図通りなら抑制設定に理由"
+                "を残す。",
+                VECTOR_ESDB + "（endpoint）／"
+                + OWN_MEASUREMENT_1630_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype in (
+                "elasticsearch", "opensearch"):
+            mode = (c.get("mode") or "").strip().lower()
+            has_ds = any(k.startswith("data_stream.")
+                         for k in c.props)
+            if (mode == "data_stream" or has_ds) and \
+                    (not (c.get("data_stream.dataset")
+                          or "").strip()
+                     or not (c.get("data_stream.namespace")
+                             or "").strip()):
+                f.append(Finding(
+                    "V147", "low",
+                    ctype + " data_stream dataset / "
+                    "namespace 未設定で既定 generic / "
+                    "default に集約される",
+                    "data_stream モードで dataset / "
+                    "namespace の少なくとも一方が未設定。"
+                    "schema 既定は dataset=generic、"
+                    "namespace=default で、ストリーム名は "
+                    "logs-generic-default 等になり、"
+                    "dataset/namespace 前提の ILM・検索・"
+                    "保持ポリシーから外れる。validate は"
+                    "通る（0.64.0 実測）。",
+                    "data_stream.dataset と "
+                    "data_stream.namespace を明示する。",
+                    VECTOR_ES_1630 + "（data_stream）／"
+                    + OWN_MEASUREMENT_1630_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 16:30 session rules (F195-F201) ---
+# Measured on Fluent Bit 5.2.2 (real startup / local
+# capture, no external connections):
+# - F195: datadog tls help default off; official docs
+#   default host http-intake.logs.datadoghq.com (US) and
+#   recommend tls on. Local capture confirmed the API
+#   key travels as a plain HTTP header when tls is off.
+#   Localhost hosts (local proxy/agent) are exempt.
+# - F196: loki without host starts and logs
+#   hostname=127.0.0.1:3100 (official default too).
+# - F197: opentelemetry without host/port tries
+#   127.0.0.1:80 -- not the Collector standard 4318.
+# - F198: http without host tries 127.0.0.1:80.
+# - F199: bigquery dataset_id/table_id official default
+#   none, dataset/table must pre-exist; Fluent Bit does
+#   not create them.
+# - F200: bigquery has no ADC support (official);
+#   google_service_credentials defaults to the
+#   $GOOGLE_SERVICE_CREDENTIALS env var (not the usual
+#   GOOGLE_APPLICATION_CREDENTIALS).
+# - F201: stackdriver resource help/official default
+#   global; k8s/GCE attribution is lost.
+OWN_MEASUREMENT_1630_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_DATADOG_1630 = ("https://docs.fluentbit.io/manual/"
+                       "data-pipeline/outputs/datadog")
+FLUENT_LOKI_1630 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/loki")
+FLUENT_OTEL_1630 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/opentelemetry")
+FLUENT_HTTP_1630 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/http")
+FLUENT_BIGQUERY_1630 = ("https://docs.fluentbit.io/manual/"
+                        "data-pipeline/outputs/bigquery")
+FLUENT_STACKDRIVER_1630 = ("https://docs.fluentbit.io/manual/"
+                           "data-pipeline/outputs/stackdriver")
+
+
+def _f195_f201_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind != "output":
+            continue
+        host = (c.get("host") or "").strip().strip("\"'")
+        if name == "datadog":
+            tls = (c.get("tls") or "").strip().lower()
+            local = host.lower() in (
+                "127.0.0.1", "localhost", "::1") or \
+                host.lower().endswith(".local")
+            if tls not in ("on", "true", "yes") and not local \
+                    and (not host or "datadoghq" in host.lower()):
+                f.append(Finding(
+                    "F195", "high",
+                    "datadog tls 未設定で既定 off（APIキーと"
+                    "ログ本文が平文 HTTP で公開 intake へ）",
+                    "tls " + ("未設定" if not tls else tls)
+                    + "、host "
+                    + ("未設定（公式既定 http-intake.logs."
+                       "datadoghq.com、US）" if not host
+                       else host)
+                    + "。help 既定は tls=off で、公式は "
+                    "tls on 推奨。ローカル受信実測では "
+                    "APIキーが平文 HTTP ヘッダで送られた"
+                    "（5.2.2）。経路上でキーと本文が読める。",
+                    "tls on を明示する。ローカルプロキシ"
+                    "経由なら host をローカル宛に明示する。",
+                    FLUENT_DATADOG_1630 + "（tls / host）／"
+                    + OWN_MEASUREMENT_1630_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "loki" and not host:
+            f.append(Finding(
+                "F196", "medium",
+                "loki host 未設定で既定 127.0.0.1:3100 へ"
+                "送られる",
+                "host 未設定。公式既定は 127.0.0.1:3100 "
+                "で、実起動ログでも hostname=127.0.0.1:"
+                "3100 を確認（5.2.2 実測）。同一ホストに "
+                "Loki が無ければ接続失敗→リトライ枯渇で"
+                "消失する。コンテナ内では自分自身を指す。",
+                "host（と port）に実 Loki を明示する。"
+                "サイドカー同居が意図通りなら抑制設定に"
+                "理由を残す。",
+                FLUENT_LOKI_1630 + "（host）／"
+                + OWN_MEASUREMENT_1630_F,
+                FLUENT_APPLIES, c.label))
+        if name == "opentelemetry" and not host:
+            port = (c.get("port") or "").strip()
+            f.append(Finding(
+                "F197", "low" if port else "medium",
+                "opentelemetry host 未設定で既定 "
+                "127.0.0.1" + (":" + port if port
+                               else ":80（Collector 標準 "
+                                    "4318 ではない）")
+                + " へ送られる",
+                "host 未設定。公式既定は 127.0.0.1、"
+                "port 既定は 80 で、実起動でも "
+                "127.0.0.1:80 への接続失敗を確認"
+                "（5.2.2 実測）。Collector 標準は "
+                "4318/4317 のため、ローカルに Collector "
+                "があっても既定のままでは届かない。",
+                "host と port を別々に明示する"
+                "（例 host collector、port 4318）。",
+                FLUENT_OTEL_1630 + "（host / port）／"
+                + OWN_MEASUREMENT_1630_F,
+                FLUENT_APPLIES, c.label))
+        if name == "http" and not host:
+            f.append(Finding(
+                "F198", "medium",
+                "http host 未設定で既定 127.0.0.1:80 へ"
+                "送られる",
+                "host 未設定。実起動で 127.0.0.1:80 への"
+                "接続失敗を確認（5.2.2 実測）。同一"
+                "ホストに受信先が無ければリトライ枯渇で"
+                "消失する。",
+                "host（と port / uri）に実宛先を明示"
+                "する。ローカル宛が意図通りなら抑制設定"
+                "に理由を残す。",
+                FLUENT_HTTP_1630 + "（host）／"
+                + OWN_MEASUREMENT_1630_F,
+                FLUENT_APPLIES, c.label))
+        if name == "bigquery":
+            missing = [k for k in ("dataset_id", "table_id")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F199", "medium",
+                    "bigquery " + " / ".join(missing)
+                    + " 未設定（宛先が定まらず挿入できない）",
+                    " / ".join(missing) + " 未設定。公式: "
+                    "既定は none で、dataset/table は事前"
+                    "作成必須、Fluent Bit は作らない。"
+                    "宛先が定まらないままでは挿入は成功"
+                    "しない。",
+                    "dataset_id と table_id の両方を明示"
+                    "し、事前に作成しておく。",
+                    FLUENT_BIGQUERY_1630
+                    + "（dataset_id / table_id）／"
+                    + OWN_MEASUREMENT_1630_F,
+                    FLUENT_APPLIES, c.label))
+            cred_keys = ("google_service_credentials",
+                         "service_account_email",
+                         "service_account_secret")
+            if not any((c.get(k) or "").strip()
+                       for k in cred_keys):
+                f.append(Finding(
+                    "F200", "low",
+                    "bigquery 認証情報未設定（ADC 未対応・"
+                    "環境変数名は GOOGLE_SERVICE_"
+                    "CREDENTIALS）",
+                    "google_service_credentials / "
+                    "service_account_* がいずれも未設定。"
+                    "公式明記: ADC（Application Default "
+                    "Credentials）は未対応で、既定は環境"
+                    "変数 $GOOGLE_SERVICE_CREDENTIALS"
+                    "（通常の GOOGLE_APPLICATION_"
+                    "CREDENTIALS ではない）。GKE Workload "
+                    "Identity 前提や変数名取り違えでは認証"
+                    "失敗で全件届かない。",
+                    "google_service_credentials を明示する"
+                    "か、$GOOGLE_SERVICE_CREDENTIALS を"
+                    "設定している場合は抑制設定に理由を"
+                    "残す。",
+                    FLUENT_BIGQUERY_1630
+                    + "（google_service_credentials）／"
+                    + OWN_MEASUREMENT_1630_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "stackdriver":
+            resource = (c.get("resource") or "").strip() \
+                .lower()
+            if resource in ("", "global"):
+                f.append(Finding(
+                    "F201", "low",
+                    "stackdriver resource 未設定で既定 "
+                    "global に集約される",
+                    "resource "
+                    + ("未設定" if not resource else resource)
+                    + "。help/公式既定は global で、"
+                    "k8s_container / gce_instance 等の帰属"
+                    "情報が付かず、resource 絞り込みの"
+                    "クエリ・アラートから漏れる。",
+                    "実行環境に合わせて resource"
+                    "（k8s_container 等）と resource_labels "
+                    "を明示する。global が意図通りなら抑制"
+                    "設定に理由を残す。",
+                    FLUENT_STACKDRIVER_1630
+                    + "（resource）／"
+                    + OWN_MEASUREMENT_1630_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -12919,6 +13253,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f177_f182_findings(comps))
     f.extend(_f183_f188_findings(comps))
     f.extend(_f189_f194_findings(comps))
+    f.extend(_f195_f201_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

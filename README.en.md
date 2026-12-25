@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (336 + G001/G002)
+## Rules (348 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -563,7 +563,12 @@ V138 datadog_metrics without `site` defaults to US (low; official docs) /
 V139 prometheus_remote_write scheme-less `endpoint` defaults to https (medium; official docs) /
 V140 greptimedb_metrics without `dbname` defaults to public (low; official docs) /
 V141 socket `mode: udp` has no delivery confirmation (low; official docs) /
-V142 aws_cloudwatch_metrics without `region` depends on the AWS default chain (low; official docs).
+V142 aws_cloudwatch_metrics without `region` depends on the AWS default chain (low; official docs) /
+V143 datadog_metrics without `default_namespace` sends bare metric names that aggregate (low; official docs) /
+V144 mqtt source without `topic` subscribes to the default topic `vector` (medium; official docs) /
+V145 amqp source without `queue` consumes the default queue `vector` (medium; official docs) /
+V146 eventstoredb_metrics without `endpoint` scrapes localhost:2113 (medium; official docs) /
+V147 elasticsearch/opensearch data_stream without dataset/namespace aggregates into generic/default (low; official docs)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1071,7 +1076,14 @@ F190 gcs `store_dir` defaults to /tmp with no size limit (medium; official docs)
 F191 splunk without `splunk_token` fails plugin init at startup (medium; measured) /
 F192 syslog without `syslog_message_key` sends an empty message (medium; official docs) /
 F193 azure_blob without `tls` defaults to plain HTTP (medium; official docs) /
-F194 kinesis_firehose without `delivery_stream` / `region` fails plugin init at startup (medium; measured).
+F194 kinesis_firehose without `delivery_stream` / `region` fails plugin init at startup (medium; measured) /
+F195 datadog without `tls` sends the API key and log bodies over plain HTTP (high; official docs + measured) /
+F196 loki without `host` defaults to 127.0.0.1:3100 (medium; official docs + measured) /
+F197 opentelemetry without `host` defaults to 127.0.0.1:80, not the Collector 4318 (medium; official docs + measured) /
+F198 http without `host` defaults to 127.0.0.1:80 (medium; measured) /
+F199 bigquery without `dataset_id`/`table_id` has no destination (medium; official docs) /
+F200 bigquery without credentials: no ADC support, env var is GOOGLE_SERVICE_CREDENTIALS (low; official docs) /
+F201 stackdriver without `resource` aggregates under global (low; official docs)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
