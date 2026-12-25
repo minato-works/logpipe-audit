@@ -9687,3 +9687,144 @@ class Session20261225_1730RulesTest(unittest.TestCase):
         for rule in ("V148", "V149", "F202", "F203", "F204",
                      "F205", "F206", "F207"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session20261225_1830RulesTest(unittest.TestCase):
+    """V150-V153/F208-F213 measured 2026-12-25 18:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v150_azure_append_uuid(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n    type: azure_blob\n"
+                "    inputs: [s]\n"
+                "    container_name: logs\n"
+                "    blob_type: append\n"
+                "    blob_append_uuid: true\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V150"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(
+            base.replace("true", "false")), "V150"), [])
+        self.assertEqual(self._sev(self._vec(
+            base.replace("append", "block")), "V150"), [])
+
+    def test_v151_s3_key_prefix(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n    type: aws_s3\n"
+                "    inputs: [s]\n    bucket: b\n"
+                "    region: ap-northeast-1\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V151"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    key_prefix: date=%F/\n"),
+            "V151"), [])
+
+    def test_v152_retry_custom(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n    type: http\n"
+                "    inputs: [s]\n"
+                "    uri: http://127.0.0.1:9999/logs\n"
+                "    encoding:\n      codec: json\n"
+                "    retry_strategy:\n"
+                "      type: custom\n"
+                "      status_codes: [400]\n")
+        self.assertEqual(self._sev(self._vec(base), "V152"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(base.replace(
+            "[400]", "[429, 503]")), "V152"), [])
+        self.assertEqual(self._sev(self._vec(base.replace(
+            "[400]", "[503]")), "V152"), ["low"])
+
+    def test_v153_gelf_strict(self):
+        base = ("sources:\n  s:\n    type: socket\n"
+                "    mode: udp\n"
+                "    address: 127.0.0.1:12201\n"
+                "    decoding:\n      codec: gelf\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [s]\n")
+        self.assertEqual(self._sev(self._vec(base), "V153"),
+                         ["low"])
+        relaxed = base.replace(
+            "codec: gelf\n",
+            "codec: gelf\n      gelf:\n"
+            "        validation: relaxed\n")
+        self.assertEqual(self._sev(self._vec(relaxed),
+                                   "V153"), [])
+
+    def test_f208_es_host(self):
+        base = "[OUTPUT]\n    Name es\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F208"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Host es.internal\n"), "F208"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    cloud_id dummy:xyz\n"), "F208"), [])
+
+    def test_f209_kafka_brokers(self):
+        base = "[OUTPUT]\n    Name kafka\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F209"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    brokers kafka:9092\n"), "F209"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    rdkafka.bootstrap.servers "
+            "kafka:9092\n"), "F209"), [])
+
+    def test_f210_s3_bucket(self):
+        base = "[OUTPUT]\n    Name s3\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F210"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    bucket logs\n"), "F210"), [])
+
+    def test_f211_kinesis_streams(self):
+        base = ("[OUTPUT]\n    Name kinesis_streams\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F211"),
+                         ["medium"])
+        full = base + "    stream app\n" \
+            "    region ap-northeast-1\n"
+        self.assertEqual(self._sev(self._fb(full), "F211"),
+                         [])
+
+    def test_f212_datadog_apikey(self):
+        base = "[OUTPUT]\n    Name datadog\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F212"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    apikey dummy\n"), "F212"), [])
+
+    def test_f213_azure_blob_dest(self):
+        base = "[OUTPUT]\n    Name azure_blob\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F213"),
+                         ["medium"])
+        full = base + "    account_name dummy\n" \
+            "    container_name logs\n"
+        self.assertEqual(self._sev(self._fb(full), "F213"),
+                         [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V150", "V151", "V152", "V153",
+                     "F208", "F209", "F210", "F211",
+                     "F212", "F213"):
+            self.assertIn(rule, KNOWN_RULES)
+        # 366 rules + G001/G002; the 357 headline before
+        # this session overcounted by one (356 actual).
+        self.assertEqual(len(KNOWN_RULES), 368)

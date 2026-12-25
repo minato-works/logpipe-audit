@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（357件＋G001/G002）
+## ルール（366件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -457,7 +457,11 @@ V145 amqp source queue 未設定で既定 queue vector を消費（medium。公�
 V146 eventstoredb_metrics endpoint 未設定で localhost:2113 既定（medium。公式） /
 V147 elasticsearch/opensearch data_stream dataset/namespace 未設定で generic/default 集約（low。公式） /
 V148 opentelemetry codec json＋バッチ送信は OTLP ボディとして不正（medium。公式） /
-V149 splunk_hec indexer acknowledgements 無効で HTTP 成功＝配送完了扱い（low。公式）
+V149 splunk_hec indexer acknowledgements 無効で HTTP 成功＝配送完了扱い（low。公式） /
+V150 azure_blob append + blob_append_uuid 有効で flush ごとに別 blob（medium。公式＋実測） /
+V151 aws_s3 key_prefix 未設定で既定 date=%F（末尾スラッシュなし、low。公式＋実測） /
+V152 retry_strategy custom に 429/5xx が無い（一時失敗で破棄、medium〜low。公式＋実測） /
+V153 GELF decoding validation strict 既定（緩い GELF は decode で落ちる、low。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -890,7 +894,13 @@ F203 cloudwatch_logs region/log_group_name 未設定で宛先不定（medium。�
 F204 azure customer_id/shared_key 未設定で認証不可（medium。公式＋実測） /
 F205 azure log_type 未設定で既定 fluentbit 種別（low。公式＋実測） /
 F206 gelf host 未設定で 127.0.0.1:12201 既定（medium。公式＋実測） /
-F207 gelf mode udp は到達確認なし（low。公式）
+F207 gelf mode udp は到達確認なし（low。公式） /
+F208 es/opensearch host 未設定で 127.0.0.1:9200 既定（medium。公式＋実測） /
+F209 kafka brokers 未設定で接続先なし（medium。公式＋実測） /
+F210 s3 bucket 未設定で保存先なし（medium。公式＋実測） /
+F211 kinesis_streams stream/region 未設定で宛先不定（medium。公式＋実測） /
+F212 datadog apikey 未設定で認証不可（medium。公式＋実測） /
+F213 azure_blob account_name/container_name 未設定で宛先不定（medium。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (357 + G001/G002)
+## Rules (366 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -570,7 +570,11 @@ V145 amqp source without `queue` consumes the default queue `vector` (medium; of
 V146 eventstoredb_metrics without `endpoint` scrapes localhost:2113 (medium; official docs) /
 V147 elasticsearch/opensearch data_stream without dataset/namespace aggregates into generic/default (low; official docs) /
 V148 opentelemetry `codec: json` with batching is not a valid OTLP body (medium; official docs) /
-V149 splunk_hec indexer acknowledgements disabled counts HTTP success as delivered (low; official docs)
+V149 splunk_hec indexer acknowledgements disabled counts HTTP success as delivered (low; official docs) /
+V150 azure_blob append + blob_append_uuid splits into a new blob per flush (medium; official docs + measured) /
+V151 aws_s3 without key_prefix defaults to date=%F with no trailing slash (low; official docs + measured) /
+V152 retry_strategy custom without 429/5xx drops batches on transient failures (medium-low; official docs + measured) /
+V153 GELF decoding validation defaults to strict, dropping loose GELF at decode (low; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1091,7 +1095,13 @@ F203 cloudwatch_logs without `region`/`log_group_name` has no destination (mediu
 F204 azure without `customer_id`/`shared_key` cannot authenticate (medium; official docs + measured) /
 F205 azure without `log_type` lands in the default `fluentbit` type (low; official docs + measured) /
 F206 gelf without `host` defaults to 127.0.0.1:12201 (medium; official docs + measured) /
-F207 gelf `mode udp` has no delivery confirmation (low; official docs)
+F207 gelf `mode udp` has no delivery confirmation (low; official docs) /
+F208 es/opensearch without host defaults to 127.0.0.1:9200 (medium; official docs + measured) /
+F209 kafka without brokers has no destination (medium; official docs + measured) /
+F210 s3 without bucket has no destination (medium; official docs + measured) /
+F211 kinesis_streams without stream/region has no destination (medium; official docs + measured) /
+F212 datadog without apikey cannot authenticate (medium; official docs + measured) /
+F213 azure_blob without account_name/container_name has no destination (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

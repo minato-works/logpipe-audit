@@ -10,10 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V149 and Fluent Bit rules F114-F207
+- Vector rules V066-V153 and Fluent Bit rules F114-F213
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 357 rules total, 664 tests). The
+  binaries unless noted; 366 rules total, 675 tests). The
   batches below are newest first.
+
+- V150-V153 / F208-F213 (366 rules): azure_blob append
+  with `blob_append_uuid` splits into a new blob per
+  flush (medium). aws_s3 without `key_prefix` defaults to
+  `date=%F` with no trailing slash, outside partition
+  discovery (low). `retry_strategy` custom without 429/5xx
+  drops batches on transient failures (medium-low). GELF
+  decoding validation defaults to strict, dropping loose
+  GELF at decode (low). Fluent Bit es/opensearch without
+  `host` defaults to 127.0.0.1:9200 (medium, measured
+  --dry-run); kafka without `brokers`, s3 without
+  `bucket`, kinesis_streams without `stream`/`region`,
+  datadog without `apikey`, and azure_blob without
+  `account_name`/`container_name` have no destination or
+  cannot authenticate (medium). Note: the previous 357
+  headline overcounted by one (356 actual).
 
 - V148-V149 / F202-F207 (357 rules): opentelemetry sink
   `codec: json` with batching is not a valid OTLP body

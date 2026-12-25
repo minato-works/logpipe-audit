@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 150)]
-    + [f"F{i:03d}" for i in range(1, 208)]
+    [f"V{i:03d}" for i in range(1, 154)]
+    + [f"F{i:03d}" for i in range(1, 214)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6004,6 +6004,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v137_v142_findings(comps))
     f.extend(_v143_v147_findings(comps))
     f.extend(_v148_v149_findings(comps))
+    f.extend(_v150_v153_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -13428,6 +13429,282 @@ def _f202_f207_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 18:30 session rules (V150-V153) ---
+# Measured on Vector 0.64.0 (validate --no-environment):
+# azure_blob append + blob_append_uuid, aws_s3 without
+# key_prefix, http retry_strategy custom status_codes
+# [400], and socket gelf decoding without validation all
+# validate clean. Official defaults: azure append shares
+# one blob name across batches (uuid splits per flush),
+# aws_s3 key_prefix defaults to "date=%F" with no trailing
+# slash added, retry_strategy custom retries only the
+# listed status codes, gelf validation defaults to strict.
+# Rejected: opentelemetry source signal_types partial
+# shape did not validate as written (needs schema check),
+# kafka input group_id already F066, console target
+# default unconfirmed for 0.64.
+OWN_MEASUREMENT_1830_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_AZURE_BLOB_1830 = ("https://vector.dev/docs/reference/"
+                          "configuration/sinks/azure_blob/")
+VECTOR_AWS_S3_1830 = ("https://vector.dev/docs/reference/"
+                      "configuration/sinks/aws_s3/")
+VECTOR_RETRY_1830 = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/http/")
+VECTOR_GELF_1830 = ("https://vector.dev/docs/reference/"
+                    "configuration/sources/socket/")
+
+
+def _v150_v153_findings(comps) -> list[Finding]:
+    import re as _re
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "azure_blob":
+            blob_type = (c.get("blob_type") or "block") \
+                .strip().strip("\"'").lower()
+            uuid = c.get("blob_append_uuid")
+            if blob_type == "append" and uuid is not None \
+                    and _truthy(uuid) \
+                    and not _is_placeholder(uuid):
+                f.append(Finding(
+                    "V150", "medium",
+                    "azure_blob append + blob_append_uuid "
+                    "有効（flush ごとに別 blob）",
+                    "blob_type append は複数バッチが同じ "
+                    "blob 名を共有して追記する前提だが、"
+                    "blob_append_uuid 有効では flush ごとに"
+                    "別 append blob になる。下流が想定 blob "
+                    "だけを読むと大部分が見えなくなる。"
+                    "validate は通る（0.64.0 実測）。",
+                    "append で1ファイル追記が意図なら "
+                    "blob_append_uuid を無効にする。flush "
+                    "ごとの独立 blob が意図的なら抑制設定に"
+                    "理由を残す。",
+                    VECTOR_AZURE_BLOB_1830
+                    + "（blob_type / blob_append_uuid）／"
+                    + OWN_MEASUREMENT_1830_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "aws_s3" \
+                and not (c.get("key_prefix") or "").strip():
+            f.append(Finding(
+                "V151", "low",
+                "aws_s3 key_prefix 未設定で既定 date=%F"
+                "（末尾スラッシュなし）",
+                "key_prefix 未設定。公式既定は date=%F で"
+                "末尾 / は自動追加されないため、キー形は "
+                "date=YYYY-MM-DD<時刻>-<uuid> のようになり、"
+                "date=YYYY-MM-DD/ 前提の partition "
+                "discovery（Athena / Glue 等）から外れうる。"
+                "validate は通る（0.64.0 実測）。",
+                "partition 前提なら key_prefix に "
+                "date=%F/ のように末尾 / まで明示する。"
+                "prefix 文字列検索で読む運用なら抑制設定に"
+                "理由を残す。",
+                VECTOR_AWS_S3_1830 + "（key_prefix）／"
+                + OWN_MEASUREMENT_1830_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "sink":
+            stype = (c.get("retry_strategy.type") or "") \
+                .strip().strip("\"'").lower()
+            if stype == "custom":
+                raw = c.get("retry_strategy.status_codes") or ""
+                codes = [int(x) for x in
+                         _re.findall(r"\d{3}", raw)]
+                has_429 = 429 in codes
+                has_5xx = any(500 <= x <= 599 for x in codes)
+                if not (has_429 and has_5xx):
+                    sev = "medium" if not (has_429 or has_5xx) \
+                        else "low"
+                    missing = []
+                    if not has_429:
+                        missing.append("429")
+                    if not has_5xx:
+                        missing.append("5xx")
+                    f.append(Finding(
+                        "V152", sev,
+                        "retry_strategy custom に "
+                        + " / ".join(missing)
+                        + " が無い（一時失敗で破棄）",
+                        "retry_strategy custom は列挙した "
+                        "status_codes だけ再送する。"
+                        + " / ".join(missing)
+                        + " が含まれないため、throttling / "
+                        "サーバ一時エラーでもバッチが破棄され"
+                        "うる。validate は通る"
+                        "（0.64.0 実測、[400] のみで確認）。",
+                        "status_codes に 429 と代表的な 5xx "
+                        "（500/502/503/504 等）を加えるか、"
+                        "retry_strategy 自体を外して既定に戻す。"
+                        "即破棄が意図的なら抑制設定に理由を"
+                        "残す。",
+                        VECTOR_RETRY_1830
+                        + "（retry_strategy）／"
+                        + OWN_MEASUREMENT_1830_V,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "source":
+            codec = (c.get("decoding.codec") or "") \
+                .strip().strip("\"'").lower()
+            validation = (c.get("decoding.gelf.validation")
+                          or "").strip().strip("\"'").lower()
+            if codec == "gelf" and validation in ("", "strict"):
+                f.append(Finding(
+                    "V153", "low",
+                    "GELF decoding validation strict 既定"
+                    "（緩い GELF は decode で落ちる）",
+                    "decoding.codec gelf で validation が "
+                    "strict（既定）。version 違い・"
+                    "underscore なし追加フィールド・"
+                    "bool/object 値など緩い GELF は decode "
+                    "error でイベントが落ちる。validate は"
+                    "通る（0.64.0 実測）。",
+                    "送信元が GELF 仕様準拠でない可能性が"
+                    "あれば validation を relaxed にする。"
+                    "strict な入力検証が意図的なら抑制設定に"
+                    "理由を残す。",
+                    VECTOR_GELF_1830 + "（decoding.gelf）／"
+                    + OWN_MEASUREMENT_1830_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 18:30 session rules (F208-F213) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help,
+# no external connections): es / opensearch / kafka / s3 /
+# kinesis_streams / datadog outputs all pass --dry-run
+# with the destination fields below unset; azure_blob
+# without account/container crashes in --dry-run
+# (exit 134, same class as F193). Help marks azure_blob
+# account_name / container_name mandatory. Official
+# defaults: es host 127.0.0.1:9200, kafka brokers none,
+# s3 bucket none, kinesis stream/region none, datadog
+# apikey none.
+OWN_MEASUREMENT_1830_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_ES_1830 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/outputs/elasticsearch")
+FLUENT_KAFKA_1830 = ("https://docs.fluentbit.io/manual/"
+                     "data-pipeline/outputs/kafka")
+FLUENT_S3_1830 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/outputs/s3")
+FLUENT_KINESIS_1830 = ("https://docs.fluentbit.io/manual/"
+                       "data-pipeline/outputs/kinesis")
+FLUENT_DATADOG_1830 = ("https://docs.fluentbit.io/manual/"
+                       "data-pipeline/outputs/datadog")
+FLUENT_AZURE_BLOB_1830 = ("https://docs.fluentbit.io/manual/"
+                          "data-pipeline/outputs/azure_blob")
+
+
+def _f208_f213_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "output":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        if name in ("es", "elasticsearch", "opensearch") \
+                and not (c.get("host") or "").strip() \
+                and not (c.get("cloud_id") or "").strip() \
+                and not (c.get("upstream") or "").strip():
+            f.append(Finding(
+                "F208", "medium",
+                name + " 出力 host 未設定で既定 "
+                "127.0.0.1:9200 へ送る",
+                "host / cloud_id / upstream いずれも"
+                "未設定。公式既定は 127.0.0.1:9200 で、"
+                "意図したクラスタへ届かず再試行枯渇で"
+                "消えるか、ローカルの別クラスタへ誤配送"
+                "される。--dry-run は通る（5.2.2 実測）。",
+                "host に宛先クラスタを明示する（cloud_id "
+                "利用時も可）。sidecar 等ローカル宛が意図"
+                "通りなら抑制設定に理由を残す。",
+                FLUENT_ES_1830 + "（host）／"
+                + OWN_MEASUREMENT_1830_F,
+                FLUENT_APPLIES, c.label))
+        if name == "kafka" \
+                and not (c.get("brokers") or "").strip() \
+                and not (c.get("rdkafka.bootstrap.servers")
+                         or "").strip():
+            f.append(Finding(
+                "F209", "medium",
+                "kafka 出力 brokers 未設定で接続先が無い",
+                "brokers（rdkafka.bootstrap.servers 代替"
+                "含む）が未設定（公式既定 none）。接続先"
+                "ブローカーが設定から確定できず、この出力"
+                "へ一切届かない。--dry-run は通る"
+                "（5.2.2 実測）。",
+                "brokers にブローカー一覧を明示する。",
+                FLUENT_KAFKA_1830 + "（brokers）／"
+                + OWN_MEASUREMENT_1830_F,
+                FLUENT_APPLIES, c.label))
+        if name == "s3" \
+                and not (c.get("bucket") or "").strip():
+            f.append(Finding(
+                "F210", "medium",
+                "s3 出力 bucket 未設定で保存先が無い",
+                "bucket 未設定（公式既定 none）。保存先"
+                "バケットが設定から確定できない。"
+                "--dry-run は通る（5.2.2 実測）。",
+                "bucket に保存先バケットを明示する。",
+                FLUENT_S3_1830 + "（bucket）／"
+                + OWN_MEASUREMENT_1830_F,
+                FLUENT_APPLIES, c.label))
+        if name == "kinesis_streams":
+            missing = [k for k in ("stream", "region")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F211", "medium",
+                    "kinesis_streams " + " / ".join(missing)
+                    + " 未設定で宛先が確定しない",
+                    " / ".join(missing) + " が未設定"
+                    "（公式既定 none）。宛先ストリーム／"
+                    "リージョンが設定から確定できない"
+                    "（firehose 側は F194）。--dry-run は"
+                    "通る（5.2.2 実測）。",
+                    "stream と region を明示する。region を"
+                    "環境側解決に任せる運用なら抑制設定に"
+                    "理由を残す。",
+                    FLUENT_KINESIS_1830
+                    + "（stream / region）／"
+                    + OWN_MEASUREMENT_1830_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "datadog" \
+                and not (c.get("apikey") or "").strip():
+            f.append(Finding(
+                "F212", "medium",
+                "datadog 出力 apikey 未設定で認証できない",
+                "apikey 未設定（公式既定 none、必須）。"
+                "API キーが無いと intake に拒否され、"
+                "再試行上限後に破棄される。--dry-run は"
+                "通る（5.2.2 実測）。",
+                "apikey を明示する（環境変数展開でも可）。",
+                FLUENT_DATADOG_1830 + "（apikey）／"
+                + OWN_MEASUREMENT_1830_F,
+                FLUENT_APPLIES, c.label))
+        if name == "azure_blob":
+            missing = [k for k in
+                       ("account_name", "container_name")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F213", "medium",
+                    "azure_blob " + " / ".join(missing)
+                    + " 未設定で宛先が確定しない",
+                    " / ".join(missing) + " が未設定"
+                    "（ヘルプで mandatory 明記）。宛先"
+                    "アカウント／コンテナが設定から確定"
+                    "できない。--dry-run はクラッシュした"
+                    "（5.2.2 実測、exit 134）。",
+                    "account_name と container_name を"
+                    "明示する。",
+                    FLUENT_AZURE_BLOB_1830
+                    + "（account_name / container_name）／"
+                    + OWN_MEASUREMENT_1830_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -13471,6 +13748,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f189_f194_findings(comps))
     f.extend(_f195_f201_findings(comps))
     f.extend(_f202_f207_findings(comps))
+    f.extend(_f208_f213_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
