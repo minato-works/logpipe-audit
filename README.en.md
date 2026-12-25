@@ -14,13 +14,20 @@ every rule. Config files never leave your machine.
 
 ## Why
 
-`vector validate` and `fluent-bit --dry-run` check syntax and schema.
-They pass configurations that silently drop logs during an outage:
+`vector validate` and `fluent-bit --dry-run` are the first line of
+defence: they check that a configuration loads and is well-formed
+(Vector also checks topology and sink health). They are not
+designed to judge whether a valid configuration keeps its logs
+during an outage, and they pass configurations that silently
+drop logs then:
 default-value traps (an unset buffer is a memory buffer, an unset
 `Retry_Limit` is 1, an unset `storage.type` is `memory`), routes that
 lead nowhere, retry settings whose meaning is not what they look like.
-logpipe-audit checks the operational semantics instead, and fails CI
-(exit code 1) on high-severity findings.
+logpipe-audit complements them: it checks those operational semantics
+deterministically, locally, with a cited source per rule, and
+fails CI (exit code 1) on high-severity findings. It detects
+known silent-loss patterns; it cannot prove a configuration
+loses nothing.
 
 Measured examples (2026-12-22, real binaries):
 

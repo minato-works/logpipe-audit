@@ -12,7 +12,7 @@ Fluent Bit 5.2.2 binaries.
 
 - Vector rules V066-V168 and Fluent Bit rules F114-F253
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 421 rules total, 724 tests). The
+  binaries unless noted; 421 rules total, 726 tests). The
   batches below are newest first.
 
 - V164-V168 / F251-F253 (421 rules): unauthenticated Vector

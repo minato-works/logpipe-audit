@@ -10519,6 +10519,43 @@ class Session20261226_0030RulesTest(unittest.TestCase):
         self.assertEqual(
             self._sev(self._fb_yaml(ok), "F253"), [])
 
+    def test_f008_unlimited_retry_filesystem_no_total_limit(self):
+        # F008 had no direct test (2026-12-26 01:30 audit): unlimited
+        # retry on a filesystem buffer with no total cap fills the disk.
+        cfg = ("[SERVICE]\n    Flush 1\n"
+               "    storage.path /tmp/flb-storage\n"
+               "[INPUT]\n    Name dummy\n    Tag app.log\n"
+               "    storage.type filesystem\n"
+               "[OUTPUT]\n    Name http\n    Match *\n"
+               "    Host example.invalid\n"
+               "    Retry_Limit False\n"
+               "    storage.type filesystem\n")
+        kind, findings = audit(cfg)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertEqual(
+            [f.severity for f in findings if f.rule == "F008"],
+            ["medium"])
+        capped = cfg.replace(
+            "Retry_Limit False\n",
+            "Retry_Limit False\n    storage.total_limit_size 1G\n")
+        _, findings = audit(capped)
+        self.assertEqual(
+            [f for f in findings if f.rule == "F008"], [])
+
+    def test_g001_unknown_kind_is_info_not_clean(self):
+        # G001 had no direct test (2026-12-26 01:30 audit): an
+        # unclassifiable config is reported, never silently clean;
+        # a Fluent Operator CRD is the stronger G002 instead.
+        kind, findings = audit("hello world\nnothing here\n")
+        self.assertEqual(kind, "unknown")
+        self.assertEqual([(f.rule, f.severity) for f in findings],
+                         [("G001", "info")])
+        _, findings = audit(
+            "apiVersion: fluentbit.fluent.io/v1alpha2\n"
+            "kind: ClusterOutput\n")
+        self.assertEqual([(f.rule, f.severity) for f in findings],
+                         [("G002", "high")])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V164", "V165", "V166", "V167",
