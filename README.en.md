@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (288 + G001/G002)
+## Rules (300 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -539,7 +539,13 @@ V114 datadog_traces without `site` defaults to US (low; official docs) /
 V115 mezmo without `default_env`/`default_app` mislabels production/vector (low; official docs) /
 V116 sematext without `region` defaults to us (low; official docs) /
 V117 new_relic without `region` (low; official docs) /
-V118 databend `missing_field_as` NULL default hides missing fields (low; official docs).
+V118 databend `missing_field_as` NULL default hides missing fields (low; official docs) /
+V119 honeycomb without `endpoint` defaults to US (low; official docs) /
+V120 papertrail without `process` defaults to vector (low; official docs) /
+V121 axiom without `region`/`url` uses the default endpoint (low; official docs) /
+V122 keep without `endpoint` defaults to localhost:8080 test (medium; official docs) /
+V123 `tls.verify_certificate`/`verify_hostname=false` disables verification (medium; official docs) /
+V124 webhdfs without `endpoint` defaults to 127.0.0.1:9870 (medium; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1023,7 +1029,13 @@ F166 nrlogs without `base_uri` defaults to US (low; official docs) /
 F167 td without `Region` defaults to us (medium; official docs) /
 F168 chronicle without `region` defaults to us (low; official docs) /
 F169 collectd without `typesdb` uses the default types.db (low; official docs) /
-F170 kafka-rest without `topic` defaults to fluent-bit (medium; official docs).
+F170 kafka-rest without `topic` defaults to fluent-bit (medium; official docs) /
+F171 es/opensearch without `suppress_type_name` sends _type (medium; official docs) /
+F172 azure_kusto without `ingestion_mapping_reference` (low; official docs) /
+F173 azure uses the end-of-support Data Collector API (medium; Microsoft) /
+F174 opentelemetry port unset (80) / 4317 without grpc (low-medium; official docs) /
+F175 azure_blob `auto_create_container` defaults true (low; official docs) /
+F176 gcs without `google_service_credentials` falls back to metadata server (low; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

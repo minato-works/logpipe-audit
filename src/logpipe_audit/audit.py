@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 119)]
-    + [f"F{i:03d}" for i in range(1, 171)]
+    [f"V{i:03d}" for i in range(1, 125)]
+    + [f"F{i:03d}" for i in range(1, 177)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5998,6 +5998,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v101_v106_findings(comps))
     f.extend(_v107_v112_findings(comps))
     f.extend(_v113_v118_findings(comps))
+    f.extend(_v119_v124_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -11589,6 +11590,329 @@ def _f165_f170_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 11:30 session rules (V119-V124) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema defaults):
+# - V119: honeycomb validates without endpoint; schema
+#   default https://api.honeycomb.io/ (US; EU is
+#   api.eu1.honeycomb.io, keys are instance-specific).
+# - V120: papertrail validates without process; schema
+#   default process=vector.
+# - V121: axiom validates without region/url; regional
+#   datasets need region (https://{region}/v1/ingest/...).
+# - V122: keep validates with only api_key; schema
+#   endpoint default http://localhost:8080/...provider_id=test.
+# - V123: datadog_logs tls.verify_certificate=false
+#   validates; verification off accepts wrong-host certs.
+# - V124: webhdfs validates without endpoint; schema
+#   default http://127.0.0.1:9870/.
+OWN_MEASUREMENT_1130_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_HONEYCOMB = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/honeycomb/")
+VECTOR_PAPERTRAIL = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/papertrail/")
+VECTOR_AXIOM = ("https://vector.dev/docs/reference/"
+                "configuration/sinks/axiom/")
+VECTOR_KEEP = ("https://vector.dev/docs/reference/"
+               "configuration/sinks/keep/")
+VECTOR_TLS = ("https://vector.dev/docs/reference/"
+              "configuration/tls/")
+VECTOR_WEBHDFS = ("https://vector.dev/docs/reference/"
+                  "configuration/sinks/webhdfs/")
+
+
+def _v119_v124_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        for key in ("tls.verify_certificate",
+                    "tls.verify_hostname"):
+            val = (c.get(key) or "").strip().strip("\"'").lower()
+            if val in ("false", "off", "no", "0"):
+                f.append(Finding(
+                    "V123", "medium",
+                    key + "=false で TLS 証明書検証が無効",
+                    key + " が明示的に無効化されている。"
+                    "不正・別ホストの証明書でも接続が成立し、"
+                    "誤った送信先へログと認証情報が流れる"
+                    "経路になる。validate は通る"
+                    "（0.64.0 実測、datadog_logs）。",
+                    "検証を有効に戻し、自己署名 CA は "
+                    "tls.ca_file で明示する。",
+                    VECTOR_TLS + "（" + key + "）／"
+                    + OWN_MEASUREMENT_1130_V,
+                    VECTOR_APPLIES, c.label))
+                break
+        if c.kind != "sink":
+            continue
+        if ctype == "honeycomb" and \
+                not (c.get("endpoint") or "").strip():
+            f.append(Finding(
+                "V119", "low",
+                "honeycomb endpoint 未設定で既定の US "
+                "(api.honeycomb.io) へ送られる",
+                "endpoint 未設定。schema 既定は "
+                "https://api.honeycomb.io/（US）。"
+                "EU インスタンス（api.eu1.honeycomb.io）"
+                "のアカウントではキーが合わず認証エラーか"
+                "別環境への誤配送でデータが見えなくなる。"
+                "validate は通る（0.64.0 実測）。",
+                "EU の場合は endpoint に "
+                "https://api.eu1.honeycomb.io を明示する。",
+                VECTOR_HONEYCOMB + "（endpoint）／"
+                + OWN_MEASUREMENT_1130_V,
+                VECTOR_APPLIES, c.label))
+        if ctype == "papertrail" and \
+                not (c.get("process") or "").strip():
+            f.append(Finding(
+                "V120", "low",
+                "papertrail process 未設定で既定 vector と"
+                "誤表示される",
+                "process 未設定。schema 既定は vector で、"
+                "全サービス・全ホストのログが Papertrail 上"
+                "process=vector として記録され、障害調査で"
+                "出所を誤認する。validate は通る"
+                "（0.64.0 実測）。",
+                "サービス名を process に明示する"
+                "（テンプレート可）。",
+                VECTOR_PAPERTRAIL + "（process）／"
+                + OWN_MEASUREMENT_1130_V,
+                VECTOR_APPLIES, c.label))
+        if ctype == "axiom" and \
+                not (c.get("region") or "").strip() and \
+                not (c.get("url") or "").strip():
+            f.append(Finding(
+                "V121", "low",
+                "axiom region / url 未設定で既定エンドポイント"
+                "へ送られる",
+                "region も url も未設定。リージョナル"
+                "データセット（例 eu-central-1）では "
+                "region 指定が無いと既定エンドポイントへ"
+                "送られ、拒否か別リージョン誤配送で"
+                "データが見えなくなる。validate は通る"
+                "（0.64.0 実測）。",
+                "データセットのリージョンに合わせて "
+                "region（ドメインのみ）を明示する。",
+                VECTOR_AXIOM + "（region／url）／"
+                + OWN_MEASUREMENT_1130_V,
+                VECTOR_APPLIES, c.label))
+        if ctype == "keep":
+            ep = (c.get("endpoint") or "").strip()
+            if not ep or "localhost" in ep or \
+                    "127.0.0.1" in ep:
+                f.append(Finding(
+                    "V122", "medium",
+                    "keep endpoint 未設定で既定の localhost:8080"
+                    "（provider_id=test）へ送られる",
+                    "endpoint " + ("未設定" if not ep else
+                    "が localhost") + "。schema 既定は "
+                    "http://localhost:8080/alerts/event/"
+                    "vectordev?provider_id=test で、本番の "
+                    "Keep へは届かず test プロバイダ扱いに"
+                    "なる。validate は通る（0.64.0 実測、"
+                    "api_key のみ）。",
+                    "本番 Keep の endpoint を明示する。",
+                    VECTOR_KEEP + "（endpoint）／"
+                    + OWN_MEASUREMENT_1130_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "webhdfs":
+            ep = (c.get("endpoint") or "").strip()
+            if not ep or "127.0.0.1" in ep or \
+                    "localhost" in ep:
+                f.append(Finding(
+                    "V124", "medium",
+                    "webhdfs endpoint 未設定で既定の "
+                    "127.0.0.1:9870 へ送られる",
+                    "endpoint " + ("未設定" if not ep else
+                    "が localhost") + "。schema 既定は "
+                    "http://127.0.0.1:9870/ で、HDFS が同一"
+                    "ホストに無い構成では接続失敗か別クラスタ"
+                    "への誤配送になる。validate は通る"
+                    "（0.64.0 実測）。",
+                    "NameNode の WebHDFS endpoint を明示する。",
+                    VECTOR_WEBHDFS + "（endpoint）／"
+                    + OWN_MEASUREMENT_1130_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 11:30 session rules (F171-F176) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help);
+# defaults/consequences from official docs:
+# - F171: es/opensearch pass --dry-run without
+#   suppress_type_name; help: removes mapping types
+#   (for v7+). Default sends _type=_doc, rejected by
+#   ES 8+ / OpenSearch 2+.
+# - F172: azure_kusto passes --dry-run without
+#   ingestion_mapping_reference (default *none*:
+#   log/tag/timestamp 3-column schema assumed).
+# - F173: azure (Data Collector API) passes --dry-run;
+#   Microsoft: support ended 2026-09-14 (ingestion
+#   continues for TLS 1.2+ clients, unsupported).
+# - F174: opentelemetry passes --dry-run with host only;
+#   defaults port 80, grpc off (4318 HTTP / 4317 gRPC).
+# - F175: azure_blob auto_create_container default true
+#   (official docs; --dry-run aborted on 5.2.2 with the
+#   minimal auth shape, so docs+help based).
+# - F176: gcs passes --dry-run without
+#   google_service_credentials; falls back to metadata
+#   server identity.
+OWN_MEASUREMENT_1130_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_ES = ("https://docs.fluentbit.io/manual/"
+             "pipeline/outputs/elasticsearch")
+FLUENT_KUSTO = ("https://docs.fluentbit.io/manual/"
+                "pipeline/outputs/azure_kusto")
+FLUENT_AZURE = ("https://docs.fluentbit.io/manual/"
+                "pipeline/outputs/azure")
+MS_DC_MIGRATE = ("https://learn.microsoft.com/en-us/azure/"
+                 "azure-monitor/logs/custom-logs-migrate")
+FLUENT_OTEL = ("https://docs.fluentbit.io/manual/"
+               "pipeline/outputs/opentelemetry")
+FLUENT_AZURE_BLOB = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/azure_blob")
+FLUENT_GCS = ("https://docs.fluentbit.io/manual/"
+              "pipeline/outputs/gcs")
+
+
+def _f171_f176_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind != "output":
+            continue
+        if name in ("es", "opensearch") and \
+                not _truthy(c.get("suppress_type_name") or ""):
+            f.append(Finding(
+                "F171", "medium",
+                name + " suppress_type_name 未設定で "
+                "_type=_doc を送る（ES 8+ / OpenSearch 2+ "
+                "で拒否）",
+                "suppress_type_name が有効でない。既定では "
+                "bulk に _type=_doc が付き、Elasticsearch 8+ / "
+                "OpenSearch 2+ は未知パラメータとして拒否し"
+                "何もインデックスされない（help: v7 以降向け"
+                "に mapping type を除去）。--dry-run は通る"
+                "（5.2.2 実測）。",
+                "suppress_type_name on を明示する"
+                "（ES 6 以前宛の場合のみ抑制設定に理由を残す）。",
+                FLUENT_ES + "（suppress_type_name）／"
+                + OWN_MEASUREMENT_1130_F,
+                FLUENT_APPLIES, c.label))
+        if name == "azure_kusto" and not (
+                c.get("ingestion_mapping_reference")
+                or "").strip():
+            f.append(Finding(
+                "F172", "low",
+                "azure_kusto ingestion_mapping_reference "
+                "未設定で既定3列スキーマ前提になる",
+                "ingestion_mapping_reference 未設定"
+                "（既定 *none*）。取り込みは "
+                "log:dynamic / tag:string / "
+                "timestamp:datetime の3列テーブル前提で、"
+                "カスタム列テーブルでは想定列に入らないか"
+                "取り込み失敗になる。--dry-run は通る"
+                "（5.2.2 実測）。",
+                "カスタム列ならマッピング名を明示する。"
+                "既定3列テーブルなら抑制設定に理由を残す。",
+                FLUENT_KUSTO
+                + "（ingestion_mapping_reference）／"
+                + OWN_MEASUREMENT_1130_F,
+                FLUENT_APPLIES, c.label))
+        if name == "azure":
+            f.append(Finding(
+                "F173", "medium",
+                "azure 出力はサポート終了した Data Collector "
+                "API を使用（2026-09-14 終了）",
+                "azure 出力は旧 Data Collector API 向け。"
+                "Microsoft 公式: サポートは 2026-09-14 に"
+                "終了（TLS 1.2+ クライアントの取り込み自体は"
+                "継続するがサポート外、旧 TLS は 2026-03-01 "
+                "停止）。予告なく止まる前提で移行が必要。"
+                "--dry-run は通る（5.2.2 実測）。",
+                "azure_logs_ingestion（Logs Ingestion API / "
+                "DCR）へ移行する。",
+                FLUENT_AZURE + "／" + MS_DC_MIGRATE + "／"
+                + OWN_MEASUREMENT_1130_F,
+                FLUENT_APPLIES, c.label))
+        if name == "opentelemetry":
+            port = (c.get("port") or "").strip()
+            grpc = (c.get("grpc") or "").strip().lower()
+            if not port:
+                f.append(Finding(
+                    "F174", "low",
+                    "opentelemetry port 未設定で既定 80 番へ "
+                    "OTLP/HTTP を送る",
+                    "port 未設定。既定は 80 で、標準の "
+                    "4318（OTLP/HTTP）ではない。コレクタが "
+                    "4318 で待つ構成では届かず静かに消える。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "port 4318 を明示する（gRPC なら "
+                    "port 4317 + grpc on）。",
+                    FLUENT_OTEL + "（port／grpc）／"
+                    + OWN_MEASUREMENT_1130_F,
+                    FLUENT_APPLIES, c.label))
+            elif port == "4317" and grpc not in (
+                    "on", "true", "yes", "1", "force"):
+                f.append(Finding(
+                    "F174", "medium",
+                    "opentelemetry port 4317 だが grpc 未有効"
+                    "（gRPC ポートへ HTTP を送る）",
+                    "port=4317 は gRPC の標準ポートだが "
+                    "grpc が有効でないため OTLP/HTTP を送る。"
+                    "http2 on だけでも gRPC にはならない。"
+                    "コレクタ側で拒否され静かに消える。",
+                    "grpc on を併記するか、HTTP なら "
+                    "port 4318 にする。",
+                    FLUENT_OTEL + "（port／grpc）／"
+                    + OWN_MEASUREMENT_1130_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "azure_blob":
+            acc = (c.get("auto_create_container")
+                   or "").strip().lower()
+            if acc not in ("false", "off", "no", "0"):
+                f.append(Finding(
+                    "F175", "low",
+                    "azure_blob auto_create_container 既定 true"
+                    "（コンテナ名タイプミスでも新規作成され"
+                    "誤配送）",
+                    "auto_create_container "
+                    + ("未設定（既定 true）" if not acc
+                       else "有効")
+                    + "。container_name をタイプミスしても"
+                    "エラーにならず新規コンテナが作られ、"
+                    "意図したコンテナからはログが消えたように"
+                    "見える（公式ドキュメント既定）。",
+                    "auto_create_container false にして"
+                    "タイプミスを起動時エラーにする。",
+                    FLUENT_AZURE_BLOB
+                    + "（auto_create_container）／"
+                    + OWN_MEASUREMENT_1130_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "gcs" and not (
+                c.get("google_service_credentials")
+                or "").strip():
+            f.append(Finding(
+                "F176", "low",
+                "gcs google_service_credentials 未設定で"
+                "メタデータサーバの ID にフォールバックする",
+                "google_service_credentials 未設定。"
+                "認証はメタデータサーバ"
+                "（metadata.google.internal）のサービス"
+                "アカウントにフォールバックし、想定外の ID で"
+                "書くか書けずに静かに失敗する。--dry-run は"
+                "通る（5.2.2 実測）。",
+                "サービスアカウント JSON を明示するか、"
+                "メタデータサーバ ID が意図通りなら抑制設定に"
+                "理由を残す。",
+                FLUENT_GCS
+                + "（google_service_credentials）／"
+                + OWN_MEASUREMENT_1130_F,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -11626,6 +11950,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f153_f158_findings(comps))
     f.extend(_f159_f164_findings(comps))
     f.extend(_f165_f170_findings(comps))
+    f.extend(_f171_f176_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

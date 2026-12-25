@@ -8855,3 +8855,144 @@ class Session1030RulesTest(unittest.TestCase):
                      "V118", "F165", "F166", "F167", "F168",
                      "F169", "F170"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session1130RulesTest(unittest.TestCase):
+    """V119-V124/F171-F176 measured 2026-12-25 11:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink_yaml(self, body):
+        return self._vec(
+            "sources:\n  s:\n    type: demo_logs\n"
+            "    format: json\n"
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v119_honeycomb_endpoint(self):
+        base = ("    type: honeycomb\n    api_key: dummy\n"
+                "    dataset: logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V119"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    endpoint: https://api.eu1.honeycomb.io\n"),
+            "V119"), [])
+
+    def test_v120_papertrail_process(self):
+        base = ("    type: papertrail\n"
+                "    endpoint: logs.papertrailapp.com:12345\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V120"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    process: myapp\n"), "V120"), [])
+
+    def test_v121_axiom_region(self):
+        base = ("    type: axiom\n    token: dummy\n"
+                "    dataset: logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V121"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    region: eu-central-1.aws.edge.axiom.co\n"),
+            "V121"), [])
+
+    def test_v122_keep_endpoint(self):
+        base = "    type: keep\n    api_key: dummy\n"
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V122"), ["medium"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    endpoint: https://keep.example.com/alerts\n"),
+            "V122"), [])
+
+    def test_v123_tls_verify_off(self):
+        base = ("    type: datadog_logs\n"
+                "    default_api_key: dummy\n"
+                "    tls:\n      verify_certificate: false\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V123"), ["medium"])
+        base2 = base.replace("false", "true")
+        self.assertEqual(self._sev(self._sink_yaml(base2),
+                                   "V123"), [])
+
+    def test_v124_webhdfs_endpoint(self):
+        base = ("    type: webhdfs\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V124"), ["medium"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    endpoint: http://namenode:9870\n"),
+            "V124"), [])
+
+    def test_f171_suppress_type_name(self):
+        base = ("[OUTPUT]\n    Name es\n    Match *\n"
+                "    Host es.example.com\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F171"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    suppress_type_name on\n"), "F171"), [])
+
+    def test_f172_kusto_mapping(self):
+        base = ("[OUTPUT]\n    Name azure_kusto\n"
+                "    Match *\n"
+                "    ingestion_endpoint https://ingest-x.kusto.windows.net\n"
+                "    database_name db\n    table_name tbl\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F172"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    ingestion_mapping_reference MyMap\n"),
+            "F172"), [])
+
+    def test_f173_azure_eol(self):
+        base = ("[OUTPUT]\n    Name azure\n    Match *\n"
+                "    customer_id dummy\n    shared_key dummy\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F173"), ["medium"])
+
+    def test_f174_otel_port(self):
+        base = ("[OUTPUT]\n    Name opentelemetry\n"
+                "    Match *\n    Host collector\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F174"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Port 4317\n"), "F174"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Port 4317\n    grpc on\n"),
+            "F174"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Port 4318\n"), "F174"), [])
+
+    def test_f175_blob_auto_create(self):
+        base = ("[OUTPUT]\n    Name azure_blob\n"
+                "    Match *\n    container_name logs\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F175"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    auto_create_container false\n"),
+            "F175"), [])
+
+    def test_f176_gcs_credentials(self):
+        base = ("[OUTPUT]\n    Name gcs\n    Match *\n"
+                "    bucket my-logs\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F176"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    google_service_credentials /etc/gcp.json\n"),
+            "F176"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V119", "V120", "V121", "V122", "V123",
+                     "V124", "F171", "F172", "F173", "F174",
+                     "F175", "F176"):
+            self.assertIn(rule, KNOWN_RULES)
