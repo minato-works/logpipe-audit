@@ -12,8 +12,14 @@ Fluent Bit 5.2.2 binaries.
 
 - Vector rules V066-V169 and Fluent Bit rules F114-F253
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 422 rules total, 729 tests). The
+  binaries unless noted; 422 rules total, 730 tests). The
   batches below are newest first.
+
+- V169 wording corrected by runtime measurement:
+  ttl=0 entries stay readable until the next expiry
+  scan (scan_interval, default 30s), while
+  max_byte_size=0 is a confirmed silent read MISS.
+  Duplicate test method names (23) renamed uniquely.
 
 - V169 (422 rules): memory enrichment ttl=0 /
   max_byte_size=0 retains nothing (medium; schema text +

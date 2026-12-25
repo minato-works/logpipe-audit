@@ -6940,7 +6940,7 @@ class Session2030RulesTest(unittest.TestCase):
             base + "    Rule $message ^hello$ "
             "routed.raw false\n"), "F250"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v056(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V056", "V057", "F093", "F094"):
             self.assertIn(rule, KNOWN_RULES)
@@ -7088,7 +7088,7 @@ class Session2130RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(cfg(
             "    Time_Offset +0900\n")), "F100"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_f095(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F095", "F096", "F097", "F098", "F099",
                      "F100"):
@@ -7228,7 +7228,7 @@ class Session2230RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(self._svc(
             "")), "F104"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_f101(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F101", "F102", "F103", "F104"):
             self.assertIn(rule, KNOWN_RULES)
@@ -7351,7 +7351,7 @@ class Session2330RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._vec(cfg(
             "    compression: none\n")), "V059"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_f105(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F105", "F106", "F107", "F108", "F109",
                      "V058", "V059"):
@@ -7528,7 +7528,7 @@ class Session0030RulesTest(unittest.TestCase):
             base + "    log_key log\n"), "F113"), ["low"])
         self.assertEqual(self._sev(self._fb(base), "F113"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v060(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V060", "V061", "V062", "V063", "V064",
                      "V065", "F110", "F111", "F112", "F113"):
@@ -7733,7 +7733,7 @@ class Session0130RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(os_cfg), "F047"),
                          ["medium"])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v066(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V066", "V067", "V068", "F114", "F115",
                      "F116", "F117"):
@@ -7918,7 +7918,7 @@ class Session0230RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(cfg("")), "F123"),
                          [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v069(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V069", "V070", "V071", "V072", "F118",
                      "F119", "F120", "F121", "F122", "F123"):
@@ -8154,7 +8154,7 @@ class Session0330RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(cfg("")),
                                    "F132"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v073(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V073", "V074", "V075", "V076", "F124",
                      "F125", "F126", "F127", "F128", "F129",
@@ -8376,7 +8376,7 @@ class Session0430RulesTest(unittest.TestCase):
             "azure_blob", "    Account_Name a\n"
             "    Container_Name c\n")), "F140"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v077(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V077", "V078", "V079", "V080", "V081",
                      "V082", "F133", "F134", "F135", "F136",
@@ -8502,7 +8502,7 @@ class Session0530RulesTest(unittest.TestCase):
             "    Table logs\n    User u\n"),
             "F142"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v083(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V083", "V084", "V085", "V086", "V087",
                      "V088", "F141", "F142"):
@@ -8853,7 +8853,7 @@ class Session0630RulesTest(unittest.TestCase):
             base + "    log_type my_app\n"),
             "F158"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v101(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V101", "V102", "V103", "V104", "V105",
                      "V106", "F153", "F154", "F155", "F156",
@@ -9026,7 +9026,7 @@ class Session0930RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(base),
                                    "F164"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v107(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V107", "V108", "V109", "V110", "V111",
                      "V112", "F159", "F160", "F161", "F162",
@@ -9168,7 +9168,7 @@ class Session1030RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(
             base + "    topic app-logs\n"), "F170"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v113(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V113", "V114", "V115", "V116", "V117",
                      "V118", "F165", "F166", "F167", "F168",
@@ -9309,7 +9309,7 @@ class Session1130RulesTest(unittest.TestCase):
             base + "    google_service_credentials /etc/gcp.json\n"),
             "F176"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v119(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V119", "V120", "V121", "V122", "V123",
                      "V124", "F171", "F172", "F173", "F174",
@@ -9464,7 +9464,7 @@ class Session1230RulesTest(unittest.TestCase):
             base + "    region ap-northeast-1\n"),
             "F182"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v125(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V125", "V126", "V127", "V128",
                      "V129", "V130", "F177", "F178",
@@ -9620,7 +9620,7 @@ class Session1330RulesTest(unittest.TestCase):
             "[OUTPUT]\n    Name stdout\n    Match *\n")
         self.assertEqual(self._sev(findings, "F188"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v131(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V131", "V132", "V133", "V134",
                      "V135", "V136", "F183", "F184",
@@ -9760,7 +9760,7 @@ class Session1430RulesTest(unittest.TestCase):
             base + "    delivery_stream s\n"
             "    region ap-northeast-1\n"), "F194"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v137(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V137", "V138", "V139", "V140",
                      "V141", "V142", "F189", "F190",
@@ -9902,7 +9902,7 @@ class Session20261225_1630RulesTest(unittest.TestCase):
             base + "    resource k8s_container\n"),
             "F201"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v143(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V143", "V144", "V145", "V146", "V147",
                      "F195", "F196", "F197", "F198", "F199",
@@ -9999,7 +9999,7 @@ class Session20261225_1730RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(full), "F206"), [])
         self.assertEqual(self._sev(self._fb(full), "F207"), [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v148(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V148", "V149", "F202", "F203", "F204",
                      "F205", "F206", "F207"):
@@ -10136,7 +10136,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(full), "F213"),
                          [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v150(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V150", "V151", "V152", "V153",
                      "F208", "F209", "F210", "F211",
@@ -10245,7 +10245,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(full), "F219"),
                          [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v154(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V154", "V155", "F214", "F215", "F216",
                      "F217", "F218", "F219", "F220", "F221",
@@ -10369,7 +10369,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(full), "F229"),
                          [])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v163(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V163", "F244", "F245", "F246", "F247",
                      "F248", "F249", "F250"):
@@ -10556,7 +10556,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
         self.assertEqual([(f.rule, f.severity) for f in findings],
                          [("G002", "high")])
 
-    def test_known_rules_cover_new_rules(self):
+    def test_known_rules_cover_new_rules_v164(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V164", "V165", "V166", "V167",
                      "V168", "V169", "F251", "F252",
@@ -10581,6 +10581,22 @@ class Session20261226_0030RulesTest(unittest.TestCase):
         _, findings = audit(base + "ttl: 600\n")
         self.assertEqual(
             [f for f in findings if f.rule == "V169"], [])
+
+    def test_v169_ttl_wording_mentions_scan(self):
+        # 2026-12-26 03:30 runtime measurement: ttl=0 entries
+        # stay readable until the next expiry scan, so the
+        # finding must say scan_interval, not "always misses";
+        # max_byte_size=0 was a runtime-confirmed silent MISS.
+        base = ("sources:\n  in: {type: stdin}\n"
+                "sinks:\n  out: {type: console, inputs: [in],"
+                " encoding: {codec: json}}\n"
+                "enrichment_tables:\n  cache:\n"
+                "    type: memory\n    inputs: [in]\n    ")
+        _, findings = audit(base + "ttl: 0\n")
+        v169 = [f for f in findings if f.rule == "V169"]
+        self.assertEqual(len(v169), 1)
+        self.assertIn("scan_interval", v169[0].detail)
+        self.assertNotIn("常にミス", v169[0].detail)
 
     def test_fp_corpus_wildcard_inputs_no_v013(self):
         # Real-config corpus A2: wildcard inputs resolve to

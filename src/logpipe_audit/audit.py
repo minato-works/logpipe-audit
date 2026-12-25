@@ -15213,9 +15213,12 @@ def _v164_v168_findings(comps) -> list[Finding]:
 # insertion that would exceed max_byte_size is rejected, so
 # max_byte_size=0 rejects all insertions and ttl=0 gives entries
 # zero lifetime. `vector validate` accepts both (exit 0, measured).
-# Runtime insertion visibility could not be confirmed this session
-# (even the ttl=600 control missed), so the rule rests on the
-# schema text + validate acceptance, not a runtime claim.
+# Runtime confirmed 2026-12-26 03:30 session (http_server
+# writer -> enrichment_tables.cache.inputs, remap reader):
+# control hit, max_byte_size=0 read MISS with no warning,
+# and ttl=0 was still readable 1s after the write (ttl shown
+# as 0) -- expiry happens at the next scan (scan_interval,
+# default 30s), so ttl=0 retains only until that scan.
 OWN_MEASUREMENT_0230_V = ("自社実測（2026-12-26、Vector 0.64.0 "
                           "generate-schema／validate）")
 VECTOR_ENRICH_0230 = ("https://vector.dev/docs/reference/"
@@ -15236,8 +15239,9 @@ def _v169_findings(comps) -> list[Finding]:
         ttl_raw = c.get("ttl")
         if _to_float(ttl_raw) == 0 \
                 and not _is_placeholder(ttl_raw):
-            bad.append("ttl=0（既定600秒）でエントリの寿命が"
-                       "ゼロになる")
+            bad.append("ttl=0（既定600秒）でエントリは次の"
+                       "期限切れscan（scan_interval既定30秒）"
+                       "で消える")
         max_raw = c.get("max_byte_size")
         if _to_float(max_raw) == 0 \
                 and not _is_placeholder(max_raw):
@@ -15248,12 +15252,13 @@ def _v169_findings(comps) -> list[Finding]:
                 "V169", "medium",
                 "memory enrichment が ttl=0 / "
                 "max_byte_size=0 で何も保持できない",
-                "、".join(bad) + "。0.64.0 schema 実測では"
-                "どちらも最小値0で validate は通る（終了"
-                "コード0）が、max_byte_size を超える挿入は"
-                "拒否されると schema 自体が明記しており、"
-                "参照は常にミスになる。後段 filter がミスで"
-                "落とす構成ではログが静かに欠ける。",
+                "、".join(bad) + "。0.64.0 実測ではどちらも"
+                "validate を通り（終了コード0）、"
+                "max_byte_size=0 は書き込み後の参照が警告"
+                "なしでミスになった。ttl=0 は書いた直後は"
+                "読めるが次のscanで消えるため実質保持でき"
+                "ない。後段 filter がミスで落とす構成では"
+                "ログが静かに欠ける。",
                 "ttl は想定保持期間（既定600秒）に、"
                 "max_byte_size はエントリ総量より大きく"
                 "設定するか、どちらも外して既定に戻す。",
