@@ -10,10 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V153 and Fluent Bit rules F114-F213
+- Vector rules V066-V155 and Fluent Bit rules F114-F222
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 366 rules total, 675 tests). The
+  binaries unless noted; 377 rules total, 683 tests). The
   batches below are newest first.
+
+- V154-V155 / F214-F222 (377 rules): opentelemetry source
+  `signal_types` partial listing leaves unlisted signals
+  in Vector native format (low). A sole console sink
+  without `target` defaults to stdout (low). Fluent Bit
+  td without `api`/`database`/`table`, chronicle without
+  `customer_id`/`log_type`, and oracle_log_analytics
+  without its two required keys have no destination
+  (medium, measured --dry-run). datadog without `host`
+  defaults to the US intake (low); syslog, splunk,
+  influxdb, tcp, and nats without `host` default to
+  127.0.0.1 ports 514/8088/8086/5170/4222 (medium).
 
 - V150-V153 / F208-F213 (366 rules): azure_blob append
   with `blob_append_uuid` splits into a new blob per

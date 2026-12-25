@@ -9827,4 +9827,112 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 368)
+        self.assertEqual(len(KNOWN_RULES), 379)  # updated 19:30
+
+
+
+class Session20261225_1930RulesTest(unittest.TestCase):
+    """V154-V155/F214-F222 measured 2026-12-25 19:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v154_otel_signal_types_partial(self):
+        base = ("sources:\n  otel:\n"
+                "    type: opentelemetry\n"
+                "    grpc:\n      address: 127.0.0.1:4317\n"
+                "    http:\n      address: 127.0.0.1:4318\n"
+                "    decoding:\n      codec: otlp\n"
+                "      signal_types: [\"traces\"]\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [\"otel.traces\"]\n")
+        self.assertEqual(self._sev(self._vec(base), "V154"),
+                         ["low"])
+        full = base.replace(
+            '[\"traces\"]',
+            '[\"logs\", \"metrics\", \"traces\"]')
+        self.assertEqual(self._sev(self._vec(full), "V154"),
+                         [])
+        none = base.replace(
+            "      signal_types: [\"traces\"]\n", "")
+        self.assertEqual(self._sev(self._vec(none), "V154"),
+                         [])
+
+    def test_v155_console_target(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [s]\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V155"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    target: stderr\n"), "V155"), [])
+
+    def test_f214_td_dest(self):
+        base = "[OUTPUT]\n    Name td\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F214"),
+                         ["medium"])
+        full = base + "    api dummy\n" \
+            "    database db\n    table tbl\n"
+        self.assertEqual(self._sev(self._fb(full), "F214"),
+                         [])
+
+    def test_f215_datadog_host(self):
+        base = "[OUTPUT]\n    Name datadog\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F215"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    host http-intake.logs.datadoghq.eu\n"),
+            "F215"), [])
+
+    def test_f216_f222_host_defaults(self):
+        cases = (("syslog", "F216"), ("splunk", "F217"),
+                 ("influxdb", "F220"), ("tcp", "F221"),
+                 ("nats", "F222"))
+        for plugin, rule in cases:
+            base = ("[OUTPUT]\n    Name " + plugin
+                    + "\n    Match *\n")
+            self.assertEqual(self._sev(self._fb(base), rule),
+                             ["medium"], plugin)
+            self.assertEqual(self._sev(self._fb(
+                base + "    Host dest.internal\n"), rule),
+                [], plugin)
+
+    def test_f218_chronicle_dest(self):
+        base = "[OUTPUT]\n    Name chronicle\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F218"),
+                         ["medium"])
+        full = base + "    customer_id dummy\n" \
+            "    log_type CUSTOM\n"
+        self.assertEqual(self._sev(self._fb(full), "F218"),
+                         [])
+
+    def test_f219_oracle_dest(self):
+        base = ("[OUTPUT]\n    Name oracle_log_analytics\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F219"),
+                         ["medium"])
+        full = base + "    oci_la_log_group_id dummy\n" \
+            "    oci_la_log_source_name src\n"
+        self.assertEqual(self._sev(self._fb(full), "F219"),
+                         [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V154", "V155", "F214", "F215", "F216",
+                     "F217", "F218", "F219", "F220", "F221",
+                     "F222"):
+            self.assertIn(rule, KNOWN_RULES)
+        # 377 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 379)

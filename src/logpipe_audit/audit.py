@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 154)]
-    + [f"F{i:03d}" for i in range(1, 214)]
+    [f"V{i:03d}" for i in range(1, 156)]
+    + [f"F{i:03d}" for i in range(1, 223)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6005,6 +6005,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v143_v147_findings(comps))
     f.extend(_v148_v149_findings(comps))
     f.extend(_v150_v153_findings(comps))
+    f.extend(_v154_v155_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -13705,6 +13706,233 @@ def _f208_f213_findings(comps) -> list[Finding]:
 
 
 
+
+# --- 2026-12-25 19:30 session rules (V154-V155) ---
+# Measured on Vector 0.64.0 (validate --no-environment):
+# opentelemetry source with decoding.signal_types
+# ["traces"] and console sink without target validate
+# clean. Official: signal_types lists the signals decoded
+# as OTLP; unlisted signals use the Vector native format.
+# Console target defaults to stdout (Vector's own logs go
+# to stderr). Rejected: tag_cardinality_limit
+# tracking_scope (schema shape needs more checking;
+# V038 already covers drop_event).
+OWN_MEASUREMENT_1930_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_OTEL_SRC_1930 = ("https://vector.dev/docs/reference/"
+                        "configuration/sources/opentelemetry/")
+VECTOR_CONSOLE_1930 = ("https://vector.dev/docs/reference/"
+                       "configuration/sinks/console/")
+
+
+def _v154_v155_findings(comps) -> list[Finding]:
+    import re as _re
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "opentelemetry":
+            raw = c.get("decoding.signal_types") or ""
+            listed = {w for w in _re.findall(r"[a-z]+", raw.lower())
+                      if w in ("logs", "metrics", "traces")}
+            if listed and len(listed) < 3:
+                native = ", ".join(sorted(
+                    {"logs", "metrics", "traces"} - listed))
+                f.append(Finding(
+                    "V154", "low",
+                    "opentelemetry source signal_types 部分指定"
+                    "（" + native + " は native 形式）",
+                    "decoding.signal_types に "
+                    + ", ".join(sorted(listed))
+                    + " だけが列挙されている。列挙外の "
+                    + native + " は OTLP 形式ではなく Vector "
+                    "native 形式で出るため、下流が全 signal "
+                    "OTLP 構造（resourceLogs 等）前提だとその"
+                    "分だけフィールド欠落・誤ルーティングに"
+                    "なる。validate は通る（0.64.0 実測）。",
+                    "全 signal を OTLP 形式にするなら "
+                    "signal_types を外すか3種すべて列挙する。"
+                    "部分指定が意図的なら抑制設定に理由を"
+                    "残す。",
+                    VECTOR_OTEL_SRC_1930
+                    + "（decoding.signal_types）／"
+                    + OWN_MEASUREMENT_1930_V,
+                    VECTOR_APPLIES, c.label))
+        sink_count = sum(1 for x in comps
+                         if x.kind == "sink")
+        if c.kind == "sink" and ctype == "console" \
+                and sink_count == 1 \
+                and not (c.get("target") or "").strip():
+            f.append(Finding(
+                "V155", "low",
+                "console が唯一の sink で target 未設定（stdout 既定）",
+                "target 未設定。公式既定は stdout で、"
+                "Vector 自身のログ（stderr）とは別経路。"
+                "systemd / コンテナ側で stdout を破棄・別"
+                "収集している環境では sink 成功のまま"
+                "どこにも残らず、stdout が journal に入る"
+                "構成では自己再取り込みの種になる。"
+                "validate は通る（0.64.0 実測）。",
+                "本番の恒常 sink なら target を明示するか"
+                "永続 sink へ替える。デバッグ用途なら"
+                "抑制設定に理由を残す。",
+                VECTOR_CONSOLE_1930 + "（target）／"
+                + OWN_MEASUREMENT_1930_V,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 19:30 session rules (F214-F222) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run, no external
+# connections): td / datadog / syslog / splunk /
+# chronicle / oracle_log_analytics / influxdb / tcp
+# outputs all pass --dry-run with the fields below
+# unset; nats without host crashes in --dry-run
+# (exit 134). Official defaults: td api/database/table
+# none, datadog host http-intake.logs.datadoghq.com
+# (US), syslog 127.0.0.1:514 mode udp, splunk
+# 127.0.0.1:8088, chronicle customer_id/log_type none,
+# oracle oci_la_log_group_id/oci_la_log_source_name
+# required none, influxdb 127.0.0.1:8086, tcp
+# 127.0.0.1:5170, nats 127.0.0.1:4222. Rejected: lua
+# filter without script/code/call fails --dry-run
+# (exit 1), so startup catches it; not silent.
+OWN_MEASUREMENT_1930_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_TD_1930 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/outputs/treasure-data")
+FLUENT_DATADOG_1930 = ("https://docs.fluentbit.io/manual/"
+                       "data-pipeline/outputs/datadog")
+FLUENT_SYSLOG_1930 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/outputs/syslog")
+FLUENT_SPLUNK_1930 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/outputs/splunk")
+FLUENT_CHRONICLE_1930 = ("https://docs.fluentbit.io/manual/"
+                         "data-pipeline/outputs/chronicle")
+FLUENT_ORACLE_1930 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/outputs/oci-logging-analytics")
+FLUENT_INFLUXDB_1930 = ("https://docs.fluentbit.io/manual/"
+                        "data-pipeline/outputs/influxdb")
+FLUENT_TCP_1930 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/tcp-and-tls")
+FLUENT_NATS_1930 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/nats")
+
+# (plugin, rule, default destination, doc, extra note)
+_F1930_HOST_RULES = (
+    ("syslog", "F216", "127.0.0.1:514", FLUENT_SYSLOG_1930,
+     "mode 既定 udp で到達確認もない。"),
+    ("splunk", "F217", "127.0.0.1:8088", FLUENT_SPLUNK_1930, ""),
+    ("influxdb", "F220", "127.0.0.1:8086",
+     FLUENT_INFLUXDB_1930, ""),
+    ("tcp", "F221", "127.0.0.1:5170", FLUENT_TCP_1930, ""),
+    ("nats", "F222", "127.0.0.1:4222", FLUENT_NATS_1930,
+     "--dry-run はクラッシュした（5.2.2 実測、exit 134）。"),
+)
+
+
+def _f214_f222_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "output":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        if name == "td":
+            missing = [k for k in ("api", "database", "table")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F214", "medium",
+                    "td " + " / ".join(missing)
+                    + " 未設定で宛先・認証が確定しない",
+                    " / ".join(missing) + " が未設定"
+                    "（公式既定 none。キーは api_key では"
+                    "なく api）。Treasure Data の宛先"
+                    "データベース／テーブルと API キーが"
+                    "設定から確定できない。--dry-run は"
+                    "通る（5.2.2 実測）。Region 既定 us は"
+                    " F167。",
+                    "api / database / table を明示する。",
+                    FLUENT_TD_1930
+                    + "（api / database / table）／"
+                    + OWN_MEASUREMENT_1930_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "datadog" \
+                and not (c.get("host") or "").strip():
+            f.append(Finding(
+                "F215", "low",
+                "datadog 出力 host 未設定で US intake 既定",
+                "host 未設定。公式既定は "
+                "http-intake.logs.datadoghq.com（US "
+                "サイト）。EU / AP1 / US3 / US5 等の非US"
+                "サイト契約では US intake へ送られ拒否"
+                "される。--dry-run は通る（5.2.2 実測）。",
+                "契約サイトの intake host を明示する。"
+                "US サイトなら抑制設定に理由を残す。",
+                FLUENT_DATADOG_1930 + "（host）／"
+                + OWN_MEASUREMENT_1930_F,
+                FLUENT_APPLIES, c.label))
+        if name == "chronicle":
+            missing = [k for k in ("customer_id", "log_type")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F218", "medium",
+                    "chronicle " + " / ".join(missing)
+                    + " 未設定で宛先が確定しない",
+                    " / ".join(missing) + " が未設定"
+                    "（公式既定 none）。Chronicle の"
+                    "テナント／ログ種別が設定から確定"
+                    "できない。--dry-run は通る"
+                    "（5.2.2 実測）。region 既定 us は"
+                    " F168、api legacy は F130。",
+                    "customer_id と log_type を明示する。",
+                    FLUENT_CHRONICLE_1930
+                    + "（customer_id / log_type）／"
+                    + OWN_MEASUREMENT_1930_F,
+                    FLUENT_APPLIES, c.label))
+        if name in ("oracle_log_analytics", "oci_logan"):
+            missing = [k for k in ("oci_la_log_group_id",
+                                   "oci_la_log_source_name")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F219", "medium",
+                    "oracle_log_analytics "
+                    + " / ".join(missing)
+                    + " 未設定で宛先が確定しない",
+                    " / ".join(missing) + " が未設定"
+                    "（公式 Required、既定 none）。"
+                    "OCI Logging Analytics のロググループ／"
+                    "ソースが設定から確定できない。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "oci_la_log_group_id と "
+                    "oci_la_log_source_name を明示する。",
+                    FLUENT_ORACLE_1930
+                    + "（oci_la_log_group_id / "
+                    "oci_la_log_source_name）／"
+                    + OWN_MEASUREMENT_1930_F,
+                    FLUENT_APPLIES, c.label))
+        for plugin, rule, dest, doc, note in _F1930_HOST_RULES:
+            if name == plugin \
+                    and not (c.get("host") or "").strip():
+                f.append(Finding(
+                    rule, "medium",
+                    plugin + " 出力 host 未設定で既定 "
+                    + dest + " へ送る",
+                    "host 未設定。公式既定は " + dest
+                    + " で、意図した宛先へ届かず再試行"
+                    "枯渇で消えるか、ローカルの別サービス"
+                    "へ誤配送される。" + note
+                    + ("--dry-run は通る（5.2.2 実測）。"
+                       if plugin != "nats" else ""),
+                    "host に宛先を明示する。ローカル宛が"
+                    "意図通りなら抑制設定に理由を残す。",
+                    doc + "（host）／" + OWN_MEASUREMENT_1930_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -13749,6 +13977,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f195_f201_findings(comps))
     f.extend(_f202_f207_findings(comps))
     f.extend(_f208_f213_findings(comps))
+    f.extend(_f214_f222_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (366 + G001/G002)
+## Rules (377 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -574,7 +574,9 @@ V149 splunk_hec indexer acknowledgements disabled counts HTTP success as deliver
 V150 azure_blob append + blob_append_uuid splits into a new blob per flush (medium; official docs + measured) /
 V151 aws_s3 without key_prefix defaults to date=%F with no trailing slash (low; official docs + measured) /
 V152 retry_strategy custom without 429/5xx drops batches on transient failures (medium-low; official docs + measured) /
-V153 GELF decoding validation defaults to strict, dropping loose GELF at decode (low; official docs + measured)
+V153 GELF decoding validation defaults to strict, dropping loose GELF at decode (low; official docs + measured) /
+V154 opentelemetry source signal_types partial listing leaves unlisted signals in native format (low; official docs + measured) /
+V155 console without target defaults to stdout (low; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1101,7 +1103,16 @@ F209 kafka without brokers has no destination (medium; official docs + measured)
 F210 s3 without bucket has no destination (medium; official docs + measured) /
 F211 kinesis_streams without stream/region has no destination (medium; official docs + measured) /
 F212 datadog without apikey cannot authenticate (medium; official docs + measured) /
-F213 azure_blob without account_name/container_name has no destination (medium; official docs + measured)
+F213 azure_blob without account_name/container_name has no destination (medium; official docs + measured) /
+F214 td without api/database/table has no destination or credentials (medium; official docs + measured) /
+F215 datadog without host defaults to the US intake (low; official docs + measured) /
+F216 syslog without host defaults to 127.0.0.1:514 (medium; official docs + measured) /
+F217 splunk without host defaults to 127.0.0.1:8088 (medium; official docs + measured) /
+F218 chronicle without customer_id/log_type has no destination (medium; official docs + measured) /
+F219 oracle_log_analytics without its two required keys has no destination (medium; official docs + measured) /
+F220 influxdb without host defaults to 127.0.0.1:8086 (medium; official docs + measured) /
+F221 tcp without host defaults to 127.0.0.1:5170 (medium; official docs + measured) /
+F222 nats without host defaults to 127.0.0.1:4222 (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
