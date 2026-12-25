@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 162)]
-    + [f"F{i:03d}" for i in range(1, 236)]
+    [f"V{i:03d}" for i in range(1, 163)]
+    + [f"F{i:03d}" for i in range(1, 244)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6008,6 +6008,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v154_v155_findings(comps))
     f.extend(_v156_v158_findings(comps))
     f.extend(_v159_v161_findings(comps))
+    f.extend(_v162_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -14418,6 +14419,223 @@ def _f230_f235_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 22:30 session rules (V162) ---
+# Measured on Vector 0.64.0: exec source mode=streaming whose
+# command prints one line and exits; Vector kept running
+# (other source kept delivering, no WARN/ERROR about the
+# exec command, no restart), so that input silently stops.
+# Rejected as already covered: dedupe low-cardinality match
+# (V019), journald current_boot_only (V055), kafka
+# auto_offset_reset (V054), loki out_of_order_action (V021),
+# filename_append_uuid (V026), tag_cardinality_limit scope
+# note (V038), es id_key (V053), read_from=end (V052).
+OWN_MEASUREMENT_2230_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_EXEC_2230 = ("https://vector.dev/docs/reference/"
+                    "configuration/sources/exec/")
+
+
+def _v162_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        mode = (c.get("mode") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "exec" \
+                and mode == "streaming":
+            f.append(Finding(
+                "V162", "low",
+                "exec source streaming はコマンド終了後に"
+                "再起動されず入力だけ止まる",
+                "mode: streaming の収集コマンドが終了しても"
+                "Vector は再起動せず、他 source が生きて"
+                "いればプロセス自体は正常に見えたまま"
+                "この入力だけが止まる（0.64.0 実測: 1行"
+                "出して終了するコマンドで警告なし・他 "
+                "source は配送継続）。",
+                "コマンド側で再起動ループを持つか、"
+                "scheduled モード＋interval にするか、"
+                "exec の終了を監視・アラートする。",
+                VECTOR_EXEC_2230 + "（mode）／"
+                + OWN_MEASUREMENT_2230_V,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 22:30 session rules (F236-F243) ---
+# Measured on Fluent Bit 5.2.2: plugin help defaults
+# vivo stream_queue_size 20M, skywalking svc_name sw-service
+# / svc_inst_name fluent-bit, elasticsearch input hostname
+# localhost, collectd listen 0.0.0.0, statsd metrics off;
+# --dry-run passes every shape below. Runtime: health
+# without Host fails init (exit 255) despite dry-run pass;
+# prometheus_textfile with a non-matching glob keeps
+# fluentbit_textfile_scrape_error=0 and collects nothing.
+# Rejected: splunk input tag derivation (measured tag was
+# splunk.0, not services_collector), most Vector candidates
+# already covered (see V162 note).
+OWN_MEASUREMENT_2230_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_VIVO_2230 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/vivo-exporter")
+FLUENT_PTF_2230 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/inputs/prometheus-textfile")
+FLUENT_HEALTH_2230 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/inputs/health")
+FLUENT_ESIN_2230 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/inputs/elasticsearch")
+FLUENT_SKY_2230 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/skywalking")
+FLUENT_COLLECTD_2230 = ("https://docs.fluentbit.io/manual/"
+                        "data-pipeline/inputs/collectd")
+FLUENT_WS_2230 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/outputs/websocket")
+FLUENT_PRW_2230 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/"
+                   "prometheus-remote-write")
+
+
+def _f236_f243_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    outputs = [c for c in comps if c.kind == "output"]
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        def missing(*keys):
+            return [k for k in keys
+                    if not (c.get(k) or "").strip()]
+        if c.kind == "output" and name == "vivo_exporter":
+            sole = len(outputs) == 1
+            f.append(Finding(
+                "F236", "medium" if sole else "low",
+                "vivo_exporter は揮発キューで閲覧者がいない"
+                "間の分が消える",
+                "vivo_exporter の flush 成功はローカル"
+                "メモリキュー（stream_queue_size 既定 "
+                "20M、5.2.2 help 実測）への投入に過ぎず、"
+                "満杯時は最古分が追い出され、終了でも"
+                "消える。" + ("唯一の OUTPUT のため、"
+                "閲覧者がいない間のログは保存先なく"
+                "消える。" if sole else
+                "並行する保存先が無いタグ分は同様に消える。"),
+                "保存が要る分は file / 外部 OUTPUT を"
+                "併設し、vivo は閲覧用と割り切る。",
+                FLUENT_VIVO_2230 + "（stream_queue_size）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "prometheus_textfile" \
+                and missing("path"):
+            f.append(Finding(
+                "F237", "medium",
+                "prometheus_textfile path 未設定で収集ゼロが"
+                "正常に見える",
+                "path 未設定でも --dry-run は通る（5.2.2 "
+                "実測）。無一致 glob でも "
+                "fluentbit_textfile_scrape_error は 0 の"
+                "ままで何も収集されなかった（実測）ため、"
+                "path の付け忘れ・typo は監視でも気づけない。",
+                "path に実在する .prom ファイル／glob を"
+                "明示し、収集系列数の変化も監視する。",
+                FLUENT_PTF_2230 + "（path）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "health" \
+                and missing("host", "port"):
+            f.append(Finding(
+                "F238", "medium",
+                "health 入力 host/port 欠落で dry-run 通過後に"
+                "初期化失敗する",
+                "host / port が欠けていても --dry-run は"
+                "通るが、実起動では no input 'Host' "
+                "provided で初期化失敗し終了した（5.2.2 "
+                "実測、exit 255）。監視用入力のつもりが"
+                "プロセス全体を落とす。",
+                "host と port の両方を明示する。",
+                FLUENT_HEALTH_2230 + "（host / port）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "elasticsearch" \
+                and missing("hostname"):
+            f.append(Finding(
+                "F239", "low",
+                "elasticsearch 入力 hostname 未設定で"
+                "sniffing 応答が localhost になる",
+                "hostname 未設定（既定 localhost、5.2.2 "
+                "help 実測）。sniffing で接続先を学ぶ "
+                "Beats 等のクライアントは自分の "
+                "localhost へ切り替わり、bulk が届かなく"
+                "なる／別ノードへ誤配送しうる。",
+                "hostname にクライアントから到達できる"
+                "ホスト名／FQDN を明示する。",
+                FLUENT_ESIN_2230 + "（hostname）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "skywalking" \
+                and missing("host", "svc_name",
+                            "svc_inst_name"):
+            miss = missing("host", "svc_name",
+                           "svc_inst_name")
+            f.append(Finding(
+                "F240", "low",
+                "skywalking 宛先／サービス名の既定値で"
+                "誤配送・集約される",
+                " / ".join(miss) + " が未設定。svc_name "
+                "既定 sw-service・svc_inst_name 既定 "
+                "fluent-bit（5.2.2 help 実測）で全"
+                "デプロイが同一サービスに集約され、"
+                "host 未設定ではローカル既定宛になる。",
+                "host / svc_name / svc_inst_name を"
+                "デプロイごとに明示する。",
+                FLUENT_SKY_2230
+                + "（host / svc_name / svc_inst_name）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "collectd" \
+                and missing("listen"):
+            f.append(Finding(
+                "F241", "low",
+                "collectd 入力 listen 未設定で全 IF 待ち受け"
+                "になる",
+                "listen 未設定（既定 0.0.0.0、5.2.2 help "
+                "実測）。送信側が特定 IF・別ポート前提"
+                "だと受信ゼロのまま正常起動し、逆に"
+                "意図しない送信元も受ける。",
+                "listen と port を送信側と合わせて明示する。",
+                FLUENT_COLLECTD_2230 + "（listen / port）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "websocket" \
+                and missing("format"):
+            f.append(Finding(
+                "F242", "low",
+                "websocket 出力 format 未設定で実効"
+                "フォーマットが不明",
+                "format 未設定（help 既定は default 表記、"
+                "5.2.2 実測）。公式例は format: json "
+                "明示が前提で、JSON 前提の受信側が"
+                "解釈できないペイロードを破棄しうる。",
+                "format を受信側と合わせて明示する"
+                "（通常は json）。",
+                FLUENT_WS_2230 + "（format）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+        if c.kind == "output" \
+                and name == "prometheus_remote_write" \
+                and missing("uri"):
+            f.append(Finding(
+                "F243", "low",
+                "prometheus_remote_write uri 未設定で"
+                "POST 先が既定パスになる",
+                "uri 未設定（help 既定は default 表記、"
+                "5.2.2 実測）。/api/v1/write 等を前提と"
+                "する受信側では 404 になり、4xx 破棄で"
+                "メトリクスが消えうる。host 未設定は "
+                "F225。",
+                "uri に受信側の remote write パスを明示する。",
+                FLUENT_PRW_2230 + "（uri）／"
+                + OWN_MEASUREMENT_2230_F,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -14465,6 +14683,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f214_f222_findings(comps))
     f.extend(_f223_f229_findings(comps))
     f.extend(_f230_f235_findings(comps))
+    f.extend(_f236_f243_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

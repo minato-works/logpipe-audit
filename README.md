@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（396件＋G001/G002）
+## ルール（405件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -469,7 +469,8 @@ V157 aggregate interval_ms 未設定で10秒フラッシュ既定（low。公式
 V158 gcp_cloud_storage api_key は認証に使われない（medium、credentials_path 併記で low。公式＋実測） /
 V159 mqtt source client_id 未設定でランダムID生成・再起動でセッション孤立（medium。公式＋実測） /
 V160 nats source JetStream なしで停止中分が消える（low。公式＋実測） /
-V161 internal_metrics emit_incremental 無効＋datadog_metrics で初回値破棄（low。公式＋実測）
+V161 internal_metrics emit_incremental 無効＋datadog_metrics で初回値破棄（low。公式＋実測） /
+V162 exec source streaming はコマンド終了後に再起動されず入力だけ止まる（low。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -930,7 +931,15 @@ F231 kubernetes K8S-Logging.Parser 有効で Pod 側パーサ選択可（low。�
 F232 file 出力 mkdir 無効で Path 不在時に書けない（low。公式＋実測） /
 F233 s3 file_delivery_attempt_limit 未設定で配送試行1回（low。公式＋実測） /
 F234 loki auto_kubernetes_labels 有効で全ラベルがストリーム化（low。公式＋実測） /
-F235 file 出力 Path/File 未設定で作業ディレクトリのタグ名ファイルへ（low。公式＋実測）
+F235 file 出力 Path/File 未設定で作業ディレクトリのタグ名ファイルへ（low。公式＋実測） /
+F236 vivo_exporter は揮発キューで閲覧者がいない間の分が消える（medium/low。公式＋実測） /
+F237 prometheus_textfile path 未設定で収集ゼロが正常に見える（medium。公式＋実測） /
+F238 health 入力 host/port 欠落で dry-run 通過後に初期化失敗（medium。公式＋実測） /
+F239 elasticsearch 入力 hostname 未設定で sniffing 応答が localhost（low。公式＋実測） /
+F240 skywalking 宛先／サービス名の既定値で誤配送・集約（low。公式＋実測） /
+F241 collectd 入力 listen 未設定で全 IF 待ち受け（low。公式＋実測） /
+F242 websocket 出力 format 未設定で実効フォーマット不明（low。公式＋実測） /
+F243 prometheus_remote_write uri 未設定で POST 先が既定パス（low。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (396 + G001/G002)
+## Rules (405 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -582,7 +582,8 @@ V157 aggregate without interval_ms flushes every 10s by default (low; official d
 V158 gcp_cloud_storage api_key is not used for authentication (medium, low with credentials_path; official docs + measured) /
 V159 mqtt source without client_id gets a random id, orphaning the session on restart (medium; official docs + measured) /
 V160 nats source without JetStream loses messages while down (low; official docs + measured) /
-V161 internal_metrics without emit_incremental into datadog_metrics drops each series' first value (low; official docs + measured)
+V161 internal_metrics without emit_incremental into datadog_metrics drops each series' first value (low; official docs + measured) /
+V162 exec source streaming never restarts an exited command, that input silently stops (low; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1131,7 +1132,15 @@ F231 kubernetes K8S-Logging.Parser lets pods choose the parser (low; official do
 F232 file output without mkdir cannot write when Path is missing (low; official docs + measured) /
 F233 s3 without file_delivery_attempt_limit tries file delivery once (low; official docs + measured) /
 F234 loki auto_kubernetes_labels turns every k8s label into a stream label (low; official docs + measured) /
-F235 file output without Path/File writes ./<tag> in the working directory (low; official docs + measured)
+F235 file output without Path/File writes ./<tag> in the working directory (low; official docs + measured) /
+F236 vivo_exporter is a volatile queue, unwatched data evaporates (medium/low; official docs + measured) /
+F237 prometheus_textfile without path collects nothing and looks healthy (medium; official docs + measured) /
+F238 health input without host/port passes dry-run then fails init (medium; official docs + measured) /
+F239 elasticsearch input without hostname answers sniffing with localhost (low; official docs + measured) /
+F240 skywalking default destination/service names misroute and aggregate (low; official docs + measured) /
+F241 collectd input without listen binds all interfaces (low; official docs + measured) /
+F242 websocket output without format leaves payload format unclear (low; official docs + measured) /
+F243 prometheus_remote_write without uri posts to the default path (low; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

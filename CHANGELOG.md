@@ -10,10 +10,21 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V161 and Fluent Bit rules F114-F235
+- Vector rules V066-V162 and Fluent Bit rules F114-F243
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 396 rules total, 698 tests). The
+  binaries unless noted; 405 rules total, 707 tests). The
   batches below are newest first.
+
+- V162 / F236-F243 (405 rules): exec source streaming
+  never restarts an exited command (low, measured).
+  vivo_exporter volatile queue (medium when sole
+  output), prometheus_textfile without path collects
+  nothing with scrape_error 0 (medium, measured),
+  health without host/port passes dry-run then fails
+  init (medium, measured), elasticsearch input
+  sniffing hostname localhost, skywalking default
+  service names, collectd listen 0.0.0.0, websocket
+  format and prometheus_remote_write uri unset (low).
 
 - V159-V161 / F230-F235 (396 rules): mqtt source without client_id
   gets a random id per start, orphaning its

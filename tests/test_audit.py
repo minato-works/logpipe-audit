@@ -6724,6 +6724,113 @@ class Session2030RulesTest(unittest.TestCase):
             base.replace(" On\n", " Off\n")), "F234"),
             [])
 
+
+    def test_v162_exec_streaming(self):
+        base = ("sources:\n  s:\n    type: exec\n"
+                "    command: [\"sh\", \"-c\", \"tail -f /var/log/app\"]\n"
+                "    mode: streaming\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [s]\n")
+        self.assertEqual(self._sev(self._vec(base), "V162"),
+                         ["low"])
+        sched = base.replace("mode: streaming",
+                             "mode: scheduled\n"
+                             "    scheduled:\n"
+                             "      exec_interval_secs: 60")
+        self.assertEqual(self._sev(self._vec(sched),
+                                   "V162"), [])
+
+    def test_f236_vivo_exporter(self):
+        sole = ("[OUTPUT]\n    Name vivo_exporter\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(sole), "F236"),
+                         ["medium"])
+        paired = sole + ("[OUTPUT]\n    Name file\n"
+                         "    Match *\n"
+                         "    Path /var/log/app\n"
+                         "    mkdir On\n")
+        self.assertEqual(self._sev(self._fb(paired), "F236"),
+                         ["low"])
+
+    def test_f237_prometheus_textfile_path(self):
+        base = ("[INPUT]\n    Name prometheus_textfile\n"
+                "[OUTPUT]\n    Name stdout\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F237"),
+                         ["medium"])
+        with_path = base.replace(
+            "prometheus_textfile\n",
+            "prometheus_textfile\n"
+            "    Path /var/lib/node_exporter/*.prom\n")
+        self.assertEqual(self._sev(self._fb(with_path),
+                                   "F237"), [])
+
+    def test_f238_health_host_port(self):
+        base = ("[INPUT]\n    Name health\n"
+                "[OUTPUT]\n    Name stdout\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F238"),
+                         ["medium"])
+        full = base.replace(
+            "Name health\n",
+            "Name health\n    Host 127.0.0.1\n"
+            "    Port 8080\n")
+        self.assertEqual(self._sev(self._fb(full), "F238"),
+                         [])
+
+    def test_f239_elasticsearch_input_hostname(self):
+        base = ("[INPUT]\n    Name elasticsearch\n"
+                "    Port 9200\n"
+                "[OUTPUT]\n    Name stdout\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F239"),
+                         ["low"])
+        named = base.replace(
+            "Port 9200\n",
+            "Port 9200\n    Hostname fb.internal\n")
+        self.assertEqual(self._sev(self._fb(named), "F239"),
+                         [])
+
+    def test_f240_skywalking_defaults(self):
+        base = ("[OUTPUT]\n    Name skywalking\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F240"),
+                         ["low"])
+        full = base + ("    Host oap.internal\n"
+                       "    svc_name app\n"
+                       "    svc_inst_name app-1\n")
+        self.assertEqual(self._sev(self._fb(full), "F240"),
+                         [])
+
+    def test_f241_collectd_listen(self):
+        base = ("[INPUT]\n    Name collectd\n"
+                "[OUTPUT]\n    Name stdout\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F241"),
+                         ["low"])
+        bound = base.replace(
+            "Name collectd\n",
+            "Name collectd\n    Listen 127.0.0.1\n")
+        self.assertEqual(self._sev(self._fb(bound), "F241"),
+                         [])
+
+    def test_f242_websocket_format(self):
+        base = ("[OUTPUT]\n    Name websocket\n"
+                "    Match *\n    Host ws.internal\n")
+        self.assertEqual(self._sev(self._fb(base), "F242"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Format json\n"), "F242"), [])
+
+    def test_f243_prometheus_remote_write_uri(self):
+        base = ("[OUTPUT]\n"
+                "    Name prometheus_remote_write\n"
+                "    Match *\n    Host prom.internal\n")
+        self.assertEqual(self._sev(self._fb(base), "F243"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Uri /api/v1/write\n"), "F243"), [])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V056", "V057", "F093", "F094"):
@@ -9928,7 +10035,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 398)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 407)  # updated 19:30
 
 
 
@@ -10036,7 +10143,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 398)
+        self.assertEqual(len(KNOWN_RULES), 407)
 
 
 
@@ -10155,8 +10262,8 @@ class Session20261225_2030RulesTest(unittest.TestCase):
 
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("V159", "V160", "V161", "F230", "F231",
-                     "F232", "F233", "F234", "F235"):
+        for rule in ("V162", "F236", "F237", "F238", "F239",
+                     "F240", "F241", "F242", "F243"):
             self.assertIn(rule, KNOWN_RULES)
-        # 396 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 398)
+        # 405 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 407)
