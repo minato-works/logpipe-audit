@@ -1,15 +1,16 @@
 # logpipe-audit
 
-[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE) [![CI](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml)
 
 A local-only audit CLI that statically analyses Vector / Fluent Bit log
 pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
 every rule. Config files never leave your machine.
 
-> Status: pre-release (internal name; will be renamed before any public
-> release). Rules are grounded in official documentation and in
+> Status: alpha. Rules are grounded in official documentation and in
 > measurements against the real Vector 0.64.0 / Fluent Bit 5.2.2 binaries.
+> The PyPI release may lag `main`; [CHANGELOG.md](CHANGELOG.md) lists
+> what is not released yet.
 
 ## Why
 
@@ -45,18 +46,73 @@ itself. logpipe-audit audits the Vector / Fluent Bit configuration you
 already run, locally, with no migration and no config upload — at the
 cost of having no runtime control.
 
+## Install
+
+```sh
+pipx install logpipe-audit
+# or
+uv tool install logpipe-audit
+# or
+pip install logpipe-audit
+```
+
+Zero dependencies (Python 3.11+ standard library only).
+
 ## Usage
 
 ```sh
-PYTHONPATH=src python3 -m logpipe-audit audit <config> [<config> ...] \
+logpipe-audit audit <config> [<config> ...] \
     [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
 # How long buffers absorb inflow during a destination outage
-# (effective buffer capacity / inflow rate)
-PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] \
-    --rate-mib-per-min 32
-PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] \
-    --events-per-sec 1000 --avg-event-bytes 500
+logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
+logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
 ```
+
+GitHub Action:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: minato-works/logpipe-audit@v0.1.0
+  with:
+    paths: config/vector.yaml
+    fail-on: high
+```
+
+The Action needs `python3` 3.11+ on the runner (add
+`actions/setup-python` on self-hosted runners without it).
+`paths` is space-separated, so paths containing spaces are not
+supported. `@v0` also exists and floats to the newest 0.x; pin an
+exact tag as above if you do not want rule changes to arrive
+unannounced.
+
+pre-commit:
+
+```yaml
+repos:
+  - repo: https://github.com/minato-works/logpipe-audit
+    rev: v0.1.0
+    hooks:
+      - id: logpipe-audit
+```
+
+pre-commit only passes staged files matching the hook's `files`
+pattern (names containing `vector` or `fluent-bit`), so split
+configs with other names are silently skipped and an
+include-spanning audit can differ from auditing the whole set.
+Override `files:` in your `.pre-commit-config.yaml` if your config
+names differ, and keep the full-set audit in CI. Python 3.11+ is
+required.
+
+MegaLinter: add the plugin descriptor (it installs the pinned PyPI
+release and audits the matched files as one merged configuration):
+
+```yaml
+PLUGINS:
+  - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
+```
+
+The URL tracks `main` until a release tag carries the active
+descriptor; the descriptor itself pins the package version.
 
 - Exit code: 1 if any finding is at or above `--fail-on` (default
   `high`), else 0; usage or suppression-config errors exit 2.
@@ -133,7 +189,9 @@ PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] \
   `fluent-bit-unmatched.conf` (routes to nowhere),
   `vector-safe.toml` / `fluent-bit-safe.conf` (no high/medium;
   false-positive check), `vector-mixed.toml` / `fluent-bit-mixed.conf`
-  (safe and risky mixed; missed-detection check).
+  (safe and risky mixed; missed-detection check),
+  `vector-template-missing.yaml` (template field with no
+  upstream guarantee).
 
 ## Supported versions
 
@@ -1161,5 +1219,9 @@ The finding text changes with the output and with `throttle`.
 ## Tests
 
 ```sh
-cd products/logpipe-audit && python3 -m unittest discover -s tests -v
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## License
+
+Apache License 2.0 (see [LICENSE](LICENSE)).

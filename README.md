@@ -6,17 +6,71 @@ Vector / Fluent Bit のログパイプライン設定を静的解析し、エラ
 「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
 設定ファイルは外部送信せず、ローカルで完結する。
 
+## インストール
+
+```sh
+pipx install logpipe-audit
+# または
+uv tool install logpipe-audit
+# または
+pip install logpipe-audit
+```
+
+依存ゼロ（Python 3.11+ 標準ライブラリのみ）。
+
 ## 使い方
 
 ```sh
-PYTHONPATH=src python3 -m logpipe-audit audit <config> [<config> ...] [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
+logpipe-audit audit <config> [<config> ...] [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
 # 送信先障害に何分耐えるか（バッファ実効容量 ÷ 流入流量）
-PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
-PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
+logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
+logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
 ```
 
+GitHub Action:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: minato-works/logpipe-audit@v0.1.0
+  with:
+    paths: config/vector.yaml
+    fail-on: high
+```
+
+Action はランナーの `python3` 3.11+ が必要（無い self-hosted では
+`actions/setup-python` を足す）。`paths` は空白区切りのため空白入り
+パスは不可。`@v0` は最新 0.x に追随する浮動タグで、ルール変更を
+無告知で受けたくなければ上のように版固定する。
+
+pre-commit:
+
+```yaml
+repos:
+  - repo: https://github.com/minato-works/logpipe-audit
+    rev: v0.1.0
+    hooks:
+      - id: logpipe-audit
+```
+
+pre-commit は hook の `files` パターン（名前に `vector` / `fluent-bit`
+を含むもの）に一致するステージ済みファイルしか渡さないため、別名の
+分割設定は無言で対象外になり、include 跨ぎの監査が全体監査とずれ得る。
+名前が違う場合は `.pre-commit-config.yaml` で `files:` を上書きし、
+全体監査は CI に残すこと。Python 3.11+ が必要。
+
+MegaLinter: プラグイン descriptor を追加する（固定版 PyPI パッケージを
+入れ、一致ファイルを1つのマージ済み設定として監査する）:
+
+```yaml
+PLUGINS:
+  - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
+```
+
+URL は有効化済み descriptor を含むリリースタグが出るまで `main` 参照
+（descriptor 自体がパッケージ版を固定する）。
+
 - 終了コード: `--fail-on`（既定 high）以上の指摘があれば 1、なければ 0、使い方・抑制設定のエラーは 2。CIに組み込める。`--version` で版を表示する。
-- 単体配布: 依存ゼロのため `python3 scripts/build_pyz.py` で単一実行ファイル（zipapp、`dist/logpipe-audit.pyz`）にできる。`pyproject.toml` / `.pre-commit-hooks.yaml` / `action.yml` は公開前下準備の雛形（改名・ライセンス確定後に有効化）。
+- 単体配布: 依存ゼロのため `python3 scripts/build_pyz.py` で単一実行ファイル（zipapp、`dist/logpipe-audit.pyz`）にもできる。
 - `--json` で機械可読出力（rule / severity / title / detail / fix / source / applies_to /
   component）。指摘はコンポーネント単位（`sinks.risky`、`OUTPUT http (Match risky.*)` 等）で出る。
 - `--sarif`（または `--format sarif`）で SARIF 2.1.0 を出す。GitHub code scanning の
@@ -37,7 +91,7 @@ PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] --even
   コンポーネント単位のため 1 に固定し、捏造しない）。
 - 複数ファイル・ディレクトリを渡すと1つのマージ済み設定として監査する
   （Vector と Fluent Bit が混在する場合は種別ごとに分けて両方監査し
-  `kind=mixed` を返す。混在時に種別不明のファイルは落とさず G002）。
+   `kind=mixed` を返す。混在時に種別不明のファイルは落とさず G002）。
   （Vector の複数 `--config` / `--config-dir` の `sinks/<id>.yaml` 形式、
   Fluent Bit classic の `@INCLUDE`（ワイルドカード・再帰・循環検出）と
   YAML の `includes:` に対応。相対パス解決は公式仕様どおり）。
@@ -144,14 +198,6 @@ V026 aws_s3 / gcp_cloud_storage の filename_append_uuid 無効（既定 true �
 V027 file / kubernetes_logs の ignore_older_secs が短い（mtime が
 それより古い未読ファイルは警告なく読まれない。0 は high、5分未満
 medium、1時間未満 low。2時間前の未読5行が =60 で0件・未設定で5件を
-0.64.0 実測、validate は通る）
-V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
-切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
-medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
-0件を0.64.0 実測、validate は通る）
-V029 file の remove_after_secs（削除は EOF からの経過で決まり sink
-配送確認ではない。0 は high、5分以下 medium、1時間以下 low。宛先
-停止・リトライ中でも削除され acknowledgements 有効でも同じことを
 0.64.0 実測、validate は通る）
 V030 framing の max_length が小さい（超過フレームは既定 drop で
 丸ごと破棄、truncate では切り捨て＋残り破棄。0 は high、1KiB以下
@@ -434,6 +480,14 @@ V168 datadog_agent multiple_outputs 未接続ポート破棄（medium。公式�
 V169 memory enrichment ttl=0 / max_byte_size=0 で保持不能（medium。公式＋実測） /
 V170 lua hooks/timer の名前参照先が source に未定義で実起動失敗（medium。公式＋実測） /
 V171 lua timer interval_seconds=0 で panic abort・極端に長い間隔は事実上発火なし（high/medium/low。公式＋実測）
+V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
+切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
+medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
+0件を0.64.0 実測、validate は通る）
+V029 file の remove_after_secs（削除は EOF からの経過で決まり sink
+配送確認ではない。0 は high、5分以下 medium、1時間以下 low。宛先
+停止・リトライ中でも削除され acknowledgements 有効でも同じことを
+0.64.0 実測、validate は通る）
 
 Fluent Bit: F001 Retry_Limit 小さい（既定1） / F002 Mem_Buf_Limit 未設定 /
 F003 storage.type=memory（既定。SERVICE の `storage.inherit on` で継承した実効値で判定） / F004 tail に DB なし（既定では再起動時に末尾から再開し停止中の行が消えるため high、Read_From_Head 有効なら重複で medium） / F005 4xx・Retry-After の扱い /
@@ -945,10 +999,7 @@ throttle の有無で変わる）
   （明示キーが優先、0.64.0 / 5.2.2 実測）。未解決のアンカー参照は両製品とも
   読み込み拒否のため G002（監査不完全）として出す。マージ列の中のインライン
   マッピング（`<<: [{...}]`）など展開できない形は実効値不明として info に
-  格下げする。複雑なネストは追わない。環境変数は Fluent Bit YAML の `env:` マップ内
-  定義だけ解決する（プロセス環境より優先、5.2.2 実測）。Vector の環境変数
-  補間は 0.57 以降既定無効のため、プレースホルダは info でその旨を明示する
-  （プレースホルダの include 先は
+  格下げする。複雑なネスト、環境変数展開は追わない（プレースホルダの include 先は
   G002 として出す）。構造が全く取れない断片は全体スキャンにフォールバックする。
 - F011 は Tag パターンと全 OUTPUT の Match が証明可能に互いに素な場合だけ
   high にする。部分的に重なる選択的ルーティングは指摘しない。
@@ -959,14 +1010,18 @@ throttle の有無で変わる）
   確認できないため F003 を出す。
 - V006（ewma_alpha 値域外の panic・終了コード0）と V007（initial_concurrency=0 の
   デッドロック）は Vector 0.64.0 実バイナリで再現済み
-  （`docs/logpipe-audit-repro-vector-0.64-20261222.md`、会社リポジトリ直下）。
+  （2026-12-22 実測）。
   V005 のストール症状は同テストで再現しなかったため medium に格下げし、
   その旨を指摘文に明記する。F005 は Fluent Bit 5.2.2/5.1.5 実バイナリで再現済み
-  （`docs/logpipe-audit-repro-fluent-bit-5.2-20261222.md`。ES/OpenSearch/OTel 出力の
+  （2026-12-22 実測。ES/OpenSearch/OTel 出力の
   throttle・4xx・bulk item エラーも 5.2.2 で実測済み）。V008/V009 も 0.64.0 実バイナリで実測済み（2026-12-22。V009 は従来の「上限なし」主張が不正確だったため訂正: 既定 expire_after_ms=30,000 でアイドルグループは吐き出され、無期限に滞留するのは更新が続くホットグループのみ。滞留分は SIGKILL で消え、SIGTERM ではフラッシュされる）。F004/F014/F015（OUTPUT 側）/V016 も 2026-12-22 に実バイナリで実測済み（F004 は従来の「先頭から読み直す」主張が既定では誤りだったため訂正: DB なし＋Read_From_Head 既定では停止中の行がスキップされる。V016 は drop_on_error 既定 false＝素通り、abort 既定＝破棄という非対称な既定を確認）。
 
 ## テスト
 
 ```sh
-cd products/logpipe-audit && python3 -m unittest discover -s tests -v
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## ライセンス
+
+Apache License 2.0（[LICENSE](LICENSE)）。
