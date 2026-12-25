@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 432)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 433)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 432)
+        self.assertEqual(len(KNOWN_RULES), 433)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 432)
+        self.assertEqual(len(KNOWN_RULES), 433)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10563,7 +10563,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 432)
+        self.assertEqual(len(KNOWN_RULES), 433)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11053,3 +11053,100 @@ class TestF258F259(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F258", KNOWN_RULES)
         self.assertIn("F259", KNOWN_RULES)
+
+
+class TestSession0830YamlStructure(unittest.TestCase):
+    """2026-12-26 08:30: YAML stream_processor / unknown sections.
+
+    Measured on Fluent Bit 5.2.2: top-level stream_processor:
+    delivers; streams: and pipeline streams:/customs: abort;
+    unknown top-level mapping sections warn-and-ignore with
+    --dry-run exit 0, list/scalar/empty/nested abort.
+    """
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _SP = ("service:\n  flush: 1\n"
+           "stream_processor:\n"
+           "  - name: agg\n"
+           "    exec: \"CREATE STREAM agg AS SELECT * "
+           "FROM TAG:'app';\"\n"
+           "pipeline:\n"
+           "  inputs:\n    - name: dummy\n      tag: app\n"
+           "  outputs:\n    - name: stdout\n"
+           "      match: {match}\n")
+
+    def test_stream_processor_consumed_tag_no_f011(self):
+        _, findings = audit(self._SP.format(match="agg"))
+        self.assertEqual(self._sev(findings, "F011"), [])
+        self.assertEqual(self._sev(findings, "F257"), [])
+
+    def test_stream_processor_unrouted_emitted_f257(self):
+        _, findings = audit(self._SP.format(match="app"))
+        self.assertEqual(self._sev(findings, "F011"), [])
+        self.assertEqual(self._sev(findings, "F257"), ["medium"])
+
+    _BASE = ("service:\n  flush: 1\n{extra}"
+             "pipeline:\n"
+             "  inputs:\n    - name: dummy\n      tag: app\n"
+             "  outputs:\n    - name: stdout\n"
+             "      match: '*'\n")
+
+    def test_f260_near_miss_section_medium(self):
+        _, findings = audit(self._BASE.format(
+            extra="servce:\n  flush: 3600\n"))
+        self.assertEqual(self._sev(findings, "F260"), ["medium"])
+
+    def test_f260_generic_section_low(self):
+        _, findings = audit(self._BASE.format(
+            extra="foo:\n  bar: baz\n"))
+        self.assertEqual(self._sev(findings, "F260"), ["low"])
+
+    def test_f260_known_sections_silent(self):
+        _, findings = audit(self._BASE.format(
+            extra="env:\n  FOO: bar\ndefaults:\n  x: 1\n"))
+        self.assertEqual(self._sev(findings, "F260"), [])
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_g002_unknown_top_list(self):
+        _, findings = audit(self._BASE.format(
+            extra="streams:\n  - name: agg\n    exec: x\n"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+        self.assertEqual(self._sev(findings, "F260"), [])
+
+    def test_g002_unknown_top_scalar_and_empty(self):
+        for extra in ("foo: bar\n", "foo:\n"):
+            _, findings = audit(self._BASE.format(extra=extra))
+            self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_g002_unknown_top_nested(self):
+        _, findings = audit(self._BASE.format(
+            extra="streams:\n  agg:\n    exec: x\n"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_g002_pipeline_streams_no_phantom(self):
+        cfg = ("service:\n  flush: 1\npipeline:\n"
+               "  inputs:\n    - name: dummy\n      tag: app\n"
+               "  streams:\n    - name: agg\n      exec: x\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: '*'\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+        # The streams item must not become a phantom INPUT.
+        self.assertEqual(
+            [f for f in findings if "agg" in f.component], [])
+
+    def test_g002_pipeline_customs(self):
+        cfg = ("service:\n  flush: 1\npipeline:\n"
+               "  inputs:\n    - name: dummy\n      tag: app\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: '*'\n"
+               "  customs:\n    - name: myplugin\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_known_rules_cover_f260(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        self.assertIn("F260", KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 433)

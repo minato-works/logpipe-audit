@@ -10,10 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V171 and Fluent Bit rules F114-F259
+- Vector rules V066-V171 and Fluent Bit rules F114-F260
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 430 rules total, 759 tests). The
+  binaries unless noted; 431 rules total, 770 tests). The
   batches below are newest first.
+
+- F260 + YAML structure (431 rules): top-level YAML
+  `stream_processor:` tasks (name/exec) are now parsed as
+  stream tasks, so a stream-consumed Tag is not a false
+  F011 and the emitted tag gets F257 (measured: delivered
+  3/3 under the stream tag; `streams:` and pipeline
+  `streams:` abort the load -- the binary wants
+  stream_processor despite the docs wording). An unknown
+  top-level YAML section with a flat mapping value
+  (servce:/envv:/include:/default:) only warns and is
+  ignored with --dry-run exit 0: F260, medium for
+  near-miss names, low otherwise. List/scalar/empty/
+  nested values and unknown pipeline components
+  (streams/input/customs/foo) abort the load and are
+  G002 high; their items no longer become phantom
+  inputs/outputs (all measured on 5.2.2).
 
 - F258 / F259 (430 rules): unlimited Retry_Limit (False /
   no_limits) on an output routed from a memory-buffered

@@ -1,16 +1,15 @@
 # logpipe-audit
 
-[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE) [![CI](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE)
 
 A local-only audit CLI that statically analyses Vector / Fluent Bit log
 pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
 every rule. Config files never leave your machine.
 
-> Status: alpha. Rules are grounded in official documentation and in
+> Status: pre-release (internal name; will be renamed before any public
+> release). Rules are grounded in official documentation and in
 > measurements against the real Vector 0.64.0 / Fluent Bit 5.2.2 binaries.
-> The PyPI release may lag `main`; [CHANGELOG.md](CHANGELOG.md) lists
-> what is not released yet.
 
 ## Why
 
@@ -46,73 +45,18 @@ itself. logpipe-audit audits the Vector / Fluent Bit configuration you
 already run, locally, with no migration and no config upload — at the
 cost of having no runtime control.
 
-## Install
-
-```sh
-pipx install logpipe-audit
-# or
-uv tool install logpipe-audit
-# or
-pip install logpipe-audit
-```
-
-Zero dependencies (Python 3.11+ standard library only).
-
 ## Usage
 
 ```sh
-logpipe-audit audit <config> [<config> ...] \
+PYTHONPATH=src python3 -m logpipe-audit audit <config> [<config> ...] \
     [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
 # How long buffers absorb inflow during a destination outage
-logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
-logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
+# (effective buffer capacity / inflow rate)
+PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] \
+    --rate-mib-per-min 32
+PYTHONPATH=src python3 -m logpipe-audit tolerance <config> [<config> ...] \
+    --events-per-sec 1000 --avg-event-bytes 500
 ```
-
-GitHub Action:
-
-```yaml
-- uses: actions/checkout@v4
-- uses: minato-works/logpipe-audit@v0.1.0
-  with:
-    paths: config/vector.yaml
-    fail-on: high
-```
-
-The Action needs `python3` 3.11+ on the runner (add
-`actions/setup-python` on self-hosted runners without it).
-`paths` is space-separated, so paths containing spaces are not
-supported. `@v0` also exists and floats to the newest 0.x; pin an
-exact tag as above if you do not want rule changes to arrive
-unannounced.
-
-pre-commit:
-
-```yaml
-repos:
-  - repo: https://github.com/minato-works/logpipe-audit
-    rev: v0.1.0
-    hooks:
-      - id: logpipe-audit
-```
-
-pre-commit only passes staged files matching the hook's `files`
-pattern (names containing `vector` or `fluent-bit`), so split
-configs with other names are silently skipped and an
-include-spanning audit can differ from auditing the whole set.
-Override `files:` in your `.pre-commit-config.yaml` if your config
-names differ, and keep the full-set audit in CI. Python 3.11+ is
-required.
-
-MegaLinter: add the plugin descriptor (it installs the pinned PyPI
-release and audits the matched files as one merged configuration):
-
-```yaml
-PLUGINS:
-  - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
-```
-
-The URL tracks `main` until a release tag carries the active
-descriptor; the descriptor itself pins the package version.
 
 - Exit code: 1 if any finding is at or above `--fail-on` (default
   `high`), else 0; usage or suppression-config errors exit 2.
@@ -189,9 +133,7 @@ descriptor; the descriptor itself pins the package version.
   `fluent-bit-unmatched.conf` (routes to nowhere),
   `vector-safe.toml` / `fluent-bit-safe.conf` (no high/medium;
   false-positive check), `vector-mixed.toml` / `fluent-bit-mixed.conf`
-  (safe and risky mixed; missed-detection check),
-  `vector-template-missing.yaml` (template field with no
-  upstream guarantee).
+  (safe and risky mixed; missed-detection check).
 
 ## Supported versions
 
@@ -201,7 +143,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (430 + G001/G002)
+## Rules (431 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -1171,6 +1113,9 @@ F254 small hot_reload.timeout aborts the process on reload (medium/low; official
 F255 unknown classic section (typo such as [OUTPT], or [STREAM_TASK] in the main config) is warned about and ignored (high; official docs + measured) /
 F256 huge SERVICE Flush (delivery delayed up to that long; buffered data lost on abnormal exit; low at 300s+, medium at 3600s+, judged on the adaptive-clamped value; official docs + measured) /
 F257 stream-emitted tag with no matching OUTPUT (tag-less stream emits under the stream name; high when the source tag is also unrouted, medium when only the copy vanishes; streams_file is followed so stream-consumed tags are not false F011; official docs + measured)
+F258 unlimited Retry_Limit + memory input + Mem_Buf_Limit pauses the input for the whole outage (medium; official docs + measured) /
+F259 near-miss SERVICE keys (flush_interval / grace_period etc.) are unknown properties and ignored (low/medium; official docs + measured) /
+F260 unknown YAML top-level section (typo such as servce:) is warned about and ignored (medium for near-miss names, low otherwise; list/scalar/empty/nested values and unknown pipeline components abort the load and are G002; YAML stream_processor: tasks are parsed so stream-consumed tags are not false F011 and emitted tags get F257; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
@@ -1216,9 +1161,5 @@ The finding text changes with the output and with `throttle`.
 ## Tests
 
 ```sh
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+cd products/logpipe-audit && python3 -m unittest discover -s tests -v
 ```
-
-## License
-
-Apache License 2.0 (see [LICENSE](LICENSE)).

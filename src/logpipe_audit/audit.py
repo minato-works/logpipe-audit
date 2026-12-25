@@ -35,6 +35,7 @@ from __future__ import annotations
 import glob as _glob
 import json
 import os
+import difflib
 import re
 from pathlib import Path
 from dataclasses import dataclass, asdict
@@ -281,7 +282,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 172)]
-    + [f"F{i:03d}" for i in range(1, 260)]
+    + [f"F{i:03d}" for i in range(1, 261)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1558,6 +1559,29 @@ def _parse_fluent_yaml(text: str):
     route_dest_block = False    # inside a block `outputs:` list
     route_entries = {}          # id(comp) -> [route_entry, ...]
     pending_repeat = None       # (key, indent) awaiting block list items
+    # 2026-12-26 08:30: YAML structure shapes measured on 5.2.2.
+    # Top-level `stream_processor:` is the real YAML stream-task
+    # section (delivered 3/3); `streams:` / pipeline `streams:` are
+    # not (load abort). An unknown top-level section with a flat
+    # mapping value only warns "unknown configuration section ...
+    # it has been ignored" and --dry-run exits 0 (servce/envv/
+    # include/default/foo), while list / scalar / empty / nested
+    # values abort the load. An unknown pipeline component
+    # (streams/input/customs/foo) also aborts; its items must not
+    # be parsed as phantom inputs/outputs.
+    in_pipeline = False
+    pipeline_child_indent = None
+    unknown_top = None  # [name, shape|None, first_child_indent|None]
+    unknown_comps = []
+
+    def flush_unknown_top():
+        nonlocal unknown_top
+        if unknown_top is not None:
+            name, shape, _ = unknown_top
+            unknown_comps.append(Component(
+                "unknown_section", f"{name}:",
+                {"section": name, "_yaml_shape": shape or "empty"}))
+            unknown_top = None
 
     def add_merged(comp, props):
         merged.setdefault(id(comp), {}).update(props)
@@ -1570,6 +1594,16 @@ def _parse_fluent_yaml(text: str):
         indent = len(line) - len(line.lstrip())
         is_item = stripped.startswith("- ") or stripped == "-"
         body = stripped[2:].strip() if stripped.startswith("- ") else stripped
+
+        if unknown_top is not None and indent > 0:
+            if unknown_top[1] is None:
+                unknown_top[1] = "list" if is_item else "mapping"
+                unknown_top[2] = indent
+            elif (unknown_top[1] == "mapping"
+                    and unknown_top[2] is not None
+                    and indent > unknown_top[2]):
+                unknown_top[1] = "nested"
+            continue
 
         # Block list under a repeatable direct key (`rule:` then
         # `- $level ...` items; measured effective on 5.2.2).
@@ -1599,18 +1633,35 @@ def _parse_fluent_yaml(text: str):
             capture = None
 
         if indent == 0:
+            flush_unknown_top()
             m = re.match(
-                r"(service|pipeline|inputs|outputs|env|defaults|"
-                r"multiline_parsers|parsers)\s*:\s*(#.*)?$",
+                r"(service|pipeline|inputs|outputs|filters|env|"
+                r"defaults|multiline_parsers|parsers|"
+                r"stream_processor|includes|plugins)"
+                r"\s*:\s*(.*)$",
                 stripped)
             in_service = bool(m and m.group(1) == "service")
             in_env = bool(m and m.group(1) == "env")
+            in_pipeline = bool(m and m.group(1) == "pipeline")
+            pipeline_child_indent = None
             section = m.group(1) if m and m.group(1) in (
-                "inputs", "outputs", "multiline_parsers",
-                "parsers") else None
+                "inputs", "outputs", "filters",
+                "multiline_parsers", "parsers",
+                "stream_processor") else None
             item_indent = None
             current = None
             proc_entry = None
+            if m is None:
+                km = re.match(r"([\w-]+)\s*:\s*(.*)$", stripped)
+                if km and km.group(1).lower() not in ("filter",):
+                    inline = _strip_yaml_comment(
+                        km.group(2)).strip()
+                    # Inline scalar (foo: bar) aborts the load;
+                    # a block value's shape is decided by its
+                    # first child line (see unknown_top above).
+                    unknown_top = [
+                        km.group(1).lower(),
+                        "scalar" if inline else None, None]
             continue
 
         # Anchored mapping definition anywhere (defaults:, pipeline:,
@@ -1632,11 +1683,38 @@ def _parse_fluent_yaml(text: str):
 
         m = re.match(r"(inputs|outputs|filters)\s*:\s*(#.*)?$", stripped)
         if m and not is_item:
+            if in_pipeline and pipeline_child_indent is None:
+                pipeline_child_indent = indent
             section = m.group(1)
             item_indent = None
             current = None
             proc_entry = None
             continue
+
+        # Unknown pipeline component (streams:/input:/customs:/foo:):
+        # 5.2.2 aborts the load ("the pipeline component 'X' is not
+        # valid"), measured 2026-12-26. Record it for G002 and keep
+        # its items from becoming phantom components. Only keys at
+        # the pipeline-child indent count; deeper keys belong to a
+        # component (processors:, routes:, ...).
+        if in_pipeline and not is_item and (
+                pipeline_child_indent is None
+                or indent == pipeline_child_indent):
+            km = re.match(r"([\w-]+)\s*:\s*(#.*)?$", stripped)
+            if km and km.group(1).lower() not in (
+                    "inputs", "outputs", "filters"):
+                if pipeline_child_indent is None:
+                    pipeline_child_indent = indent
+                unknown_comps.append(Component(
+                    "unknown_section",
+                    f"pipeline.{km.group(1).lower()}:",
+                    {"section": km.group(1).lower(),
+                     "_yaml_pipeline": "1"}))
+                section = None
+                item_indent = None
+                current = None
+                proc_entry = None
+                continue
 
         # Merge key / whole-component alias inside a section.
         if section is not None:
@@ -1650,7 +1728,8 @@ def _parse_fluent_yaml(text: str):
                     kind = {"inputs": "input", "outputs": "output",
                             "filters": "filter",
                             "multiline_parsers": "multiline_parser",
-                            "parsers": "parser"}[section]
+                            "parsers": "parser",
+                            "stream_processor": "stream_task"}[section]
                     current = Component(kind, "", {})
                     comps.append(current)
                     proc_entry = None
@@ -1707,8 +1786,11 @@ def _parse_fluent_yaml(text: str):
             kind = {"inputs": "input", "outputs": "output",
                     "filters": "filter",
                     "multiline_parsers": "multiline_parser",
-                    "parsers": "parser"}[section]
+                    "parsers": "parser",
+                    "stream_processor": "stream_task"}[section]
             current = Component(kind, "", {})
+            if section == "stream_processor":
+                current.props["_from_yaml_stream_processor"] = "1"
             comps.append(current)
             proc_entry = None
             routes_indent = None
@@ -1856,11 +1938,13 @@ def _parse_fluent_yaml(text: str):
         for k in list(service_props):
             if "${" in service_props[k]:
                 service_props[k] = _sub(service_props[k])
+    flush_unknown_top()
+    comps.extend(unknown_comps)
     if service_props:
         comps.insert(0, Component("service", "SERVICE", service_props))
     for i, c in enumerate(comps):
         if c.kind in ("input", "output", "filter", "parser",
-                      "multiline_parser"):
+                      "multiline_parser", "stream_task"):
             c.label = _fluent_label(c.kind.upper(), c.props, i + 1, seen)
     return comps
 
@@ -1870,7 +1954,8 @@ def _parse_fluent(text: str):
     if not any(c.kind in ("input", "output") for c in comps):
         yaml_comps = _parse_fluent_yaml(text)
         if any(c.kind in ("input", "output", "parser",
-                          "multiline_parser") for c in yaml_comps):
+                          "multiline_parser", "stream_task",
+                          "unknown_section") for c in yaml_comps):
             return yaml_comps
     return comps
 
@@ -15745,7 +15830,9 @@ def _v171_findings(comps) -> list[Finding]:
 
 def _f255_findings(comps) -> list[Finding]:
     f: list[Finding] = []
-    unknown = [c for c in comps if c.kind == "unknown_section"]
+    unknown = [c for c in comps if c.kind == "unknown_section"
+               and not c.props.get("_yaml_shape")
+               and not c.props.get("_yaml_pipeline")]
     # [STREAM_TASK] is dead only in the main config. Tasks that
     # arrived via streams_file (followed by audit_files), tasks in
     # an explicitly audited streams file, and a streams_file
@@ -15841,7 +15928,8 @@ def _stream_task_split(comps):
     for c in tasks:
         label_file = c.label.split(": ", 1)[0] if ": " in c.label \
             else ""
-        if c.props.get("_from_streams_file") or (
+        if c.props.get("_from_streams_file") or \
+                c.props.get("_from_yaml_stream_processor") or (
                 ref_base and label_file == ref_base):
             legit.append(c)
         else:
@@ -16178,6 +16266,114 @@ def _f258_f259_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 08:30 session (F260 + YAML structure G002) ---
+# Measured on Fluent Bit 5.2.2, local only:
+# - Top-level YAML `stream_processor:` is the real direct stream
+#   definition (name/exec items; delivered 3/3 under the stream
+#   tag, and Match app only left the agg copy silently deleted,
+#   same as streams_file). `streams:` (list or nested mapping)
+#   and pipeline `streams:` abort the load; the official YAML
+#   service page says "streams section" but the binary wants
+#   stream_processor. Parser now reads stream_processor tasks so
+#   F011 no longer false-fires on stream-consumed Tags and F257
+#   covers the emitted tag.
+# - Unknown top-level YAML section with a flat mapping value
+#   (servce:/envv:/include:/default:/foo:/streams: foo: bar)
+#   only warns "unknown configuration section ... it has been
+#   ignored"; --dry-run exits 0 and the settings inside (e.g. a
+#   mistyped service flush) silently do nothing. List / scalar /
+#   empty / nested values abort the load instead.
+# - Unknown pipeline component (streams/input/customs/foo)
+#   aborts: "the pipeline component 'X' is not valid. Try one of
+#   these values: customs, inputs, filters or outputs" -- and
+#   customs itself is rejected in 5.2.2 despite being listed.
+OWN_MEASUREMENT_0830 = ("自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_YAML_0830 = ("https://docs.fluentbit.io/manual/"
+                    "administration/configuring-fluent-bit/yaml/")
+
+
+def _f260_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known_top = ("service", "pipeline", "env", "defaults",
+                 "parsers", "multiline_parsers", "stream_processor",
+                 "includes", "plugins")
+    for c in comps:
+        if c.kind != "unknown_section":
+            continue
+        name = c.get("section") or ""
+        if c.props.get("_yaml_pipeline"):
+            f.append(Finding(
+                "G002", "high",
+                f"pipeline 配下の未知コンポーネント {name}: で"
+                "Fluent Bit が読み込みを中止する",
+                f"pipeline: の直下に書けるのは inputs / filters / "
+                f"outputs だけで、{name}: があると Fluent Bit "
+                "5.2.2 は YAML エラー（the pipeline component "
+                f"'{name}' is not valid）で読み込みを中止する"
+                "（実測、--dry-run 終了コード1）。stream task を"
+                "YAML に直接書くなら pipeline の外、トップレベル"
+                "の stream_processor: に name/exec のリストで"
+                "書く形式が正規で、そちらは配送まで確認した。"
+                "customs: もエラーメッセージには候補として出る"
+                "が 5.2.2 実測では同じく拒否された。",
+                "inputs / filters / outputs のどれかに直すか、"
+                "stream task ならトップレベル stream_processor: "
+                "へ移す。",
+                FLUENT_YAML_0830 + "／" + FLUENT_STREAMS_0530
+                + "／" + OWN_MEASUREMENT_0830,
+                FLUENT_APPLIES, c.label))
+            continue
+        shape = c.props.get("_yaml_shape")
+        if not shape:
+            continue
+        if shape == "mapping":
+            near = any(
+                name in k or k in name
+                or difflib.SequenceMatcher(
+                    None, name, k).ratio() >= 0.72
+                for k in known_top)
+            f.append(Finding(
+                "F260", "medium" if near else "low",
+                f"未知の YAML トップレベルセクション {name}: が"
+                "無視される",
+                f"{name}: は Fluent Bit の既知セクション（"
+                + " / ".join(known_top)
+                + "）になく、5.2.2 は unknown configuration "
+                "section と警告するだけで無視し、--dry-run も"
+                "成功する（実測: servce: の下の flush は効かず"
+                "既定のまま、envv: / include: / default: も"
+                "同様）。中身の設定は一切効かないため、"
+                "セクション名のタイプミスだと意図した設定が"
+                "静かに欠落する。",
+                "既知のセクション名に直す。不要なら削除して"
+                "死に設定を残さない。stream task は "
+                "stream_processor:、外部ファイル参照は "
+                "service: の streams_file / includes: が正規。",
+                FLUENT_YAML_0830 + "／" + OWN_MEASUREMENT_0830,
+                FLUENT_APPLIES, c.label))
+        else:
+            f.append(Finding(
+                "G002", "high",
+                f"未知の YAML トップレベルセクション {name}: で"
+                "Fluent Bit が読み込みを中止する",
+                f"{name}: は既知セクション（"
+                + " / ".join(known_top)
+                + "）になく、値がリスト／スカラー／空／"
+                "入れ子マッピングの形だと Fluent Bit 5.2.2 は "
+                "YAML エラーで読み込みを中止する（実測: "
+                "streams: のリスト形式、parserss:、foo: bar、"
+                "空セクションはいずれも --dry-run 終了コード"
+                "1）。フラットなマッピング値のときだけ警告"
+                "のみで無視される（F260）。",
+                "既知のセクション名に直す。stream task は "
+                "stream_processor:（name/exec のリスト）、"
+                "パーサは parsers: / multiline_parsers: が正規。",
+                FLUENT_YAML_0830 + "／" + OWN_MEASUREMENT_0830,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -16231,6 +16427,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f255_findings(comps))
     f.extend(_f256_findings(comps))
     f.extend(_f258_f259_findings(comps))
+    f.extend(_f260_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
