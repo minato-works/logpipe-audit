@@ -8540,3 +8540,176 @@ class Session0630RulesTest(unittest.TestCase):
                      "V106", "F153", "F154", "F155", "F156",
                      "F157", "F158"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session0930RulesTest(unittest.TestCase):
+    """V107-V112/F159-F164 measured 2026-12-25 09:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink_yaml(self, body):
+        return self._vec(
+            "sources:\n  s:\n    type: demo_logs\n"
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v107_syslog_max_length(self):
+        def cfg(extra):
+            return self._vec(
+                "sources:\n  s:\n    type: syslog\n"
+                "    address: 127.0.0.1:1514\n"
+                "    mode: tcp\n" + extra +
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [s]\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(cfg(
+            "    max_length: 100\n"), "V107"), ["high"])
+        self.assertEqual(self._sev(cfg(""), "V107"), ["low"])
+        self.assertEqual(self._sev(cfg(
+            "    max_length: 102400\n"), "V107"), [])
+
+    def test_v108_cw_retention_short(self):
+        base = ("    type: aws_cloudwatch_logs\n"
+                "    region: us-east-1\n"
+                "    group_name: g\n    stream_name: st\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    retention: {enabled: true, days: 1}\n"),
+            "V108"), ["high"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    retention: {enabled: true, days: 365}\n"),
+            "V108"), [])
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V108"), [])
+
+    def test_v109_gcp_severity_key_unset(self):
+        base = ("    type: gcp_stackdriver_logs\n"
+                "    log_id: test\n    project_id: test\n"
+                "    resource: {type: global}\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V109"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    severity_key: severity\n"),
+            "V109"), [])
+
+    def test_v110_v112_databricks(self):
+        base = ("    type: databricks_zerobus\n"
+                "    ingestion_endpoint: https://example.com\n"
+                "    table_name: main.default.logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V110"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    batch: {max_bytes: 10000000}\n"),
+            "V110"), ["medium"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    batch: {max_bytes: 8000000}\n"),
+            "V110"), [])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    batch: {max_bytes: 8000000}\n"
+            "    stream_options: {flush_timeout_ms: 10}\n"),
+            "V112"), ["medium"])
+
+    def test_v111_cw_create_missing_template(self):
+        base = ("    type: aws_cloudwatch_logs\n"
+                "    region: us-east-1\n"
+                "    stream_name: st\n"
+                "    encoding: {codec: json}\n")
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    group_name: \"g-{{ host }}\"\n"
+            "    create_missing_group: false\n"),
+            "V111"), ["medium"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    group_name: g\n"
+            "    create_missing_group: false\n"),
+            "V111"), [])
+
+    def test_f159_azure_ingestion_table_cl(self):
+        base = ("[OUTPUT]\n    Name azure_logs_ingestion\n"
+                "    Match *\n    tenant_id x\n"
+                "    client_id x\n    client_secret x\n"
+                "    dce_url https://example.com\n"
+                "    dcr_id x\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    table_name MyLogs\n"),
+            "F159"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    table_name Custom-MyLogs_CL\n"),
+            "F159"), ["high"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    table_name MyLogs_CL\n"),
+            "F159"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    table_name Syslog\n"),
+            "F159"), [])
+
+    def test_f160_checklist_record_overwrite(self):
+        base = ("[FILTER]\n    Name checklist\n"
+                "    Match *\n    file /tmp/p.txt\n")
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(
+            base + "    record log flagged\n" + out),
+            "F160"), ["high"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    record status flagged\n" + out),
+            "F160"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    record checklist_match yes\n" + out),
+            "F160"), [])
+
+    def test_f161_f163_winlog_db(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name winevtlog\n" + out)
+        self.assertEqual(self._sev(findings, "F161"),
+                         ["high"])
+        _, findings = audit(
+            "[INPUT]\n    Name winlog\n" + out)
+        self.assertEqual(self._sev(findings, "F161"),
+                         ["medium"])
+        _, findings = audit(
+            "[INPUT]\n    Name winevtlog\n"
+            "    db C:\\fb.db\n"
+            "    ignore_missing_channels On\n" + out)
+        self.assertEqual(self._sev(findings, "F161"), [])
+        self.assertEqual(self._sev(findings, "F163"),
+                         ["medium"])
+
+    def test_f162_azure_log_type_cl(self):
+        base = ("[OUTPUT]\n    Name azure\n"
+                "    Match *\n    Customer_ID x\n"
+                "    Shared_Key eA==\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    log_type MyLogs_CL\n"),
+            "F162"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    log_type MyLogs\n"),
+            "F162"), [])
+
+    def test_f164_splunk_raw_time_key(self):
+        base = ("[OUTPUT]\n    Name splunk\n"
+                "    Match *\n    Host 127.0.0.1\n"
+                "    Splunk_Token x\n"
+                "    splunk_send_raw On\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    time_key ts\n"),
+            "F164"), ["medium"])
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F164"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V107", "V108", "V109", "V110", "V111",
+                     "V112", "F159", "F160", "F161", "F162",
+                     "F163", "F164"):
+            self.assertIn(rule, KNOWN_RULES)

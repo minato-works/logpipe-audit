@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (264 + G001/G002)
+## Rules (276 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -527,7 +527,13 @@ body, low-medium; official docs) /
 V105 aws_s3 `sqs.max_number_of_messages=0` (nothing polled,
 high; validate) /
 V106 aws_s3 `sqs.delete_failed_message` (failed messages
-deleted, low; official docs).
+deleted, low; official docs) /
+V107 small syslog `max_length` / unset TCP 100KiB drop (low-high; official docs + validate) /
+V108 short aws_cloudwatch_logs `retention` (applied to new groups, low-high; official docs) /
+V109 gcp_stackdriver_logs without `severity_key` (all DEFAULT, low; official docs) /
+V110 large/unset databricks_zerobus `batch.max_bytes` (Arrow expansion vs SDK limit, low-medium; official docs) /
+V111 aws_cloudwatch_logs `create_missing_*=false` with templated names (medium; official docs) /
+V112 short databricks_zerobus `stream_options` timeouts (low-medium; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -999,7 +1005,13 @@ official docs) /
 F157 datadog `dd_message_key` absent means no `message`
 remap (low; live capture) /
 F158 azure `log_type` charset / `log_type_key` fallback
-misdelivery (low-medium; official docs).
+misdelivery (low-medium; official docs) /
+F159 azure_logs_ingestion `table_name` missing `_CL` / stream prefix (medium-high; official docs) /
+F160 checklist `record` overwrites existing fields (medium-high; measured) /
+F161 winevtlog without `db` loses downtime events (high) / winlog without `db` duplicates (medium; official docs) /
+F162 azure `log_type` ending `_CL` misdelivers to `_CL_CL` (medium; official docs) /
+F163 winevtlog `ignore_missing_channels` (medium; official docs) /
+F164 splunk `splunk_send_raw` ignores `time_key` (medium; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

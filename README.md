@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（264件＋G001/G002）
+## ルール（276件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -415,6 +415,12 @@ V105 aws_s3 sqs.max_number_of_messages=0（ポーリング対象ゼロ、
 high。validate） /
 V106 aws_s3 sqs.delete_failed_message（失敗メッセージ削除、
 low。公式） /
+V107 syslog max_length が小さい／TCP 未設定100KiB破棄（low〜high。公式＋validate） /
+V108 aws_cloudwatch_logs retention が短い（新規グループへ適用、low〜high。公式） /
+V109 gcp_stackdriver_logs severity_key 未設定（全件 DEFAULT、low。公式） /
+V110 databricks_zerobus batch.max_bytes が大きい／未設定（Arrow 膨張で SDK 上限、low〜medium。公式） /
+V111 aws_cloudwatch_logs create_missing_*=false＋テンプレート名（medium。公式） /
+V112 databricks_zerobus stream_options タイムアウトが短い（low〜medium。公式） /
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -798,7 +804,13 @@ F156 docker_events buffer_size が小さい（low〜medium。公式） /
 F157 datadog dd_message_key 不在時は message 化されない
 （low。実配送） /
 F158 azure log_type 文字種／log_type_key フォールバック誤配送
-（low〜medium。公式）
+（low〜medium。公式） /
+F159 azure_logs_ingestion table_name _CL 欠落／ストリーム接頭辞（medium〜high。公式） /
+F160 checklist record が既存フィールドを上書き（medium〜high。実測） /
+F161 winevtlog db 未設定で欠落（high）／winlog db 未設定で重複（medium。公式） /
+F162 azure log_type _CL 終端で _CL_CL 誤配送（medium。公式） /
+F163 winevtlog ignore_missing_channels（medium。公式） /
+F164 splunk splunk_send_raw＋time_key 無視（medium。公式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

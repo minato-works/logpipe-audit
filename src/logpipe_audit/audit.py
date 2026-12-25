@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 107)]
-    + [f"F{i:03d}" for i in range(1, 159)]
+    [f"V{i:03d}" for i in range(1, 113)]
+    + [f"F{i:03d}" for i in range(1, 165)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5996,6 +5996,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v089_v094_findings(comps))
     f.extend(_v095_v100_findings(comps))
     f.extend(_v101_v106_findings(comps))
+    f.extend(_v107_v112_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -10859,6 +10860,434 @@ def _f153_f158_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-25 09:30 session rules (V107-V112) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema):
+# - V107: syslog source max_length=0/100 validates; schema:
+#   messages larger than the limit are dropped, TCP/Unix
+#   stream default 100 KiB, UDP only when set.
+# - V108: aws_cloudwatch_logs retention.enabled=true with
+#   days=1/7/30 validates (days=0/2/4/31 are validate
+#   errors: only AWS discrete values pass). Schema: the
+#   policy is set when creating a new Log Group.
+# - V109: gcp_stackdriver_logs without severity_key
+#   validates; schema: outgoing severity is 0 (DEFAULT).
+# - V110: databricks_zerobus batch.max_bytes=9M/10M
+#   validates, 11M is a validate error (<=10MB). Schema
+#   default max_bytes=10,000,000 (pre-Arrow size);
+#   Databricks docs recommend 8,000,000 because Arrow
+#   encoding can expand past the 10MB SDK limit.
+# - V111: create_missing_group=false validates; schema
+#   defaults true for group and stream.
+# - V112: stream_options flush/ack timeouts of 10ms
+#   validate; schema defaults 30000/60000ms.
+OWN_MEASUREMENT_0930_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_SYSLOG_SRC = ("https://vector.dev/docs/reference/"
+                     "configuration/sources/syslog/")
+VECTOR_CW_LOGS = ("https://vector.dev/docs/reference/"
+                  "configuration/sinks/aws_cloudwatch_logs/")
+VECTOR_DATABRICKS = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/databricks_zerobus/")
+DATABRICKS_VECTOR_DOC = (
+    "https://docs.databricks.com/aws/en/ingestion/"
+    "zerobus-integrations/vector")
+
+
+def _v107_v112_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "syslog":
+            ml = _to_float(c.get("max_length"))
+            mode = (c.get("mode") or "").strip().strip("\"'").lower()
+            if ml is not None and ml < 16384:
+                sev = ("high" if ml <= 2048 else
+                       "medium" if ml <= 8192 else "low")
+                f.append(Finding(
+                    "V107", sev,
+                    "syslog max_length が小さく長い"
+                    "メッセージが破棄される",
+                    f"max_length={ml:g}バイト。上限を"
+                    "超えたメッセージは切り詰めではなく"
+                    "破棄される（schema 明記）。"
+                    "スタックトレース入り JSON syslog "
+                    "等が静かに欠ける。validate は通る"
+                    "（0.64.0 実測、0でも通る）。",
+                    "max_length を想定最大メッセージ長"
+                    "より十分大きくする（既定級 "
+                    "102400 以上）。",
+                    VECTOR_SYSLOG_SRC + "（max_length）／"
+                    + OWN_MEASUREMENT_0930_V,
+                    VECTOR_APPLIES, c.label))
+            elif ml is None and mode in ("tcp", "unix_stream",
+                                         "unix"):
+                f.append(Finding(
+                    "V107", "low",
+                    "syslog max_length 未設定でも TCP は"
+                    "既定100KiBで破棄される",
+                    "max_length 未設定。TCP / Unix "
+                    "stream では既定 100 KiB が上限で、"
+                    "超えたメッセージは破棄される"
+                    "（schema 明記）。UDP は設定時のみ"
+                    "上限が効く。validate は通る"
+                    "（0.64.0 実測）。",
+                    "100KiB超のメッセージがあり得る"
+                    "経路では max_length を明示的に"
+                    "大きくする。",
+                    VECTOR_SYSLOG_SRC + "（max_length）／"
+                    + OWN_MEASUREMENT_0930_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "aws_cloudwatch_logs":
+            if _truthy(c.get("retention.enabled") or ""):
+                days = _to_float(c.get("retention.days"))
+                if days is not None and days <= 30:
+                    sev = ("high" if days <= 7 else
+                           "medium" if days <= 14 else "low")
+                    f.append(Finding(
+                        "V108", sev,
+                        "aws_cloudwatch_logs retention が"
+                        "短く新規ロググループのログが"
+                        "早期削除される",
+                        f"retention.days={days:g}日。"
+                        "保持ポリシーは新規ロググループ"
+                        "作成時に適用される（schema "
+                        "明記）ため、テンプレートで"
+                        "グループが増える構成では短い"
+                        "保持が次々適用され、調査時に"
+                        "消えている。validate は通る"
+                        "（0.64.0 実測。許容値外の days "
+                        "は validate エラー）。",
+                        "retention.days を調査・監査の"
+                        "必要期間より長くするか、"
+                        "retention 自体を外して AWS 側で"
+                        "管理する。",
+                        VECTOR_CW_LOGS + "（retention）／"
+                        + OWN_MEASUREMENT_0930_V,
+                        VECTOR_APPLIES, c.label))
+            for key, name_key in (
+                    ("create_missing_group", "group_name"),
+                    ("create_missing_stream", "stream_name")):
+                raw = (c.get(key) or "").strip().strip("\"'").lower()
+                name = c.get(name_key) or ""
+                if raw == "false" and "{{" in name:
+                    f.append(Finding(
+                        "V111", "medium",
+                        f"aws_cloudwatch_logs {key}=false "
+                        "＋テンプレート名で新規名が"
+                        "作成されず配送できない",
+                        f"{key}=false（既定 true）だが "
+                        f"{name_key} はテンプレート"
+                        f"（{name}）。展開で生まれる"
+                        "新しいグループ／ストリームは"
+                        "事前に存在せず、作成もされない"
+                        "ため配送エラーになる。"
+                        "validate は通る（0.64.0 実測）。",
+                        f"{key} を true（既定）に戻すか、"
+                        "展開され得る全名を事前に"
+                        "作成しておく。",
+                        VECTOR_CW_LOGS + f"（{key}）／"
+                        + OWN_MEASUREMENT_0930_V,
+                        VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "gcp_stackdriver_logs":
+            if not (c.get("severity_key") or "").strip():
+                f.append(Finding(
+                    "V109", "low",
+                    "gcp_stackdriver_logs severity_key "
+                    "未設定で全件 DEFAULT になる",
+                    "severity_key 未設定。送信レコード"
+                    "の severity は 0（DEFAULT）に"
+                    "なる（schema 明記）ため、"
+                    "severity>=ERROR のフィルタ・"
+                    "アラート・Error Reporting 連携が"
+                    "空振りする。ログ自体は届くので"
+                    "気付きにくい。validate は通る"
+                    "（0.64.0 実測）。",
+                    "severity を持つフィールドを "
+                    "severity_key に指定する（本文から"
+                    "削除される点は V104 参照、必要なら"
+                    "上流で複製する）。",
+                    VECTOR_GCP_STACKDRIVER
+                    + "（severity_key）／"
+                    + OWN_MEASUREMENT_0930_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "databricks_zerobus":
+            raw = c.get("batch.max_bytes")
+            size = _parse_size_value(raw)
+            if raw is None or (size is not None
+                               and size > 8000000
+                               and not _is_placeholder(raw)):
+                sev = ("medium" if size is not None
+                       and size >= 10000000 else "low")
+                shown = ("batch.max_bytes 未設定（既定 "
+                         "10,000,000 バイト）" if raw is None
+                         else f"batch.max_bytes={raw}")
+                f.append(Finding(
+                    "V110", sev,
+                    "databricks_zerobus batch 上限が"
+                    "Arrow 膨張で SDK 10MB 上限に"
+                    "触れ得る",
+                    shown + "。batch は Arrow "
+                    "エンコード前のサイズで切られ、"
+                    "数値列の多いスキーマは Arrow 化で"
+                    "膨らんで SDK の 10MB 上限を超え、"
+                    "バッチ全体がサイズエラーになり"
+                    "得る。Databricks 公式は "
+                    "8,000,000 への低減を推奨。"
+                    "validate は 10M まで通る"
+                    "（0.64.0 実測、11M はエラー）。",
+                    "batch.max_bytes を 8,000,000 以下に"
+                    "明示する。",
+                    VECTOR_DATABRICKS + "（batch.max_bytes）／"
+                    + DATABRICKS_VECTOR_DOC
+                    + "（Troubleshooting）／"
+                    + OWN_MEASUREMENT_0930_V,
+                    VECTOR_APPLIES, c.label))
+            for key, default in (
+                    ("stream_options.flush_timeout_ms", 30000),
+                    ("stream_options."
+                     "server_lack_of_ack_timeout_ms", 60000)):
+                val = _to_float(c.get(key))
+                if val is not None and val < 5000:
+                    sev = "medium" if val < 1000 else "low"
+                    f.append(Finding(
+                        "V112", sev,
+                        "databricks_zerobus stream_options "
+                        "タイムアウトが短すぎる",
+                        f"{key}={val:g}ms（既定 "
+                        f"{default}ms）。flush／サーバ "
+                        "ack 待ちがこの時間で打ち切られ、"
+                        "遅いバッチが配送完了前に"
+                        "失敗扱いになり得る。validate は"
+                        "通る（0.64.0 実測、10msでも通る）。",
+                        f"{key} を既定級（{default}ms）"
+                        "に戻す。",
+                        VECTOR_DATABRICKS
+                        + "（stream_options）／"
+                        + OWN_MEASUREMENT_0930_V,
+                        VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 09:30 session rules (F159-F164) ---
+# Measured on Fluent Bit 5.2.2:
+# - F159: azure_logs_ingestion table_name=MyLogs passes
+#   --dry-run; help: "including '_CL' suffix". Built-in
+#   tables (Syslog etc.) correctly have no _CL.
+# - F160: checklist record status flagged overwrote the
+#   existing status=orig on match (live run); help:
+#   record adds a key/value, lookup_key default log.
+# - F161/F163: winlog/winevtlog are Windows-only plugins
+#   absent from this Linux build (invalid input plugin),
+#   so these rest on official docs: winevtlog without db
+#   tails on startup (downtime loss), winlog without db
+#   re-reads from channel head (duplicates),
+#   ignore_missing_channels skips typo'd channels.
+# - F162: azure log_type=MyLogs_CL passes --dry-run;
+#   Data Collector API appends _CL automatically.
+# - F164: splunk splunk_send_raw + time_key passes
+#   --dry-run; help: time_key ignored when
+#   splunk_send_raw is enabled.
+OWN_MEASUREMENT_0930_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_AZURE_INGESTION = ("https://docs.fluentbit.io/manual/"
+                          "pipeline/outputs/azure_logs_ingestion")
+FLUENT_CHECKLIST = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/filters/checklist")
+FLUENT_WINLOG = ("https://docs.fluentbit.io/manual/"
+                 "pipeline/inputs/windows-event-log")
+FLUENT_WINEVTLOG = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/inputs/windows-event-log-winevtlog")
+FLUENT_SPLUNK_OUT2 = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/outputs/splunk")
+_AZURE_BUILTIN_TABLES = frozenset({
+    "syslog", "commonsecuritylog", "windowsevent",
+    "securityevent", "heartbeat", "perf", "event",
+    "azureactivity", "auditlogs", "signinlogs"})
+
+
+def _f159_f164_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "output" and name == "azure_logs_ingestion":
+            table = (c.get("table_name") or "").strip() \
+                .strip("\"'")
+            if table and not _is_placeholder(table):
+                if table.lower().startswith(("custom-",
+                                             "microsoft-")):
+                    f.append(Finding(
+                        "F159", "high",
+                        "azure_logs_ingestion table_name に"
+                        "ストリーム接頭辞が付いている",
+                        f"table_name={table}。Custom- / "
+                        "Microsoft- は DCR ストリーム名の"
+                        "接頭辞で、table_name に付けると"
+                        "ストリーム宣言と不一致になり"
+                        "Azure に拒否され得る。"
+                        "--dry-run は通る（5.2.2 実測）。",
+                        "table_name にはテーブル名のみ"
+                        "（カスタムなら _CL 付き）を書く。",
+                        FLUENT_AZURE_INGESTION
+                        + "（table_name）／"
+                        + OWN_MEASUREMENT_0930_F,
+                        FLUENT_APPLIES, c.label))
+                elif (not table.endswith("_CL")
+                        and table.lower()
+                        not in _AZURE_BUILTIN_TABLES):
+                    f.append(Finding(
+                        "F159", "medium",
+                        "azure_logs_ingestion table_name に"
+                        "_CL が無くカスタムテーブルと"
+                        "不一致になり得る",
+                        f"table_name={table}。カスタム"
+                        "ログテーブルは _CL サフィックス"
+                        "込みが正式名で（ヘルプ明記）、"
+                        "欠けると DCR の "
+                        "Custom-<table>_CL ストリームと"
+                        "不一致になり拒否され得る。"
+                        "組み込みテーブル（Syslog 等）は"
+                        "_CL なしが正のため除外済み。"
+                        "--dry-run は通る（5.2.2 実測）。",
+                        "カスタムテーブルなら "
+                        f"{table}_CL と書く。組み込み"
+                        "テーブルなら抑制設定に理由を残す。",
+                        FLUENT_AZURE_INGESTION
+                        + "（table_name）／"
+                        + OWN_MEASUREMENT_0930_F,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "filter" and name == "checklist":
+            lookup = ((c.get("lookup_key") or "log").strip()
+                      .strip("\"'").lstrip("$").lower())
+            for rec in _prop_values(c, "record"):
+                parts = rec.strip().strip("\"'").split()
+                if not parts:
+                    continue
+                key = parts[0].lstrip("$")
+                kl = key.lower()
+                if kl == lookup:
+                    sev = "high"
+                elif kl in ("log", "message", "msg", "level",
+                            "severity", "host", "status",
+                            "service", "tag", "time",
+                            "timestamp"):
+                    sev = "medium"
+                else:
+                    continue
+                f.append(Finding(
+                    "F160", sev,
+                    "checklist record が既存フィールドを"
+                    "上書きする",
+                    f"record {key} ...。checklist は"
+                    "マッチしたレコードに record の"
+                    "キー／値を書き込み、同名の既存"
+                    "フィールドは置換される（5.2.2 "
+                    "実測: status=orig が flagged に"
+                    "上書き）。"
+                    + ("lookup_key 自体の上書きは照合"
+                       "対象の証拠を消す。" if sev == "high"
+                       else "汎用キー名は上流の値を"
+                       "静かに消し得る。"),
+                    "record には専用キー名"
+                    "（例: checklist_match）を使う。",
+                    FLUENT_CHECKLIST + "（record）／"
+                    + OWN_MEASUREMENT_0930_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name in ("winlog", "winevtlog"):
+            if not (c.get("db") or "").strip():
+                if name == "winevtlog":
+                    f.append(Finding(
+                        "F161", "high",
+                        "winevtlog db 未設定で停止中の"
+                        "イベントが欠落する",
+                        "db 未設定。winevtlog は "
+                        "ブックマークが無いと起動時に"
+                        "末尾から読み始め、停止中の"
+                        "イベントは永久に欠落する"
+                        "（公式ドキュメント。Windows "
+                        "専用プラグインのため Linux 版"
+                        "バイナリでは実測不可）。",
+                        "db に永続パスを設定する。",
+                        FLUENT_WINEVTLOG + "（db）",
+                        FLUENT_APPLIES, c.label))
+                else:
+                    f.append(Finding(
+                        "F161", "medium",
+                        "winlog db 未設定で起動のたびに"
+                        "再読され重複する",
+                        "db 未設定。winlog は起動のたびに"
+                        "チャネル先頭から再読するため"
+                        "大量の重複が送られる"
+                        "（公式ドキュメント。Windows "
+                        "専用プラグインのため Linux 版"
+                        "バイナリでは実測不可）。",
+                        "db に永続パスを設定する。",
+                        FLUENT_WINLOG + "（db）",
+                        FLUENT_APPLIES, c.label))
+            if name == "winevtlog" and _truthy(
+                    c.get("ignore_missing_channels") or ""):
+                f.append(Finding(
+                    "F163", "medium",
+                    "winevtlog ignore_missing_channels で"
+                    "タイプミスのチャネルが黙って"
+                    "スキップされる",
+                    "ignore_missing_channels が有効。"
+                    "存在しないチャネル名（タイプミス"
+                    "含む）はエラーにならず黙って"
+                    "読み飛ばされる（公式"
+                    "ドキュメント）。",
+                    "チャネル名を確定させたら "
+                    "ignore_missing_channels を外す。",
+                    FLUENT_WINEVTLOG
+                    + "（ignore_missing_channels）",
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "azure":
+            log_type = (c.get("log_type") or "").strip() \
+                .strip("\"'")
+            if log_type.endswith("_CL"):
+                f.append(Finding(
+                    "F162", "medium",
+                    "azure log_type の _CL 終端で"
+                    "_CL_CL テーブルへ誤配送される",
+                    f"log_type={log_type}。Data "
+                    "Collector API は _CL を自動付与"
+                    "するため、実際のテーブルは "
+                    f"{log_type}_CL になり、探しても"
+                    "見つからない。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "log_type から _CL を外す"
+                    f"（{log_type[:-3]}）。",
+                    FLUENT_AZURE + "（log_type）／"
+                    + OWN_MEASUREMENT_0930_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "splunk":
+            if _truthy(c.get("splunk_send_raw") or "") and (
+                    (c.get("time_key") or "").strip()
+                    or _truthy(
+                        c.get("auto_extract_timestamp")
+                        or "")):
+                f.append(Finding(
+                    "F164", "medium",
+                    "splunk splunk_send_raw 有効時は "
+                    "time_key 等が無視され時刻がずれる",
+                    "splunk_send_raw 有効＋time_key／"
+                    "auto_extract_timestamp 設定。"
+                    "time_key は raw 有効時に無視"
+                    "される（ヘルプ明記）ため、意図した"
+                    "イベント時刻ではなく受信時刻等に"
+                    "なり、時系列検索で静かにずれる。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "時刻制御が要るなら splunk_send_raw "
+                    "を外す。raw が必須なら time を"
+                    "レコード側で組み立てる。",
+                    FLUENT_SPLUNK_OUT2
+                    + "（splunk_send_raw／time_key）／"
+                    + OWN_MEASUREMENT_0930_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -10894,6 +11323,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f143_f146_findings(comps))
     f.extend(_f147_f152_findings(comps))
     f.extend(_f153_f158_findings(comps))
+    f.extend(_f159_f164_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
