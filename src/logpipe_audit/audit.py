@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 113)]
-    + [f"F{i:03d}" for i in range(1, 165)]
+    [f"V{i:03d}" for i in range(1, 119)]
+    + [f"F{i:03d}" for i in range(1, 171)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5997,6 +5997,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v095_v100_findings(comps))
     f.extend(_v101_v106_findings(comps))
     f.extend(_v107_v112_findings(comps))
+    f.extend(_v113_v118_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -11288,6 +11289,306 @@ def _f159_f164_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 10:30 session rules (V113-V118) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema):
+# - V113/V114: datadog_events validates without site /
+#   endpoint; schema: DD_SITE env or default
+#   datadoghq.com (US). datadog_traces shares the schema
+#   (log input is a type mismatch, traces only).
+# - V115: mezmo validates without default_env /
+#   default_app (hostname is required); schema defaults
+#   production / vector.
+# - V116: sematext_logs validates without region;
+#   schema default region us (logs and metrics).
+# - V117: new_relic validates without region
+#   (api: logs); schema region unset.
+# - V118: databend validates with defaults; schema
+#   missing_field_as default NULL.
+# Rejected: aws_cloudwatch_metrics without
+# default_namespace is a validate error (required);
+# gcp_chronicle_unstructured minimal configs failed
+# coercion in every variant tried, so no rule until a
+# valid shape is measured.
+OWN_MEASUREMENT_1030_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_DD_EVENTS = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/datadog_events/")
+VECTOR_DD_TRACES = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/datadog_traces/")
+VECTOR_MEZMO = ("https://vector.dev/docs/reference/"
+                "configuration/sinks/mezmo/")
+VECTOR_SEMATEXT = ("https://vector.dev/docs/reference/"
+                   "configuration/sinks/sematext_logs/")
+VECTOR_NEW_RELIC = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/new_relic/")
+VECTOR_DATABEND = ("https://vector.dev/docs/reference/"
+                   "configuration/sinks/databend/")
+
+
+def _v113_v118_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind != "sink":
+            continue
+        if ctype in ("datadog_events", "datadog_traces"):
+            if not (c.get("site") or "").strip() and \
+                    not (c.get("endpoint") or "").strip():
+                rule = "V113" if ctype == "datadog_events" else "V114"
+                src = (VECTOR_DD_EVENTS if ctype == "datadog_events"
+                       else VECTOR_DD_TRACES)
+                f.append(Finding(
+                    rule, "low",
+                    ctype + " site 未設定で既定の US "
+                    "(datadoghq.com) へ送られる",
+                    "site も endpoint も未設定。schema 明記: "
+                    "DD_SITE 環境変数が無ければ既定 "
+                    "datadoghq.com（US）になる。EU / AP 等の"
+                    "アカウントでは別リージョンへ送られ、"
+                    "認証エラーか別組織への誤配送で静かに"
+                    "見えなくなる。validate は通る"
+                    "（0.64.0 実測）。",
+                    "アカウントのリージョンに合わせて site "
+                    "（例 datadoghq.eu）を明示する。"
+                    "DD_SITE で運用している場合は抑制設定に"
+                    "理由を残す。",
+                    src + "（site）／" + OWN_MEASUREMENT_1030_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "mezmo":
+            missing = [k for k in ("default_env", "default_app")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "V115", "low",
+                    "mezmo default_env / default_app 未設定で"
+                    " production / vector と誤表示される",
+                    "、".join(missing) + " 未設定。schema 既定は "
+                    "default_env=production、"
+                    "default_app=vector で、env / app / file "
+                    "フィールドの無いイベントは本番・vector "
+                    "として記録される。開発・検証環境のログが"
+                    "本番に混ざり、障害調査で誤認する。"
+                    "validate は通る（0.64.0 実測、"
+                    "hostname は必須）。",
+                    "環境に合わせて default_env / default_app "
+                    "を明示するか、上流で env / app を付ける。",
+                    VECTOR_MEZMO + "（default_env／default_app）／"
+                    + OWN_MEASUREMENT_1030_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype in ("sematext_logs", "sematext_metrics"):
+            region = (c.get("region") or "").strip().strip("\"'").lower()
+            if region in ("", "us") and \
+                    not (c.get("endpoint") or "").strip():
+                f.append(Finding(
+                    "V116", "low",
+                    ctype + " region 未設定で既定 us へ送られる",
+                    "region " + ("未設定" if not region else "=us")
+                    + " で endpoint も未設定。schema 既定は "
+                    "region=us。EU アカウントでは別リージョン"
+                    "へ送られ、ログが見えなくなる。"
+                    "validate は通る（0.64.0 実測）。",
+                    "アカウントのリージョン（eu 等）を明示する。"
+                    "us が正しい場合は抑制設定に理由を残す。",
+                    VECTOR_SEMATEXT + "（region）／"
+                    + OWN_MEASUREMENT_1030_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "new_relic":
+            if not (c.get("region") or "").strip():
+                f.append(Finding(
+                    "V117", "low",
+                    "new_relic region 未設定で既定リージョンへ"
+                    "送られる",
+                    "region 未設定。EU アカウントでは既定の"
+                    "送信先と合わず、認証エラーや別リージョン"
+                    "への誤配送でデータが見えなくなる。"
+                    "validate は通る（0.64.0 実測、api: logs）。",
+                    "アカウントのリージョンに合わせて region "
+                    "を明示する。",
+                    VECTOR_NEW_RELIC + "（region）／"
+                    + OWN_MEASUREMENT_1030_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "databend":
+            mfa = (c.get("missing_field_as") or "").strip() \
+                .strip("\"'").upper()
+            if mfa in ("", "NULL"):
+                f.append(Finding(
+                    "V118", "low",
+                    "databend missing_field_as が NULL 既定で"
+                    "欠落フィールドが静かに NULL 化される",
+                    "missing_field_as "
+                    + ("未設定（既定 NULL）" if not mfa else "=NULL")
+                    + "。NDJson 取り込みでテーブル列に対応する"
+                    "フィールドが欠けたイベントはエラーにならず"
+                    "NULL で入り、フィールド名のタイプミスや"
+                    "スキーマドリフトが静かにデータ欠落になる"
+                    "（schema 明記）。validate は通る"
+                    "（0.64.0 実測）。",
+                    "欠落を検知したい列は上流で必須化し、"
+                    "NULL 率を監視する。厳格にしたい場合は"
+                    "Databend 側の file format options を確認する。",
+                    VECTOR_DATABEND + "（missing_field_as）／"
+                    + OWN_MEASUREMENT_1030_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 10:30 session rules (F165-F170) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help):
+# - F165: oracle_log_analytics oci_config_in_record=true
+#   passes --dry-run; help: oci_la_* configs are read
+#   from the record. Official docs: chunks without the
+#   mandatory oci_la_log_source_name /
+#   oci_la_log_group_id in the record are dropped.
+# - F166: nrlogs passes --dry-run without base_uri;
+#   help default https://log-api.newrelic.com/log/v1 (US).
+# - F167: td passes --dry-run without Region; help:
+#   Region us or jp. Official docs default us.
+# - F168: chronicle api=chronicle passes --dry-run
+#   without region; help: region default us.
+# - F169: collectd input passes --dry-run without
+#   typesdb; help default /usr/share/collectd/types.db.
+# - F170: kafka-rest topic help default fluent-bit.
+#   NOTE: kafka-rest --dry-run segfaults in
+#   cb_kafka_exit on 5.2.2 (measured, upstream bug);
+#   the rule rests on the help default + official docs.
+OWN_MEASUREMENT_1030_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_ORACLE = ("https://docs.fluentbit.io/manual/"
+                 "pipeline/outputs/oci-logging-analytics")
+FLUENT_NRLOGS = ("https://docs.fluentbit.io/manual/"
+                 "pipeline/outputs/new-relic")
+FLUENT_TD = ("https://docs.fluentbit.io/manual/"
+             "pipeline/outputs/treasure-data")
+FLUENT_COLLECTD = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/inputs/collectd")
+FLUENT_KAFKA_REST = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/kafka-rest-proxy")
+
+
+def _f165_f170_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    # F165 needs whole-config view: does any filter inject
+    # both oci_la_* keys?
+    injected = set()
+    for c in comps:
+        if c.kind == "filter":
+            blob = " ".join(str(v) for v in c.props.values())
+            for key in ("oci_la_log_source_name",
+                        "oci_la_log_group_id"):
+                if key in blob:
+                    injected.add(key)
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "output" and name == "oracle_log_analytics":
+            if _truthy(c.get("oci_config_in_record") or ""):
+                missing = [k for k in ("oci_la_log_source_name",
+                                       "oci_la_log_group_id")
+                           if k not in injected]
+                if missing:
+                    f.append(Finding(
+                        "F165", "high",
+                        "oracle_log_analytics "
+                        "oci_config_in_record 有効だがレコードへ"
+                        "の oci_la_* 注入が見えない",
+                        "oci_config_in_record=true では必須の "
+                        "oci_la_log_source_name / "
+                        "oci_la_log_group_id を出力設定ではなく"
+                        "各レコードから読む（help 明記）。"
+                        "フィルタで " + "、".join(missing)
+                        + " を注入する設定が見えないため、"
+                        "公式ドキュメント通り該当チャンクは"
+                        "破棄される。--dry-run は通る"
+                        "（5.2.2 実測）。",
+                        "modify / lua フィルタで両キーを全レコード"
+                        "へ注入するか、oci_config_in_record を"
+                        "切って出力設定に書く。",
+                        FLUENT_ORACLE + "（oci_config_in_record）／"
+                        + OWN_MEASUREMENT_1030_F,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "nrlogs":
+            if not (c.get("base_uri") or "").strip():
+                f.append(Finding(
+                    "F166", "low",
+                    "nrlogs base_uri 未設定で既定の US "
+                    "エンドポイントへ送られる",
+                    "base_uri 未設定。help 既定は "
+                    "https://log-api.newrelic.com/log/v1（US）。"
+                    "EU アカウントでは別リージョンへ送られ、"
+                    "データが見えなくなる。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "EU の場合は base_uri に "
+                    "https://log-api.eu.newrelic.com/log/v1 "
+                    "を明示する。",
+                    FLUENT_NRLOGS + "（base_uri）／"
+                    + OWN_MEASUREMENT_1030_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "td":
+            if not (c.get("region") or "").strip():
+                f.append(Finding(
+                    "F167", "medium",
+                    "td Region 未設定で既定 us へ送られる"
+                    "（jp アカウントは誤配送）",
+                    "Region 未設定。help は us / jp の選択で、"
+                    "公式ドキュメントの既定は us。Treasure "
+                    "Data の jp アカウントでは別リージョンへ"
+                    "送られ、テーブルに何も入らない。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "アカウントに合わせて Region jp / us を"
+                    "明示する。",
+                    FLUENT_TD + "（Region）／"
+                    + OWN_MEASUREMENT_1030_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name == "chronicle":
+            if not (c.get("region") or "").strip():
+                f.append(Finding(
+                    "F168", "low",
+                    "chronicle region 未設定で既定 us へ送られる",
+                    "region 未設定。help 明記: 既定 us"
+                    "（legacy は US / EU / UK / ASIA、"
+                    "Chronicle API は us / europe 等）。"
+                    "EU 等のテナントでは別リージョンへ送られ"
+                    "るか失敗し、ログが見えなくなる。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "テナントのリージョンを明示する。",
+                    FLUENT_CHRONICLE + "（region）／"
+                    + OWN_MEASUREMENT_1030_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "input" and name == "collectd":
+            if not (c.get("typesdb") or "").strip():
+                f.append(Finding(
+                    "F169", "low",
+                    "collectd typesdb 未設定で既定 types.db を"
+                    "使う（カスタム型は解釈不能で落ちる）",
+                    "typesdb 未設定。help 既定は "
+                    "/usr/share/collectd/types.db。送信側 "
+                    "collectd がカスタム types.db を使う場合、"
+                    "未知の型のデータセットは解釈できず静かに"
+                    "欠ける。--dry-run は通る（5.2.2 実測）。",
+                    "送信側と同一の types.db を typesdb に"
+                    "明示する。標準型のみなら抑制設定に理由を"
+                    "残す。",
+                    FLUENT_COLLECTD + "（typesdb）／"
+                    + OWN_MEASUREMENT_1030_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind == "output" and name in ("kafka-rest",
+                                           "kafka_rest"):
+            if not (c.get("topic") or "").strip():
+                f.append(Finding(
+                    "F170", "medium",
+                    "kafka-rest topic 未設定で既定 fluent-bit "
+                    "トピックへ送られる",
+                    "topic 未設定。help 既定は fluent-bit。"
+                    "意図したトピックではなく fluent-bit "
+                    "トピックへ入り続け、消費側からはログが"
+                    "来ないように見える。",
+                    "topic を明示する。",
+                    FLUENT_KAFKA_REST + "（topic）／"
+                    + OWN_MEASUREMENT_1030_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -11324,6 +11625,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f147_f152_findings(comps))
     f.extend(_f153_f158_findings(comps))
     f.extend(_f159_f164_findings(comps))
+    f.extend(_f165_f170_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

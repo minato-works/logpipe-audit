@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（276件＋G001/G002）
+## ルール（288件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -421,6 +421,12 @@ V109 gcp_stackdriver_logs severity_key 未設定（全件 DEFAULT、low。公式
 V110 databricks_zerobus batch.max_bytes が大きい／未設定（Arrow 膨張で SDK 上限、low〜medium。公式） /
 V111 aws_cloudwatch_logs create_missing_*=false＋テンプレート名（medium。公式） /
 V112 databricks_zerobus stream_options タイムアウトが短い（low〜medium。公式） /
+V113 datadog_events site 未設定で US 既定（low。公式） /
+V114 datadog_traces site 未設定で US 既定（low。公式） /
+V115 mezmo default_env/default_app 未設定で production/vector 誤表示（low。公式） /
+V116 sematext region 未設定で us 既定（low。公式） /
+V117 new_relic region 未設定（low。公式） /
+V118 databend missing_field_as NULL 既定で欠落が NULL 化（low。公式）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -810,7 +816,13 @@ F160 checklist record が既存フィールドを上書き（medium〜high。実
 F161 winevtlog db 未設定で欠落（high）／winlog db 未設定で重複（medium。公式） /
 F162 azure log_type _CL 終端で _CL_CL 誤配送（medium。公式） /
 F163 winevtlog ignore_missing_channels（medium。公式） /
-F164 splunk splunk_send_raw＋time_key 無視（medium。公式）
+F164 splunk splunk_send_raw＋time_key 無視（medium。公式） /
+F165 oracle_log_analytics oci_config_in_record＋注入なしでチャンク破棄（high。公式） /
+F166 nrlogs base_uri 未設定で US 既定（low。公式） /
+F167 td Region 未設定で us 既定（medium。公式） /
+F168 chronicle region 未設定で us 既定（low。公式） /
+F169 collectd typesdb 未設定で既定 types.db（low。公式） /
+F170 kafka-rest topic 未設定で fluent-bit 既定（medium。公式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

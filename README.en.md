@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (276 + G001/G002)
+## Rules (288 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -533,7 +533,13 @@ V108 short aws_cloudwatch_logs `retention` (applied to new groups, low-high; off
 V109 gcp_stackdriver_logs without `severity_key` (all DEFAULT, low; official docs) /
 V110 large/unset databricks_zerobus `batch.max_bytes` (Arrow expansion vs SDK limit, low-medium; official docs) /
 V111 aws_cloudwatch_logs `create_missing_*=false` with templated names (medium; official docs) /
-V112 short databricks_zerobus `stream_options` timeouts (low-medium; official docs).
+V112 short databricks_zerobus `stream_options` timeouts (low-medium; official docs) /
+V113 datadog_events without `site` defaults to US (low; official docs) /
+V114 datadog_traces without `site` defaults to US (low; official docs) /
+V115 mezmo without `default_env`/`default_app` mislabels production/vector (low; official docs) /
+V116 sematext without `region` defaults to us (low; official docs) /
+V117 new_relic without `region` (low; official docs) /
+V118 databend `missing_field_as` NULL default hides missing fields (low; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1011,7 +1017,13 @@ F160 checklist `record` overwrites existing fields (medium-high; measured) /
 F161 winevtlog without `db` loses downtime events (high) / winlog without `db` duplicates (medium; official docs) /
 F162 azure `log_type` ending `_CL` misdelivers to `_CL_CL` (medium; official docs) /
 F163 winevtlog `ignore_missing_channels` (medium; official docs) /
-F164 splunk `splunk_send_raw` ignores `time_key` (medium; official docs).
+F164 splunk `splunk_send_raw` ignores `time_key` (medium; official docs) /
+F165 oracle_log_analytics `oci_config_in_record` without record injection drops chunks (high; official docs) /
+F166 nrlogs without `base_uri` defaults to US (low; official docs) /
+F167 td without `Region` defaults to us (medium; official docs) /
+F168 chronicle without `region` defaults to us (low; official docs) /
+F169 collectd without `typesdb` uses the default types.db (low; official docs) /
+F170 kafka-rest without `topic` defaults to fluent-bit (medium; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

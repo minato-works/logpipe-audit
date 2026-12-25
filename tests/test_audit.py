@@ -8713,3 +8713,145 @@ class Session0930RulesTest(unittest.TestCase):
                      "V112", "F159", "F160", "F161", "F162",
                      "F163", "F164"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session1030RulesTest(unittest.TestCase):
+    """V113-V118/F165-F170 measured 2026-12-25 10:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink_yaml(self, body):
+        return self._vec(
+            "sources:\n  s:\n    type: demo_logs\n"
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v113_v114_datadog_site_unset(self):
+        base = ("    type: datadog_events\n"
+                "    default_api_key: dummy\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V113"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    site: datadoghq.eu\n"), "V113"), [])
+        base2 = ("    type: datadog_traces\n"
+                 "    default_api_key: dummy\n")
+        self.assertEqual(self._sev(self._sink_yaml(base2),
+                                   "V114"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base2 + "    endpoint: https://example.com\n"),
+            "V114"), [])
+
+    def test_v115_mezmo_defaults(self):
+        base = ("    type: mezmo\n    api_key: dummy\n"
+                "    hostname: myhost\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V115"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    default_env: staging\n"
+            "    default_app: myapp\n"), "V115"), [])
+
+    def test_v116_sematext_region(self):
+        base = "    type: sematext_logs\n    token: dummy\n"
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V116"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    region: eu\n"), "V116"), [])
+
+    def test_v117_new_relic_region(self):
+        base = ("    type: new_relic\n"
+                "    license_key: dummy\n"
+                "    account_id: \"12345\"\n    api: logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V117"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    region: EU\n"), "V117"), [])
+
+    def test_v118_databend_missing_field(self):
+        base = ("    type: databend\n"
+                "    endpoint: databend://u:p@localhost:8000/db\n"
+                "    table: logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V118"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    missing_field_as: ERROR\n"),
+            "V118"), [])
+
+    def test_f165_oracle_oci_in_record(self):
+        out = ("[OUTPUT]\n    Name oracle_log_analytics\n"
+               "    Match *\n    oci_config_in_record true\n"
+               "    namespace dummy\n")
+        self.assertEqual(self._sev(self._fb(out),
+                                   "F165"), ["high"])
+        filt = ("[FILTER]\n    Name modify\n    Match *\n"
+                "    Add oci_la_log_source_name src\n"
+                "    Add oci_la_log_group_id grp\n")
+        self.assertEqual(self._sev(self._fb(filt + out),
+                                   "F165"), [])
+        out2 = out.replace("true", "false")
+        self.assertEqual(self._sev(self._fb(out2),
+                                   "F165"), [])
+
+    def test_f166_nrlogs_base_uri(self):
+        base = ("[OUTPUT]\n    Name nrlogs\n    Match *\n"
+                "    api_key dummy\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F166"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    base_uri https://log-api.eu.newrelic.com/log/v1\n"),
+            "F166"), [])
+
+    def test_f167_td_region(self):
+        base = ("[OUTPUT]\n    Name td\n    Match *\n"
+                "    API dummy\n    Database db\n"
+                "    Table tbl\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F167"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Region jp\n"), "F167"), [])
+
+    def test_f168_chronicle_region(self):
+        base = ("[OUTPUT]\n    Name chronicle\n"
+                "    Match *\n    api chronicle\n"
+                "    log_type TEST\n    customer_id dummy\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F168"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    region europe\n"), "F168"), [])
+
+    def test_f169_collectd_typesdb(self):
+        out = "[OUTPUT]\n    Name stdout\n    Match *\n"
+        _, findings = audit(
+            "[INPUT]\n    Name collectd\n    Port 25826\n"
+            + out)
+        self.assertEqual(self._sev(findings, "F169"), ["low"])
+        _, findings = audit(
+            "[INPUT]\n    Name collectd\n    Port 25826\n"
+            "    typesdb /etc/collectd/types.db\n" + out)
+        self.assertEqual(self._sev(findings, "F169"), [])
+
+    def test_f170_kafka_rest_topic(self):
+        base = ("[OUTPUT]\n    Name kafka-rest\n"
+                "    Match *\n    Host 127.0.0.1\n"
+                "    Port 8082\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F170"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    topic app-logs\n"), "F170"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V113", "V114", "V115", "V116", "V117",
+                     "V118", "F165", "F166", "F167", "F168",
+                     "F169", "F170"):
+            self.assertIn(rule, KNOWN_RULES)
