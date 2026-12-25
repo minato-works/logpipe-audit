@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 172)]
-    + [f"F{i:03d}" for i in range(1, 256)]
+    + [f"F{i:03d}" for i in range(1, 258)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1453,6 +1453,7 @@ def _parse_fluent_classic(text: str):
         kind = {"SERVICE": "service", "INPUT": "input",
                 "OUTPUT": "output", "FILTER": "filter",
                 "PARSER": "parser", "CUSTOM": "custom",
+                "STREAM_TASK": "stream_task",
                 "MULTILINE_PARSER": "multiline_parser"}.get(
                     current_section)
         if kind is None:
@@ -2140,6 +2141,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
         return f  # fragment: the other side may be in an unaudited file
     rewrite_filters = [c for c in comps if c.kind == "filter"
                        and (c.get("name") or "").lower() == "rewrite_tag"]
+    streams, streams_unknown = _legit_stream_tasks(comps)
     for c in inputs:
         tag = c.get("tag")
         if not tag:
@@ -2182,6 +2184,31 @@ def _audit_fluent_routing(comps) -> list[Finding]:
             elif not regex:
                 unknown = True
         if definite:
+            continue
+        # A legit stream task consuming this Tag re-emits it under
+        # the stream tag (measured 5.2.2: Tag app, CREATE STREAM
+        # agg FROM TAG:'app', Match agg only -> 3/3 delivered), so
+        # the input is not deleted even with no direct OUTPUT.
+        # The emitted side is judged by F257 instead.
+        if any(_glob_intersects(tag, st["source"])
+               for st in streams if st["source"]):
+            continue
+        if streams_unknown:
+            # streams_file referenced but its tasks are not in the
+            # audit scope: a task there may consume this Tag.
+            f.append(Finding(
+                "F011", "info", "Tag の行き先を確認できない"
+                "（streams_file 未監査）",
+                f"Tag {tag} に一致する OUTPUT の Match が監査対象内で"
+                "確認できなかったが、SERVICE の streams_file 先が"
+                "監査対象に無く、そちらの stream task がこの Tag を"
+                "消費して別タグで再発行している可能性がある"
+                "（5.2.2 実測: その形では配送される）。",
+                "streams_file も一緒に監査する（CLI でメイン設定の"
+                "パスを渡せば自動で追う）。",
+                FLUENT_MANUAL + "（Router）／" + FLUENT_STREAMS_0530
+                + "／" + OWN_MEASUREMENT_0630,
+                FLUENT_APPLIES, c.label))
             continue
         internal_input = (c.get("name") or "").lower() in (
             "fluentbit_metrics", "fluentbit_metrics".replace("_", "-"))
@@ -2341,6 +2368,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
                 + "（Router）／" + OWN_MEASUREMENT_0330,
                 FLUENT_APPLIES, flt.label))
+    f.extend(_f257_findings(comps, streams, outputs))
     return f
 
 
@@ -15718,18 +15746,18 @@ def _v171_findings(comps) -> list[Finding]:
 def _f255_findings(comps) -> list[Finding]:
     f: list[Finding] = []
     unknown = [c for c in comps if c.kind == "unknown_section"]
+    # [STREAM_TASK] is dead only in the main config. Tasks that
+    # arrived via streams_file (followed by audit_files), tasks in
+    # an explicitly audited streams file, and a streams_file
+    # audited on its own are legitimate (see _legit_stream_tasks).
+    _, illegit = _stream_task_split(comps)
+    unknown = unknown + illegit
     if not unknown:
         return f
-    # A streams_file consists solely of [STREAM_TASK] sections;
-    # auditing that file on its own is not a dead section.
-    has_pipeline = any(
-        c.kind in ("service", "input", "output", "filter",
-                   "parser", "multiline_parser", "custom")
-        for c in comps)
     for c in unknown:
-        section = (c.get("section") or "").upper()
-        if section == "STREAM_TASK" and not has_pipeline:
-            continue
+        section = ((c.get("section") or "STREAM_TASK").upper()
+                   if c.kind == "stream_task"
+                   else (c.get("section") or "").upper())
         if section == "STREAM_TASK":
             detail = (
                 "[STREAM_TASK] をメイン設定に書いても "
@@ -15760,6 +15788,259 @@ def _f255_findings(comps) -> list[Finding]:
             detail, fix,
             FLUENT_CLASSIC_0530 + "／" + FLUENT_STREAMS_0530
             + "／" + OWN_MEASUREMENT_0530,
+            FLUENT_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-26 06:30 session rules (F256, F257) + streams routing ---
+# Measured on Fluent Bit 5.2.2, local only:
+# - SERVICE Flush 3600: dummy x3 delivered nothing for 4s, all 3
+#   flushed only at SIGTERM shutdown; SIGKILL delivered 0/3.
+#   Flush 0 aborts at startup ("invalid flush value"), so no rule
+#   for 0. Official service table: flush default 1s, no upper
+#   bound or warning; adaptive flush (5.1+, default off) clamps
+#   the interval to flush.adaptive.max_interval (default 2s).
+# - Streams: Tag app + streams_file CREATE STREAM agg AS SELECT *
+#   FROM TAG:'app' + Match agg only delivered 3/3 under agg (the
+#   tag-less stream name is the emitted tag, measured; the docs
+#   only document WITH (tag='...'), which also delivered 3/3
+#   under the explicit tag). Match app only delivered the
+#   original 3/3 and the agg copy vanished with no warning.
+#   A missing streams_file only logs errors; the process keeps
+#   running and the stream is never created.
+OWN_MEASUREMENT_0630 = ("自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_SERVICE_0630 = ("https://docs.fluentbit.io/manual/"
+                       "administration/configuring-fluent-bit/"
+                       "yaml/service-section")
+
+
+def _stream_task_split(comps):
+    """(legit, illegit) stream_task components.
+
+    Legit: arrived via a followed streams_file, in a file whose
+    name matches the SERVICE streams_file reference (explicitly
+    audited together), or no pipeline at all (a streams_file
+    audited on its own). Anything else is a [STREAM_TASK] written
+    in the main config, which Fluent Bit ignores (F255)."""
+    tasks = [c for c in comps if c.kind == "stream_task"]
+    if not tasks:
+        return [], []
+    has_pipeline = any(
+        c.kind in ("service", "input", "output", "filter",
+                   "parser", "multiline_parser", "custom")
+        for c in comps)
+    if not has_pipeline:
+        return tasks, []
+    service = next((c for c in comps if c.kind == "service"), None)
+    ref = ""
+    if service is not None:
+        ref = (service.get("streams_file") or "").strip().strip("\"'")
+    ref_base = ref.replace("\\", "/").rsplit("/", 1)[-1]
+    legit, illegit = [], []
+    for c in tasks:
+        label_file = c.label.split(": ", 1)[0] if ": " in c.label \
+            else ""
+        if c.props.get("_from_streams_file") or (
+                ref_base and label_file == ref_base):
+            legit.append(c)
+        else:
+            illegit.append(c)
+    return legit, illegit
+
+
+def _legit_stream_tasks(comps):
+    """(streams, streams_unknown).
+
+    streams: [{"emitted": tag, "source": tag pattern or None,
+    "label": str}] for CREATE STREAM tasks that are legitimate.
+    The emitted tag is WITH (tag='...') when present, else the
+    stream name (measured 5.2.2). Bare SELECT tasks emit to
+    stdout, not to routing, so they are not listed.
+    streams_unknown: a streams_file is referenced but was not
+    followed into this audit, so its tasks may consume Tags."""
+    legit, _ = _stream_task_split(comps)
+    streams = []
+    for c in legit:
+        exec_sql = c.get("exec") or ""
+        m = re.search(
+            r"CREATE\s+STREAM\s+([\w.-]+)\s*"
+            r"(?:WITH\s*\(([^)]*)\)\s*)?AS\s+SELECT\b(.*)",
+            exec_sql, re.IGNORECASE | re.DOTALL)
+        if not m:
+            continue
+        emitted = m.group(1)
+        if m.group(2):
+            tm = re.search(r"tag\s*=\s*['\"]([^'\"]+)['\"]",
+                           m.group(2), re.IGNORECASE)
+            if tm:
+                emitted = tm.group(1)
+        sm = re.search(r"FROM\s+TAG\s*:\s*['\"]([^'\"]+)['\"]",
+                       m.group(3), re.IGNORECASE)
+        entry = {
+            "emitted": emitted,
+            "source": sm.group(1) if sm else None,
+            "label": c.label}
+        # The same streams file can be read twice (explicit root
+        # plus followed streams_file); judge each task once.
+        if not any(e["emitted"] == entry["emitted"]
+                   and e["source"] == entry["source"]
+                   for e in streams):
+            streams.append(entry)
+    service = next((c for c in comps if c.kind == "service"), None)
+    streams_unknown = bool(
+        service is not None
+        and (service.get("streams_file") or "").strip()
+        and not service.props.get("_streams_followed")
+        and not legit)
+    return streams, streams_unknown
+
+
+def _tag_reaches_output(tag, outputs):
+    """(definite, unknown) for a concrete tag vs OUTPUT Match."""
+    definite, unknown = False, False
+    for out in outputs:
+        regex, match = out.get("match_regex"), out.get("match")
+        if regex:
+            if _is_placeholder(regex):
+                unknown = True
+            else:
+                try:
+                    if re.search(regex, tag):
+                        definite = True
+                except re.error:
+                    unknown = True
+        if match:
+            if _is_placeholder(match):
+                unknown = True
+            elif _glob_intersects(tag, match):
+                definite = True
+        elif not regex:
+            unknown = True
+    return definite, unknown
+
+
+def _f257_findings(comps, streams, outputs) -> list[Finding]:
+    """Stream-emitted tag that no OUTPUT can match is deleted."""
+    f: list[Finding] = []
+    for st in streams:
+        emitted = st["emitted"]
+        if _is_placeholder(emitted) or "$" in emitted:
+            continue
+        definite, unknown = _tag_reaches_output(emitted, outputs)
+        if definite:
+            continue
+        # Chained stream: another task consumes the emitted tag
+        # and its own emitted tag reaches an OUTPUT.
+        chained = any(
+            other is not st and other["source"]
+            and _glob_intersects(emitted, other["source"])
+            and _tag_reaches_output(other["emitted"], outputs)[0]
+            for other in streams)
+        if chained:
+            continue
+        patterns = ", ".join(
+            (o.get("match_regex") or o.get("match") or "(Match なし)")
+            for o in outputs)
+        if unknown:
+            f.append(Finding(
+                "F257", "info",
+                "stream の発行タグの行き先を確認できない",
+                f"stream task はタグ {emitted} で再発行するが、"
+                f"一致する OUTPUT の Match が監査対象内で確認"
+                f"できなかった（{patterns}）。プレースホルダ・"
+                "Match_Regex・Match 欠落があり実効値次第では"
+                "一致しうるため info とした。一致しないタグの"
+                "データはルーティング時に削除される（公式）。",
+                "展開後の Match がこのタグを拾うか確認する。",
+                FLUENT_STREAMS_0530 + "／" + FLUENT_MANUAL
+                + "（Router）／" + OWN_MEASUREMENT_0630,
+                FLUENT_APPLIES, st["label"]))
+            continue
+        # Total loss when the source Tag also has no direct
+        # OUTPUT; otherwise only the stream copy vanishes.
+        source = st["source"] or ""
+        source_routed = bool(source) and any(
+            (o.get("match")
+             and _glob_intersects(source, o.get("match")))
+            for o in outputs)
+        f.append(Finding(
+            "F257", "medium" if source_routed else "high",
+            "stream の発行タグに一致する OUTPUT がない",
+            f"stream task はタグ {emitted} で再発行するが、"
+            f"どの OUTPUT の Match（{patterns}）にも一致し得"
+            "ない。一致しないタグのデータはルーティング時に"
+            "削除される（公式）。5.2.2 実測では CREATE STREAM "
+            "agg（タグ未指定＝ストリーム名が発行タグ）＋Match "
+            "app のみで原本3/3配送・agg の複製は警告なく消えた。"
+            + ("原本は通常経路に残るが、集計結果など stream "
+               "側の複製は無言で消える。" if source_routed else
+               "元タグ側の受け口も無いため、この経路のデータは"
+               "全て消える。"),
+            f"発行タグ {emitted} に Match を合わせた OUTPUT を"
+            "追加するか、WITH (tag='...') を既存 Match に"
+            "合わせる。別ファイルの OUTPUT で拾っているなら、"
+            "そのファイルも一緒に監査する。",
+            FLUENT_STREAMS_0530 + "／" + FLUENT_MANUAL
+            + "（Router）／" + OWN_MEASUREMENT_0630,
+            FLUENT_APPLIES, st["label"]))
+    return f
+
+
+def _f256_findings(comps) -> list[Finding]:
+    """SERVICE Flush so large that delivery waits that long."""
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "service":
+            continue
+        raw = c.get("flush")
+        if raw is None:
+            continue
+        if _is_placeholder(raw):
+            f.append(Finding(
+                "F256", "info", "SERVICE Flush はプレースホルダ",
+                "Flush の実効値が不明。公式既定は1秒で上限の"
+                "記載はない。展開後の値が極端に大きいと、その"
+                "間配送されず滞留分は異常終了で消える"
+                "（5.2.2 実測: Flush 3600 は終了時まで0件、"
+                "SIGKILL で全消失）。",
+                "展開後の Flush を確認する。分単位以上なら"
+                "意図的バッチか記録する。",
+                FLUENT_SERVICE_0630 + "（flush）／"
+                + OWN_MEASUREMENT_0630,
+                FLUENT_APPLIES, c.label))
+            continue
+        secs = _parse_duration_secs(raw)
+        if secs is None:
+            continue
+        effective = secs
+        adaptive_note = ""
+        if _truthy(c.get("flush.adaptive") or ""):
+            cap = _parse_duration_secs(
+                c.get("flush.adaptive.max_interval")) or 2.0
+            effective = min(secs, cap)
+            adaptive_note = (
+                f"flush.adaptive 有効のため実効上限は"
+                f"max_interval={cap:g}秒に clamp される（公式）。")
+        if effective < 300:
+            continue
+        sev = "medium" if effective >= 3600 else "low"
+        f.append(Finding(
+            "F256", sev,
+            "SERVICE Flush が大きく配送が最大その時間遅れる",
+            f"Flush={secs:g}秒（公式既定1秒、上限の記載なし）。"
+            + adaptive_note
+            + "Fluent Bit 5.2.2 実測では Flush 3600 のとき"
+            "4秒間で0件配送され、SIGTERM 終了時にまとめて"
+            "出た。SIGKILL では滞留分が全て消えた。つまり"
+            "可視化が最大 Flush 分遅れ、その間の異常終了・"
+            "OOM・強制再起動で滞留分を失う窓が同じだけ開く。"
+            "ミリ秒との単位取り違え（3600000 等）も典型。",
+            "秒単位で意図した間隔か確認する。意図的な"
+            "バッチ集約なら、遅延と異常終了時の消失窓を"
+            "記録して抑制する。通常は1〜5秒程度にする。",
+            FLUENT_SERVICE_0630 + "（flush）／"
+            + OWN_MEASUREMENT_0630,
             FLUENT_APPLIES, c.label))
     return f
 
@@ -15815,6 +16096,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f244_f250_findings(comps))
     f.extend(_f251_f253_findings(comps))
     f.extend(_f255_findings(comps))
+    f.extend(_f256_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -19199,7 +19481,7 @@ def _g002(title: str, detail: str, fix: str, component: str = "") -> Finding:
 
 
 def _fluent_include_refs(text: str) -> list[tuple[str, str]]:
-    """[(ref, "classic"|"yaml"|"parsers")] in file order.
+    """[(ref, "classic"|"yaml"|"parsers"|"streams")] in file order.
     "parsers" is a SERVICE parsers_file reference: parser
     definitions live there, so not following it hid every
     [MULTILINE_PARSER] Flush_Timeout (F086) in the standard
@@ -19226,6 +19508,20 @@ def _fluent_include_refs(text: str) -> list[tuple[str, str]]:
             refs.append((_strip_quotes(
                 _strip_yaml_comment(m.group(1))), "parsers"))
             continue
+        # streams_file: stream tasks live there, so not following
+        # it made F011 flag stream-consumed Tags as deleted and
+        # hid the emitted-tag routing (F257). Measured 5.2.2: a
+        # relative streams_file resolves against the config
+        # file's directory, and a missing file only logs errors
+        # while the process keeps running without the stream.
+        m = re.match(r"streams_file\s*:\s*(\S+)", stripped,
+                     re.IGNORECASE) or \
+            re.match(r"streams_file\s+(\S+)", stripped,
+                     re.IGNORECASE)
+        if m:
+            refs.append((_strip_quotes(
+                _strip_yaml_comment(m.group(1))), "streams"))
+            continue
         if not line[:1].isspace():
             m = re.match(r"includes\s*:\s*(.*)$", stripped)
             in_includes = bool(m)
@@ -19249,7 +19545,7 @@ def _resolve_include(ref: str, base_dir: Path, style: str):
         candidates = [Path(ref)]
     elif style == "classic":
         candidates = [Path(ref), base_dir / ref]
-    elif style == "parsers":
+    elif style in ("parsers", "streams"):
         candidates = [base_dir / ref, Path(ref)]
     else:
         candidates = [base_dir / ref]
@@ -19273,12 +19569,13 @@ def _resolve_include(ref: str, base_dir: Path, style: str):
 
 def _collect_fluent_files(roots):
     """Follow @INCLUDE / includes: recursively.
-    Returns ([(path, text)], [problem strings]). Cycle-safe; a file
-    included twice through different branches is read twice, as
-    Fluent Bit itself would load it twice."""
+    Returns ([(path, text, via)], [problem strings]) where via is
+    the reference style that reached the file ("root" for inputs).
+    Cycle-safe; a file included twice through different branches
+    is read twice, as Fluent Bit itself would load it twice."""
     collected, problems = [], []
 
-    def visit(path: Path, stack: tuple):
+    def visit(path: Path, stack: tuple, via: str = "root"):
         real = path.resolve()
         if real in stack:
             problems.append("include が循環している: " + str(path))
@@ -19297,13 +19594,13 @@ def _collect_fluent_files(roots):
             problems.append("include 先を読めない: " + str(path)
                             + " (" + str(e) + ")")
             return
-        collected.append((path, text))
+        collected.append((path, text, via))
         for ref, style in _fluent_include_refs(text):
             paths, problem = _resolve_include(ref, path.parent, style)
             if problem:
                 problems.append(problem + "（" + path.name + " から）")
             for inc in paths:
-                visit(inc, stack + (real,))
+                visit(inc, stack + (real,), style)
 
     for root in roots:
         visit(Path(root), ())
@@ -19313,11 +19610,15 @@ def _collect_fluent_files(roots):
 def _merge_fluent_components(collected):
     multi = len(collected) > 1
     comps, service_props = [], {}
-    for path, text in collected:
+    for path, text, via in collected:
+        if via == "streams":
+            service_props["_streams_followed"] = "1"
         for c in _parse_fluent(text):
             if c.kind == "service":
                 service_props.update(c.props)
                 continue
+            if via == "streams":
+                c.props["_from_streams_file"] = "1"
             if multi:
                 c.label = path.name + ": " + c.label
             comps.append(c)
@@ -19370,7 +19671,7 @@ def expand_config_paths(paths):
         path = Path(raw)
         if path.is_dir():
             # Skip hidden entries below the given directory (e.g.
-            # .github/, .logpipe_audit.yaml), but not because an ancestor
+            # .github/, .logpipe-audit.yaml), but not because an ancestor
             # is hidden or the path is relative: auditing
             # ~/.config/vector or ../configs must find its files.
             found = []
@@ -19496,7 +19797,7 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
             findings += _audit_fluent_components(comps)
         else:
             findings += _audit_fluent_whole(
-                "\n".join(t for _, t in collected))
+                "\n".join(t for _, t, _via in collected))
         return kind, findings
 
     if kind == "vector":

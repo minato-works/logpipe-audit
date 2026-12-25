@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (426 + G001/G002)
+## Rules (428 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -1168,7 +1168,9 @@ F251 content_modifier unknown action / extract without pattern fails real startu
 F252 hot_reload thread safety disabled (low; official docs + measured) /
 F253 processor signal type differs from the input and never runs (medium; official docs + measured) /
 F254 small hot_reload.timeout aborts the process on reload (medium/low; official docs + measured) /
-F255 unknown classic section (typo such as [OUTPT], or [STREAM_TASK] in the main config) is warned about and ignored (high; official docs + measured)
+F255 unknown classic section (typo such as [OUTPT], or [STREAM_TASK] in the main config) is warned about and ignored (high; official docs + measured) /
+F256 huge SERVICE Flush (delivery delayed up to that long; buffered data lost on abnormal exit; low at 300s+, medium at 3600s+, judged on the adaptive-clamped value; official docs + measured) /
+F257 stream-emitted tag with no matching OUTPUT (tag-less stream emits under the stream name; high when the source tag is also unrouted, medium when only the copy vanishes; streams_file is followed so stream-consumed tags are not false F011; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

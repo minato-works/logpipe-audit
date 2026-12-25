@@ -10,10 +10,23 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V171 and Fluent Bit rules F114-F255
+- Vector rules V066-V171 and Fluent Bit rules F114-F257
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 426 rules total, 742 tests). The
+  binaries unless noted; 428 rules total, 749 tests). The
   batches below are newest first.
+
+- F256 / F257 (428 rules): a huge SERVICE Flush delays
+  delivery up to that long (low at 300s+, medium at
+  3600s+, judged on the adaptive-clamped value;
+  measured: Flush 3600 delivered nothing for 4s, all at
+  SIGTERM, 0/3 on SIGKILL). streams_file is now followed
+  like parsers_file, so a Tag consumed by a stream task
+  no longer false-positives as F011, and a stream-emitted
+  tag (the stream name when tag-less, measured) with no
+  matching OUTPUT is F257 (high when the source tag is
+  also unrouted, medium when only the copy vanishes).
+  A missing streams_file is G002 (measured: Fluent Bit
+  only logs errors and runs without the stream).
 
 - V171 / F255 (426 rules): lua timer
   interval_seconds=0 passes validate but panics and aborts

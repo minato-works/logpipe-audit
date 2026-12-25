@@ -2050,7 +2050,7 @@ class TestSuppressions(unittest.TestCase):
         from pathlib import Path as _P
         from logpipe_audit.cli import main
         with tempfile.TemporaryDirectory() as td:
-            cfg = _P(td) / ".logpipe_audit.yaml"
+            cfg = _P(td) / ".logpipe-audit.yaml"
             # Suppress every high rule in vector-risky.toml by rule.
             _, findings = audit(
                 (EXAMPLES / "vector-risky.toml").read_text())
@@ -3649,7 +3649,7 @@ class TestBufferTopology20261223(unittest.TestCase):
             cfg.mkdir(parents=True)
             (cfg / "vector.yaml").write_text(
                 "sinks:\n  out:\n    type: http\n    inputs: [in]\n")
-            (cfg / ".logpipe_audit.yaml").write_text("suppressions: []\n")
+            (cfg / ".logpipe-audit.yaml").write_text("suppressions: []\n")
             _, findings = audit_files([str(cfg)])
             self.assertNotIn("G002", {f.rule for f in findings})
             self.assertIn("V002", {f.rule for f in findings})
@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 428)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 430)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 428)
+        self.assertEqual(len(KNOWN_RULES), 430)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 428)
+        self.assertEqual(len(KNOWN_RULES), 430)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10563,7 +10563,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 428)
+        self.assertEqual(len(KNOWN_RULES), 430)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -10848,3 +10848,124 @@ class TestSession0530Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("V171", KNOWN_RULES)
         self.assertIn("F255", KNOWN_RULES)
+
+
+class TestSession0630Rules(unittest.TestCase):
+    """F256/F257 + streams routing, measured 2026-12-26 on
+    Fluent Bit 5.2.2: Flush 3600 delivered 0 in 4s, all at
+    SIGTERM, 0/3 on SIGKILL; Tag app + CREATE STREAM agg
+    FROM TAG:'app' + Match agg delivered 3/3 (tag-less stream
+    name is the emitted tag), Match app only lost the agg
+    copy silently, missing streams_file only logs errors."""
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _files(self, main, streams=None):
+        import tempfile
+        from pathlib import Path
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        if streams is not None:
+            (root / "streams.conf").write_text(streams)
+        (root / "main.conf").write_text(main)
+        return audit_files([str(root / "main.conf")])[1]
+
+    _MAIN = ("[SERVICE]\n    Flush 1\n"
+             "    Streams_File streams.conf\n"
+             "[INPUT]\n    Name dummy\n    Tag app\n"
+             "[OUTPUT]\n    Name stdout\n    Match {match}\n")
+    _STREAMS = ("[STREAM_TASK]\n    Name agg\n"
+                "    Exec CREATE STREAM agg AS SELECT *"
+                " FROM TAG:'app';\n")
+
+    def test_stream_consumed_tag_not_f011(self):
+        findings = self._files(
+            self._MAIN.format(match="agg"), self._STREAMS)
+        self.assertEqual(self._sev(findings, "F011"), [])
+        self.assertEqual(self._sev(findings, "F255"), [])
+        self.assertEqual(self._sev(findings, "F257"), [])
+
+    def test_stream_emitted_unmatched_medium(self):
+        findings = self._files(
+            self._MAIN.format(match="app"), self._STREAMS)
+        self.assertEqual(self._sev(findings, "F257"), ["medium"])
+        self.assertEqual(self._sev(findings, "F011"), [])
+
+    def test_stream_emitted_and_source_unmatched_high(self):
+        findings = self._files(
+            self._MAIN.format(match="other"), self._STREAMS)
+        self.assertEqual(self._sev(findings, "F257"), ["high"])
+        self.assertEqual(self._sev(findings, "F011"), [])
+
+    def test_stream_explicit_tag(self):
+        streams = ("[STREAM_TASK]\n    Name t1\n"
+                   "    Exec CREATE STREAM agg"
+                   " WITH (tag='custom') AS SELECT *"
+                   " FROM TAG:'app';\n")
+        findings = self._files(
+            self._MAIN.format(match="custom"), streams)
+        self.assertEqual(self._sev(findings, "F257"), [])
+        self.assertEqual(self._sev(findings, "F011"), [])
+
+    def test_missing_streams_file_g002_and_f011_info(self):
+        findings = self._files(self._MAIN.format(match="agg"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+        self.assertEqual(self._sev(findings, "F011"), ["info"])
+
+    def test_streams_unknown_text_audit_downgrades_f011(self):
+        _, findings = audit(self._MAIN.format(match="agg"))
+        self.assertEqual(self._sev(findings, "F011"), ["info"])
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_inline_stream_task_still_f255(self):
+        cfg = ("[SERVICE]\n    Flush 1\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[STREAM_TASK]\n    Name agg\n"
+               "    Exec CREATE STREAM agg AS SELECT *"
+               " FROM TAG:'app';\n"
+               "[OUTPUT]\n    Name stdout\n    Match agg\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F255"), ["high"])
+        self.assertEqual(self._sev(findings, "F011"), ["high"])
+
+    def test_f256_flush_thresholds(self):
+        def cfg(flush, extra=""):
+            return ("[SERVICE]\n    Flush " + flush + "\n" + extra
+                    + "[INPUT]\n    Name dummy\n    Tag app\n"
+                    "[OUTPUT]\n    Name stdout\n    Match app\n")
+        _, findings = audit(cfg("3600"))
+        self.assertEqual(self._sev(findings, "F256"), ["medium"])
+        _, findings = audit(cfg("300"))
+        self.assertEqual(self._sev(findings, "F256"), ["low"])
+        _, findings = audit(cfg("60"))
+        self.assertEqual(self._sev(findings, "F256"), [])
+        _, findings = audit(cfg("1"))
+        self.assertEqual(self._sev(findings, "F256"), [])
+
+    def test_f256_adaptive_clamp_silent(self):
+        cfg = ("[SERVICE]\n    Flush 3600\n"
+               "    flush.adaptive On\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[OUTPUT]\n    Name stdout\n    Match app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F256"), [])
+
+    def test_f256_yaml_and_placeholder(self):
+        cfg = ("service:\n  flush: 3600\npipeline:\n"
+               "  inputs:\n    - name: dummy\n      tag: app\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F256"), ["medium"])
+        cfg = ("[SERVICE]\n    Flush ${FLUSH_SECS}\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[OUTPUT]\n    Name stdout\n    Match app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F256"), ["info"])
+
+    def test_known_rules_cover_f256_f257(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        self.assertIn("F256", KNOWN_RULES)
+        self.assertIn("F257", KNOWN_RULES)

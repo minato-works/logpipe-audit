@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（426件＋G001/G002）
+## ルール（428件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -960,7 +960,9 @@ F251 content_modifier 未知 action / extract pattern 欠落で実起動失敗�
 F252 hot_reload thread safety 無効化（low。公式＋実測） /
 F253 processor 信号種別が入力と違い一切実行されない（medium。公式＋実測） /
 F254 hot_reload.timeout が小さく reload でプロセス abort（medium/low。公式＋実測） /
-F255 未知の classic セクション（[OUTPT] 等のタイプミス、メイン設定の [STREAM_TASK]）が警告のみで無視される（high。公式＋実測）
+F255 未知の classic セクション（[OUTPT] 等のタイプミス、メイン設定の [STREAM_TASK]）が警告のみで無視される（high。公式＋実測） /
+F256 SERVICE Flush 極大（配送が最大その時間遅れ、滞留分は異常終了で消失。300秒以上 low、3600秒以上 medium、adaptive clamp 時は実効値で判定。公式＋実測） /
+F257 stream 発行タグに一致する OUTPUT なし（タグ未指定はストリーム名が発行タグ。原本も行き先なしなら high、複製のみ消失なら medium。streams_file は追跡して消費タグの F011 誤検知を回避。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
