@@ -281,7 +281,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 172)]
-    + [f"F{i:03d}" for i in range(1, 258)]
+    + [f"F{i:03d}" for i in range(1, 260)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -16045,6 +16045,139 @@ def _f256_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-26 07:30 session rules (F258, F259) ---
+# Measured on Fluent Bit 5.2.2, local only:
+# - tail + Mem_Buf_Limit 10K + http output to a dead port:
+#   Retry_Limit False paused the input ("mem buf overlimit")
+#   and kept retrying every ~1s with no resume; the chunk is
+#   never discarded, so the pause lasts as long as the outage.
+#   Official Backpressure: pause-time loss is input-dependent
+#   (tail rotation, HTTP connection close). F003/F002 cover
+#   memory storage and a missing limit; neither names this
+#   combination, where the operator explicitly chose both
+#   "never discard" and a memory cap.
+# - SERVICE flush_interval / event_flush_interval /
+#   grace_period / flush_timeout / shutdown_timeout are
+#   unknown service properties: one warn line, ignored,
+#   --dry-run exit 0. The real keys are Flush and Grace.
+#   F034 covers misplaced limit keys; these near-miss names
+#   for Flush/Grace were not covered.
+OWN_MEASUREMENT_0730 = ("自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_RETRIES_0730 = ("https://docs.fluentbit.io/manual/"
+                       "administration/scheduling-and-retries")
+
+
+def _f258_f259_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    inputs = [c for c in comps if c.kind == "input"]
+    outputs = [c for c in comps if c.kind == "output"]
+    service = next((c for c in comps if c.kind == "service"), None)
+    inherit_storage = None
+    if service is not None and _truthy(
+            service.get("storage.inherit") or ""):
+        inherit_storage = (service.get("storage.type") or "") \
+            .strip().lower() or None
+
+    def effective_storage(c) -> str:
+        own = (c.get("storage.type") or "").strip().lower()
+        return own or inherit_storage or "memory"
+
+    # F259: near-miss SERVICE keys for Flush / Grace, ignored.
+    if service is not None:
+        near_miss = {
+            "flush_interval": ("Flush", "low"),
+            "event_flush_interval": ("Flush", "low"),
+            "grace_period": ("Grace", "medium"),
+            "flush_timeout": ("Grace", "medium"),
+            "shutdown_timeout": ("Grace", "medium"),
+        }
+        found = [(k, v) for k, v in near_miss.items()
+                 if service.get(k) is not None]
+        if found:
+            sev = "medium" if any(s == "medium"
+                                  for _, (_, s) in found) else "low"
+            desc = "、".join(
+                f"{k}（{service.get(k)}、意図は {real} か）"
+                for k, (real, _) in found)
+            f.append(Finding(
+                "F259", sev,
+                "SERVICE の近似キーが未知プロパティとして無視される",
+                "SERVICE の " + desc + " は Fluent Bit の"
+                "キーではなく、unknown service property と"
+                "警告1行だけ出て無視される（5.2.2 実測、"
+                "--dry-run 終了コード0）。実効値は既定の"
+                "まま（Flush 既定1秒、Grace 既定5秒）で、"
+                "Grace 系の取り違えでは終了時の猶予を"
+                "延ばしたつもりでも既定5秒で打ち切られ、"
+                "滞留分を失いうる。",
+                "Flush / Grace の正しいキー名に書き換える。",
+                FLUENT_SERVICE_0630 + "（flush / grace）／"
+                + OWN_MEASUREMENT_0730,
+                FLUENT_APPLIES, service.label))
+
+    # F258: unlimited retry + memory input + Mem_Buf_Limit.
+    unlimited = [o for o in outputs
+                 if (o.get("name") or "").lower()
+                 not in ("null", "stdout")
+                 and (o.get("retry_limit") or "").strip().lower()
+                 in ("false", "no_limits")]
+    if not unlimited:
+        return f
+    for c in inputs:
+        if effective_storage(c) != "memory":
+            continue
+        if _is_placeholder(c.get("storage.type")):
+            continue
+        raw_limit = c.get("mem_buf_limit")
+        if raw_limit is None or _is_placeholder(raw_limit):
+            continue
+        limit = _parse_size_value(str(raw_limit).strip()
+                                  .strip("\"'"))
+        if not limit:
+            continue
+        tag = (c.get("tag") or "").strip()
+        routed = []
+        for o in unlimited:
+            match = o.get("match")
+            if o.get("match_regex") or not match \
+                    or _is_placeholder(match) or not tag \
+                    or _is_placeholder(tag) \
+                    or _glob_intersects(tag, match):
+                routed.append(o)
+        if not routed:
+            continue
+        f.append(Finding(
+            "F258", "medium",
+            "無制限リトライ＋memory＋Mem_Buf_Limit で入力が"
+            "障害中ずっと pause する",
+            f"入力 {c.label} は memory バッファ＋"
+            f"Mem_Buf_Limit {raw_limit} で、宛先 "
+            + "、".join(o.label for o in routed)
+            + " は Retry_Limit 無制限（False / no_limits）。"
+            "宛先障害が長引くとチャンクは破棄されず積み"
+            "上がり、上限到達で入力が pause したまま復旧"
+            "まで戻らない（5.2.2 実測: tail＋10K＋到達不能"
+            "http で paused のまま再試行が続き resume "
+            "しなかった。公式 Backpressure でも pause 中の"
+            "損失は入力依存で、tail はローテーション、"
+            "HTTP 系は接続クローズで送信側リトライ依存）。"
+            "「捨てない」と「メモリ上限」を両方選んだ"
+            "組み合わせで、有限 Retry_Limit なら破棄後に"
+            "入力は再開する点が異なる。",
+            "filesystem バッファ（storage.type filesystem "
+            "＋ storage.path＋storage.total_limit_size）へ"
+            "移すか、pause 中の保持（ローテーション期間・"
+            "送信側リトライ）が障害想定時間に足りるか"
+            "確認して記録する。paused ログ／メトリクス監視も。",
+            FLUENT_RETRIES_0730 + "（Retry_Limit）／"
+            + FLUENT_MANUAL + "（Backpressure）／"
+            + OWN_MEASUREMENT_0730,
+            FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -16097,6 +16230,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f251_f253_findings(comps))
     f.extend(_f255_findings(comps))
     f.extend(_f256_findings(comps))
+    f.extend(_f258_f259_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

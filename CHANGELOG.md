@@ -10,10 +10,28 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V171 and Fluent Bit rules F114-F257
+- Vector rules V066-V171 and Fluent Bit rules F114-F259
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 428 rules total, 749 tests). The
+  binaries unless noted; 430 rules total, 759 tests). The
   batches below are newest first.
+
+- F258 / F259 (430 rules): unlimited Retry_Limit (False /
+  no_limits) on an output routed from a memory-buffered
+  input with Mem_Buf_Limit is F258 medium -- the chunk is
+  never discarded, so the input stays paused for the whole
+  outage (measured: tail + 10K + dead http endpoint paused
+  with retries continuing and no resume; finite Retry_Limit,
+  filesystem storage, no limit, and unrouted shapes are
+  silent). Near-miss SERVICE keys flush_interval /
+  event_flush_interval (low) and grace_period /
+  flush_timeout / shutdown_timeout (medium) are F259:
+  unknown service property, one warn line, ignored
+  (measured, --dry-run exit 0); the real keys are Flush
+  and Grace. Also re-measured Vector ack propagation:
+  direct / remap / filter / sample / throttle / dedupe /
+  route / reduce all held the file checkpoint behind a
+  hanging ack-enabled sink; only lua advanced it (V050
+  scope confirmed, no new rule).
 
 - F256 / F257 (428 rules): a huge SERVICE Flush delays
   delivery up to that long (low at 300s+, medium at

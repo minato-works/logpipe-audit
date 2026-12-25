@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 430)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 432)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 430)
+        self.assertEqual(len(KNOWN_RULES), 432)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 430)
+        self.assertEqual(len(KNOWN_RULES), 432)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10563,7 +10563,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 430)
+        self.assertEqual(len(KNOWN_RULES), 432)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -10969,3 +10969,87 @@ class TestSession0630Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F256", KNOWN_RULES)
         self.assertIn("F257", KNOWN_RULES)
+
+
+class TestF258F259(unittest.TestCase):
+    """F258/F259, measured 2026-12-26 on Fluent Bit 5.2.2:
+    unlimited retry + memory + Mem_Buf_Limit pauses the input
+    for the whole outage; near-miss SERVICE keys are ignored."""
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _BASE = ("[SERVICE]\n    Flush 1\n"
+             "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+             "    Tag app\n    DB /tmp/tail.db\n"
+             "    Mem_Buf_Limit 10M\n"
+             "[OUTPUT]\n    Name http\n    Match app\n"
+             "    Host example.com\n    Retry_Limit {rl}\n")
+
+    def test_f258_unlimited_memory_limit(self):
+        _, findings = audit(self._BASE.format(rl="False"))
+        self.assertEqual(self._sev(findings, "F258"), ["medium"])
+        _, findings = audit(self._BASE.format(rl="no_limits"))
+        self.assertEqual(self._sev(findings, "F258"), ["medium"])
+
+    def test_f258_finite_retry_silent(self):
+        _, findings = audit(self._BASE.format(rl="5"))
+        self.assertEqual(self._sev(findings, "F258"), [])
+
+    def test_f258_filesystem_silent(self):
+        cfg = self._BASE.format(rl="False").replace(
+            "    Mem_Buf_Limit 10M\n",
+            "    Mem_Buf_Limit 10M\n"
+            "    storage.type filesystem\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F258"), [])
+
+    def test_f258_no_limit_silent(self):
+        cfg = self._BASE.format(rl="False").replace(
+            "    Mem_Buf_Limit 10M\n", "")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F258"), [])
+
+    def test_f258_unrouted_silent(self):
+        cfg = self._BASE.format(rl="False").replace(
+            "Match app", "Match other")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F258"), [])
+
+    def test_f258_yaml(self):
+        cfg = ("service:\n  flush: 1\npipeline:\n"
+               "  inputs:\n    - name: tail\n"
+               "      path: /var/log/app.log\n      tag: app\n"
+               "      db: /tmp/tail.db\n"
+               "      mem_buf_limit: 10M\n"
+               "  outputs:\n    - name: http\n"
+               "      match: app\n      host: example.com\n"
+               "      retry_limit: false\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F258"), ["medium"])
+
+    def test_f259_flush_interval_low(self):
+        cfg = ("[SERVICE]\n    flush_interval 60\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[OUTPUT]\n    Name stdout\n    Match app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F259"), ["low"])
+
+    def test_f259_grace_period_medium(self):
+        cfg = ("[SERVICE]\n    grace_period 60\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[OUTPUT]\n    Name stdout\n    Match app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F259"), ["medium"])
+
+    def test_f259_real_keys_silent(self):
+        cfg = ("[SERVICE]\n    Flush 5\n    Grace 30\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[OUTPUT]\n    Name stdout\n    Match app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F259"), [])
+
+    def test_known_rules_cover_f258_f259(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        self.assertIn("F258", KNOWN_RULES)
+        self.assertIn("F259", KNOWN_RULES)
