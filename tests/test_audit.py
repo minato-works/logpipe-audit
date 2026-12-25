@@ -9827,7 +9827,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 379)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 389)  # updated 19:30
 
 
 
@@ -9935,4 +9935,127 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 379)
+        self.assertEqual(len(KNOWN_RULES), 389)
+
+
+
+class Session20261225_2030RulesTest(unittest.TestCase):
+    """V156-V158/F223-F229 measured 2026-12-25 20:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v156_sample_exclude_annotation(self):
+        base = ("sources:\n  s:\n    type: stdin\n"
+                "    decoding:\n      codec: json\n"
+                "transforms:\n  t:\n    type: sample\n"
+                "    inputs: [s]\n    rate: 10\n"
+                "    exclude:\n      type: vrl\n"
+                "      source: '.level == \"error\"'\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [t]\n")
+        self.assertEqual(self._sev(self._vec(base), "V156"),
+                         ["low"])
+        disabled = base.replace(
+            "    rate: 10\n",
+            "    rate: 10\n    sample_rate_key: \"\"\n")
+        self.assertEqual(self._sev(self._vec(disabled),
+                                   "V156"), [])
+        no_exclude = base.replace(
+            "    exclude:\n      type: vrl\n"
+            "      source: '.level == \"error\"'\n", "")
+        self.assertEqual(self._sev(self._vec(no_exclude),
+                                   "V156"), [])
+
+    def test_v157_aggregate_interval(self):
+        base = ("sources:\n  s:\n"
+                "    type: internal_metrics\n"
+                "transforms:\n  t:\n    type: aggregate\n"
+                "    inputs: [s]\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [t]\n")
+        self.assertEqual(self._sev(self._vec(base), "V157"),
+                         ["low"])
+        explicit = base.replace(
+            "    inputs: [s]\n",
+            "    inputs: [s]\n    interval_ms: 60000\n")
+        self.assertEqual(self._sev(self._vec(explicit),
+                                   "V157"), [])
+
+    def test_v158_gcs_api_key(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n"
+                "    type: gcp_cloud_storage\n"
+                "    inputs: [s]\n    bucket: b\n"
+                "    api_key: dummy\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V158"),
+                         ["medium"])
+        with_creds = base.replace(
+            "    api_key: dummy\n",
+            "    api_key: dummy\n"
+            "    credentials_path: /tmp/creds.json\n")
+        self.assertEqual(self._sev(self._vec(with_creds),
+                                   "V158"), ["low"])
+        no_key = base.replace("    api_key: dummy\n", "")
+        self.assertEqual(self._sev(self._vec(no_key), "V158"),
+                         [])
+
+    def test_f223_f227_host_defaults(self):
+        cases = (("websocket", "F223"),
+                 ("prometheus_remote_write", "F225"),
+                 ("kafka-rest", "F226"), ("udp", "F227"))
+        for plugin, rule in cases:
+            base = ("[OUTPUT]\n    Name " + plugin
+                    + "\n    Match *\n")
+            self.assertEqual(self._sev(self._fb(base), rule),
+                             ["medium"], plugin)
+            self.assertEqual(self._sev(self._fb(
+                base + "    Host dest.internal\n"), rule),
+                [], plugin)
+
+    def test_f224_arvan_apikey(self):
+        base = ("[OUTPUT]\n    Name arvancloud_cloudlogs\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F224"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    apikey dummy\n"), "F224"), [])
+
+    def test_f228_gcs_bucket(self):
+        base = "[OUTPUT]\n    Name gcs\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F228"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    bucket my-bucket\n"), "F228"), [])
+
+    def test_f229_azure_kusto_dest(self):
+        base = ("[OUTPUT]\n    Name azure_kusto\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F229"),
+                         ["medium"])
+        full = base + ("    ingestion_endpoint "
+                       "https://ingest.example\n"
+                       "    database_name db\n"
+                       "    table_name tbl\n")
+        self.assertEqual(self._sev(self._fb(full), "F229"),
+                         [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V156", "V157", "V158", "F223", "F224",
+                     "F225", "F226", "F227", "F228", "F229"):
+            self.assertIn(rule, KNOWN_RULES)
+        # 387 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 389)

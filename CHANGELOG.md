@@ -10,10 +10,24 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V155 and Fluent Bit rules F114-F222
+- Vector rules V066-V158 and Fluent Bit rules F114-F229
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 377 rules total, 683 tests). The
+  binaries unless noted; 387 rules total, 691 tests). The
   batches below are newest first.
+
+- V156-V158 / F223-F229 (387 rules): sample `exclude`
+  events get no `sample_rate` annotation while sampled
+  events do (low, measured at runtime). aggregate
+  without `interval_ms` flushes every 10s by default
+  (low). gcp_cloud_storage `api_key` is recognised but
+  not used for authentication (medium). Fluent Bit
+  websocket / prometheus_remote_write / kafka-rest /
+  udp without `host` default to 127.0.0.1 ports
+  80/80/8082/5170 (medium, measured --dry-run;
+  kafka-rest crashes). arvancloud_cloudlogs without
+  `apikey`, gcs without `bucket`, and azure_kusto
+  without its destination keys have no destination
+  (medium).
 
 - V154-V155 / F214-F222 (377 rules): opentelemetry source
   `signal_types` partial listing leaves unlisted signals

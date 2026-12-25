@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 156)]
-    + [f"F{i:03d}" for i in range(1, 223)]
+    [f"V{i:03d}" for i in range(1, 159)]
+    + [f"F{i:03d}" for i in range(1, 230)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6006,6 +6006,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v148_v149_findings(comps))
     f.extend(_v150_v153_findings(comps))
     f.extend(_v154_v155_findings(comps))
+    f.extend(_v156_v158_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -13933,6 +13934,245 @@ def _f214_f222_findings(comps) -> list[Finding]:
 
 
 
+
+# --- 2026-12-25 20:30 session rules (V156-V158) ---
+# Measured on Vector 0.64.0: sample rate 10 with exclude
+# .level=="error" delivered the error event WITHOUT
+# sample_rate while the sampled info event carried
+# sample_rate "10" (runtime, stdin json -> console json).
+# aggregate without interval_ms validates; schema default
+# interval_ms 10000. gcp_cloud_storage with only api_key
+# (no credentials_path) validates; official deprecations
+# page says GCS does not support API-key auth, so the key
+# is recognised but not used for authentication.
+# Rejected as already covered: sample ratio_field fallback
+# (V036), sample max_state_bytes (V103), aggregate
+# event_time defaults, tag_cardinality tracking_scope,
+# scheme-less https endpoints.
+OWN_MEASUREMENT_2030_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_SAMPLE_2030 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/sample/")
+VECTOR_AGGREGATE_2030 = ("https://vector.dev/docs/reference/"
+                         "configuration/transforms/aggregate/")
+VECTOR_GCS_2030 = ("https://vector.dev/docs/reference/"
+                   "configuration/sinks/gcp_cloud_storage/")
+
+
+def _v156_v158_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "transform" and ctype == "sample":
+            has_exclude = bool(
+                (c.get("_present.exclude") or "").strip()
+                or any(k.startswith("exclude.")
+                       for k in c.props))
+            srk = c.get("sample_rate_key")
+            srk_disabled = srk is not None and not srk.strip() \
+                .strip("\"'")
+            if has_exclude and not srk_disabled:
+                key = (srk or "sample_rate").strip().strip("\"'")
+                f.append(Finding(
+                    "V156", "low",
+                    "sample exclude 対象にだけ " + key
+                    + " 注釈が付かない",
+                    "exclude が設定されている。サンプリング"
+                    "対象イベントには sample_rate_key（既定 "
+                    "sample_rate）注釈が付くが、exclude で"
+                    "除外されたイベントには付かない（0.64.0 "
+                    "実測: rate 10 で error 側に注釈なし、"
+                    "info 側に sample_rate=10）。下流で "
+                    "SUM(sample_rate) 推定や重み付け集計を"
+                    "すると、除外したはずの重要ログが0件"
+                    "扱いになる。",
+                    "下流の重み付けが exclude 対象を別扱い"
+                    "できるか確認する。注釈自体が不要なら "
+                    "sample_rate_key を空文字にして無効化"
+                    "する。非対称が意図的なら抑制設定に"
+                    "理由を残す。",
+                    VECTOR_SAMPLE_2030
+                    + "（exclude / sample_rate_key）／"
+                    + OWN_MEASUREMENT_2030_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "aggregate" \
+                and not (c.get("interval_ms") or "").strip():
+            f.append(Finding(
+                "V157", "low",
+                "aggregate interval_ms 未設定で10秒"
+                "フラッシュ既定",
+                "interval_ms 未設定。公式／スキーマ既定は "
+                "10000ms で、60秒集計のつもりでも10秒"
+                "ごとにフラッシュされる。下流が同一"
+                "タイムスタンプ上書き型だと値が潰れる。"
+                "validate は通る（0.64.0 実測）。",
+                "集計窓に合わせて interval_ms を明示"
+                "する。10秒が意図通りなら抑制設定に"
+                "理由を残す。",
+                VECTOR_AGGREGATE_2030
+                + "（interval_ms）／"
+                + OWN_MEASUREMENT_2030_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype == "gcp_cloud_storage" \
+                and (c.get("api_key") or "").strip():
+            has_creds = bool(
+                (c.get("credentials_path") or "").strip())
+            f.append(Finding(
+                "V158", "low" if has_creds else "medium",
+                "gcp_cloud_storage api_key は認証に"
+                "使われない",
+                "api_key が設定されているが、GCS は API"
+                "キー認証をサポートせず、この値は認証に"
+                "使われない（公式 deprecations）。"
+                + ("credentials_path 併記があるため実害は"
+                   "小さいが、誤解を招く設定が残る。"
+                   if has_creds else
+                   "credentials_path も無いため、実際は "
+                   "ADC／メタデータサーバの別IDで書くか、"
+                   "認証情報なしで失敗する。")
+                + "validate は通る（0.64.0 実測）。",
+                "api_key を削除し、credentials_path か "
+                "ADC（GOOGLE_APPLICATION_CREDENTIALS 等）"
+                "で認証する。",
+                VECTOR_GCS_2030 + "（api_key）／"
+                "https://vector.dev/deprecations/／"
+                + OWN_MEASUREMENT_2030_V,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 20:30 session rules (F223-F229) ---
+# Measured on Fluent Bit 5.2.2 --dry-run: websocket,
+# arvancloud_cloudlogs, udp, gcs, azure_kusto and
+# prometheus_remote_write all pass without the keys below;
+# kafka-rest crashes (exit 134, as in F170). Host defaults
+# are the official docs defaults (plugin help shows empty
+# host / port 0, so the docs value is what the HTTP client
+# layer falls back to). Rejected: arvancloud (old name) is
+# not a plugin in 5.2.2; collectd listen/port is a weak
+#提示型 signal already partly covered by F169.
+OWN_MEASUREMENT_2030_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_WEBSOCKET_2030 = ("https://docs.fluentbit.io/manual/"
+                         "data-pipeline/outputs/websocket")
+FLUENT_ARVAN_2030 = ("https://docs.fluentbit.io/manual/"
+                     "data-pipeline/outputs/"
+                     "arvancloud_cloudlogs")
+FLUENT_PRW_2030 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/"
+                   "prometheus-remote-write")
+FLUENT_KAFKA_REST_2030 = ("https://docs.fluentbit.io/manual/"
+                          "data-pipeline/outputs/"
+                          "kafka-rest-proxy")
+FLUENT_UDP_2030 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/udp")
+FLUENT_GCS_2030 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/outputs/gcs")
+FLUENT_KUSTO_2030 = ("https://docs.fluentbit.io/manual/"
+                     "data-pipeline/outputs/azure_kusto")
+
+_F2030_HOST_RULES = (
+    ("websocket", "F223", "127.0.0.1:80",
+     FLUENT_WEBSOCKET_2030, ""),
+    ("prometheus_remote_write", "F225", "127.0.0.1:80",
+     FLUENT_PRW_2030,
+     "uri 未設定だと POST 先パスも既定になる。"),
+    ("kafka-rest", "F226", "127.0.0.1:8082",
+     FLUENT_KAFKA_REST_2030,
+     "--dry-run はクラッシュした（5.2.2 実測、"
+     "exit 134）。topic 既定は F170。"),
+    ("kafka_rest", "F226", "127.0.0.1:8082",
+     FLUENT_KAFKA_REST_2030,
+     "--dry-run はクラッシュした（5.2.2 実測、"
+     "exit 134）。topic 既定は F170。"),
+    ("udp", "F227", "127.0.0.1:5170", FLUENT_UDP_2030,
+     "UDP は到達確認がなく、宛先不在でも送信成功"
+     "扱いになり得る。"),
+)
+
+
+def _f223_f229_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "output":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        for plugin, rule, dest, doc, note in _F2030_HOST_RULES:
+            if name == plugin \
+                    and not (c.get("host") or "").strip():
+                f.append(Finding(
+                    rule, "medium",
+                    plugin + " 出力 host 未設定で既定 "
+                    + dest + " へ送る",
+                    "host 未設定。公式既定は " + dest
+                    + " で、意図した宛先へ届かず再試行"
+                    "枯渇で消えるか、ローカルの別サービス"
+                    "へ誤配送される。" + note
+                    + ("--dry-run は通る（5.2.2 実測）。"
+                       if "クラッシュ" not in note else ""),
+                    "host に宛先を明示する。ローカル宛が"
+                    "意図通りなら抑制設定に理由を残す。",
+                    doc + "（host）／" + OWN_MEASUREMENT_2030_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "arvancloud_cloudlogs" \
+                and not (c.get("apikey") or "").strip():
+            f.append(Finding(
+                "F224", "medium",
+                "arvancloud_cloudlogs apikey 未設定で"
+                "認証不可",
+                "apikey 未設定（公式 Required、既定 "
+                "none）。宛先は固定エンドポイントのため"
+                "認証なしでは 401/403 で再送されず消える。"
+                "log_type 未設定だと全レコードが既定 "
+                "fluentbit 種別に集約される点も併せて"
+                "確認する。--dry-run は通る（5.2.2 実測）。",
+                "apikey を明示する（秘密情報は環境変数"
+                "参照）。log_type も用途に合わせて明示"
+                "する。",
+                FLUENT_ARVAN_2030 + "（apikey / log_type）／"
+                + OWN_MEASUREMENT_2030_F,
+                FLUENT_APPLIES, c.label))
+        if name == "gcs" \
+                and not (c.get("bucket") or "").strip():
+            f.append(Finding(
+                "F228", "medium",
+                "gcs bucket 未設定で保存先がない",
+                "bucket 未設定（公式既定 none。Fluent Bit "
+                "はバケットを作成しない）。アップロード"
+                "先が確定せず、store_dir（F190）に滞留"
+                "して破棄される。--dry-run は通る"
+                "（5.2.2 実測）。",
+                "bucket に保存先バケットを明示する。",
+                FLUENT_GCS_2030 + "（bucket）／"
+                + OWN_MEASUREMENT_2030_F,
+                FLUENT_APPLIES, c.label))
+        if name == "azure_kusto":
+            missing = [k for k in ("ingestion_endpoint",
+                                   "database_name",
+                                   "table_name")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F229", "medium",
+                    "azure_kusto " + " / ".join(missing)
+                    + " 未設定で宛先が確定しない",
+                    " / ".join(missing) + " が未設定"
+                    "（公式既定 none）。Kusto の取り込み"
+                    "先クラスタ／データベース／テーブルが"
+                    "設定から確定できない。--dry-run は"
+                    "通る（5.2.2 実測）。log_key 既定は "
+                    "F131、mapping は F172。",
+                    "ingestion_endpoint / database_name / "
+                    "table_name を明示する。",
+                    FLUENT_KUSTO_2030
+                    + "（ingestion_endpoint / database_name"
+                    " / table_name）／"
+                    + OWN_MEASUREMENT_2030_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -13978,6 +14218,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f202_f207_findings(comps))
     f.extend(_f208_f213_findings(comps))
     f.extend(_f214_f222_findings(comps))
+    f.extend(_f223_f229_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

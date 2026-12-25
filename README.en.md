@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (377 + G001/G002)
+## Rules (387 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -576,7 +576,10 @@ V151 aws_s3 without key_prefix defaults to date=%F with no trailing slash (low; 
 V152 retry_strategy custom without 429/5xx drops batches on transient failures (medium-low; official docs + measured) /
 V153 GELF decoding validation defaults to strict, dropping loose GELF at decode (low; official docs + measured) /
 V154 opentelemetry source signal_types partial listing leaves unlisted signals in native format (low; official docs + measured) /
-V155 console without target defaults to stdout (low; official docs + measured)
+V155 console without target defaults to stdout (low; official docs + measured) /
+V156 sample exclude events get no sample_rate annotation (low; official docs + measured) /
+V157 aggregate without interval_ms flushes every 10s by default (low; official docs + measured) /
+V158 gcp_cloud_storage api_key is not used for authentication (medium, low with credentials_path; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1112,7 +1115,14 @@ F218 chronicle without customer_id/log_type has no destination (medium; official
 F219 oracle_log_analytics without its two required keys has no destination (medium; official docs + measured) /
 F220 influxdb without host defaults to 127.0.0.1:8086 (medium; official docs + measured) /
 F221 tcp without host defaults to 127.0.0.1:5170 (medium; official docs + measured) /
-F222 nats without host defaults to 127.0.0.1:4222 (medium; official docs + measured)
+F222 nats without host defaults to 127.0.0.1:4222 (medium; official docs + measured) /
+F223 websocket without host defaults to 127.0.0.1:80 (medium; official docs + measured) /
+F224 arvancloud_cloudlogs without apikey cannot authenticate (medium; official docs + measured) /
+F225 prometheus_remote_write without host defaults to 127.0.0.1:80 (medium; official docs + measured) /
+F226 kafka-rest without host defaults to 127.0.0.1:8082 (medium; official docs + measured) /
+F227 udp without host defaults to 127.0.0.1:5170 with no delivery confirmation (medium; official docs + measured) /
+F228 gcs without bucket has no destination (medium; official docs + measured) /
+F229 azure_kusto without ingestion_endpoint/database_name/table_name has no destination (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

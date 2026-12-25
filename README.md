@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（377件＋G001/G002）
+## ルール（387件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -463,7 +463,10 @@ V151 aws_s3 key_prefix 未設定で既定 date=%F（末尾スラッシュなし�
 V152 retry_strategy custom に 429/5xx が無い（一時失敗で破棄、medium〜low。公式＋実測） /
 V153 GELF decoding validation strict 既定（緩い GELF は decode で落ちる、low。公式＋実測） /
 V154 opentelemetry source signal_types 部分指定（列挙外は native 形式、low。公式＋実測） /
-V155 console target 未設定で stdout 既定（low。公式＋実測）
+V155 console target 未設定で stdout 既定（low。公式＋実測） /
+V156 sample exclude 対象にだけ sample_rate 注釈が付かない（low。公式＋実測） /
+V157 aggregate interval_ms 未設定で10秒フラッシュ既定（low。公式＋実測） /
+V158 gcp_cloud_storage api_key は認証に使われない（medium、credentials_path 併記で low。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -911,7 +914,14 @@ F218 chronicle customer_id/log_type 未設定で宛先不定（medium。公式�
 F219 oracle_log_analytics 必須2キー未設定で宛先不定（medium。公式＋実測） /
 F220 influxdb host 未設定で 127.0.0.1:8086 既定（medium。公式＋実測） /
 F221 tcp host 未設定で 127.0.0.1:5170 既定（medium。公式＋実測） /
-F222 nats host 未設定で 127.0.0.1:4222 既定（medium。公式＋実測）
+F222 nats host 未設定で 127.0.0.1:4222 既定（medium。公式＋実測） /
+F223 websocket host 未設定で 127.0.0.1:80 既定（medium。公式＋実測） /
+F224 arvancloud_cloudlogs apikey 未設定で認証不可（medium。公式＋実測） /
+F225 prometheus_remote_write host 未設定で 127.0.0.1:80 既定（medium。公式＋実測） /
+F226 kafka-rest host 未設定で 127.0.0.1:8082 既定（medium。公式＋実測） /
+F227 udp host 未設定で 127.0.0.1:5170 既定・到達確認なし（medium。公式＋実測） /
+F228 gcs bucket 未設定で保存先なし（medium。公式＋実測） /
+F229 azure_kusto ingestion_endpoint/database_name/table_name 未設定で宛先不定（medium。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
