@@ -10,10 +10,21 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V169 and Fluent Bit rules F114-F253
+- Vector rules V066-V170 and Fluent Bit rules F114-F254
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 422 rules total, 730 tests). The
+  binaries unless noted; 424 rules total, 734 tests). The
   batches below are newest first.
+
+- V170 / F254 (424 rules): lua hook/timer name
+  references undefined in `source` (typo or
+  `local function`) pass validate but fail real
+  startup (medium, measured); defined name
+  references no longer false-positive as V039, and
+  the resolved body is emit-checked. Fluent Bit:
+  small positive hot_reload.timeout aborts the whole
+  process on reload (medium/low, measured:
+  timeout=1 exits 134 even idle), despite docs
+  describing a cancelled reload.
 
 - V169 wording corrected by runtime measurement:
   ttl=0 entries stay readable until the next expiry

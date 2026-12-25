@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 170)]
-    + [f"F{i:03d}" for i in range(1, 254)]
+    [f"V{i:03d}" for i in range(1, 171)]
+    + [f"F{i:03d}" for i in range(1, 255)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -3544,7 +3544,73 @@ def _v019_findings(c: Component) -> list[Finding]:
                 "tracking_scope）／" + OWN_MEASUREMENT_2130,
                 VECTOR_APPLIES, c.label))
     elif ttype == "lua":
+        # V170 / V039 name references: hooks may name a global
+        # function defined in `source` instead of inline code.
+        # Measured 2026-12-26 on Vector 0.64.0: a defined name
+        # delivers normally (the bare name must not be read as
+        # emit-less inline code); an undefined name -- typo or
+        # `local function` -- passes validate (exit 0) but
+        # startup fails (exit 78, Lua nil to function), for
+        # hooks.process/init and timer handlers alike.
+        lua_source = c.get("source") or ""
+        defined = {}
+        for m in re.finditer(
+                r"(?m)^[ \t]*function[ \t]+"
+                r"([A-Za-z_][\w.]*)[ \t]*\(", lua_source):
+            defined[m.group(1)] = m.start()
+        for m in re.finditer(
+                r"(?m)^[ \t]*([A-Za-z_][\w.]*)[ \t]*=[ \t]*"
+                r"function[ \t]*\(", lua_source):
+            defined.setdefault(m.group(1), m.start())
         proc = c.get("hooks.process")
+        for hook_key in ("hooks.process", "hooks.init",
+                         "hooks.shutdown", "timers.handler"):
+            raw_hook = (c.get(hook_key) or "").strip().strip(
+                "\"'")
+            if not raw_hook or _is_placeholder(raw_hook):
+                continue
+            if not re.fullmatch(r"[A-Za-z_][\w.]*", raw_hook):
+                continue
+            if raw_hook in defined:
+                continue
+            f.append(Finding(
+                "V170", "medium",
+                "lua " + hook_key + " の名前参照先が source に"
+                "定義されていない",
+                hook_key + " = " + raw_hook + " は source 内の"
+                "グローバル関数として定義されていない"
+                "（タイプミス、または local function は参照"
+                "できない）。Vector 0.64.0 実測では validate "
+                "は通る（終了コード0）が実起動は Lua nil "
+                "変換エラーで終了コード78となり、"
+                "パイプライン全体が起動しない。",
+                "source に function " + raw_hook + "(...) を"
+                "グローバル定義するか、" + hook_key + " の"
+                "名前を定義済み関数に合わせる。local は外す。",
+                VECTOR_LUA + "（hooks / timers）／"
+                "自社実測（2026-12-26、Vector 0.64.0 "
+                "実バイナリ再現）",
+                VECTOR_APPLIES, c.label))
+        proc_name = (proc or "").strip().strip("\"'")
+        if re.fullmatch(r"[A-Za-z_][\w.]*", proc_name or ""):
+            if proc_name in defined:
+                # Analyse the resolved function body for emit.
+                body = lua_source[defined[proc_name]:]
+                depth = 0
+                cut = len(body)
+                for tm in re.finditer(
+                        r"\b(function|if|for|while|end)\b",
+                        body):
+                    if tm.group(1) == "end":
+                        depth -= 1
+                        if depth == 0:
+                            cut = tm.end()
+                            break
+                    else:
+                        depth += 1
+                proc = body[:cut]
+            else:
+                proc = None  # V170 above; not emit-less code
         if proc and not _is_placeholder(proc):
             # Strip -- line comments so a commented-out emit does not
             # count as emitting.
@@ -15411,6 +15477,44 @@ def _f251_f253_findings(comps) -> list[Finding]:
                     FLUENT_SVC_0030
                     + "（hot_reload.ensure_thread_safety）／"
                     + OWN_MEASUREMENT_0030_F,
+                    FLUENT_APPLIES, c.label))
+            # F254: hot_reload.timeout small positive. Measured
+            # 2026-12-26 on Fluent Bit 5.2.2 (dummy -> stdout,
+            # SIGHUP reload): timeout=1 abort()s the whole
+            # process (exit 134, watchdog log "aborting to
+            # prevent indefinite hang") even idle, because an
+            # idle reload itself takes ~1s; timeout=2 reloads
+            # cleanly idle, timeout=0 (default, watchdog off)
+            # and 30 also clean. Official docs describe a
+            # cancelled reload, but the implementation aborts,
+            # losing in-memory chunks; under load (chunks to
+            # drain, retries) even a few seconds is short.
+            hr_timeout = _to_float(
+                c.get("hot_reload.timeout"))
+            if hr_timeout is not None and 0 < hr_timeout <= 15:
+                sev = "medium" if hr_timeout <= 5 else "low"
+                f.append(Finding(
+                    "F254", sev,
+                    "hot_reload.timeout が小さく reload で"
+                    "プロセスが abort しうる",
+                    f"hot_reload 有効で hot_reload.timeout="
+                    f"{hr_timeout:g}秒（既定0=watchdog無効）。"
+                    "公式は「reload がキャンセルされる」と"
+                    "書くが、5.2.2 実測では watchdog が"
+                    "プロセス全体を abort する（timeout=1 は"
+                    "アイドル時でも終了コード134。アイドル"
+                    "reload 自体が約1秒かかる）。在庫チャンク"
+                    "やリトライがある実運用では数秒では"
+                    "drain が終わらず、メモリ内チャンクを"
+                    "失って落ちる。",
+                    "timeout を外す（既定0）か、drain に"
+                    "十分な長さ（目安30秒以上）にする。"
+                    "fail-fast が意図的なら abort 時の欠落"
+                    "許容と再起動手段を記録して抑制する。",
+                    FLUENT_SVC_0030
+                    + "（hot_reload.timeout）／"
+                    "自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                    "実バイナリ再現）",
                     FLUENT_APPLIES, c.label))
     return f
 

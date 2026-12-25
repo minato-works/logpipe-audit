@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (422 + G001/G002)
+## Rules (424 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -597,7 +597,8 @@ V165 removed api.playground / api.graphql keys reject startup (medium; official 
 V166 tiny visibility_timeout_secs redelivers mid-processing (medium/low; official docs + measured) /
 V167 memory enrichment flush_interval >= ttl is never readable (medium; official docs + measured) /
 V168 datadog_agent multiple_outputs unconsumed ports discarded (medium; official docs + measured) /
-V169 memory enrichment ttl=0 / max_byte_size=0 retains nothing (medium; official docs + measured)
+V169 memory enrichment ttl=0 / max_byte_size=0 retains nothing (medium; official docs + measured) /
+V170 lua hook/timer name reference undefined in source fails real startup (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1164,7 +1165,8 @@ F249 grep Logical_Op with Regex and Exclude behaves unlike the manual (low; offi
 F250 rewrite_tag new tag re-matching its own Match is rejected as a cycle (medium/low; official docs + measured) /
 F251 content_modifier unknown action / extract without pattern fails real startup (medium; official docs + measured) /
 F252 hot_reload thread safety disabled (low; official docs + measured) /
-F253 processor signal type differs from the input and never runs (medium; official docs + measured)
+F253 processor signal type differs from the input and never runs (medium; official docs + measured) /
+F254 small hot_reload.timeout aborts the process on reload (medium/low; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

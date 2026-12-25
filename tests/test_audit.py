@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 424)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 426)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 424)
+        self.assertEqual(len(KNOWN_RULES), 426)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 424)
+        self.assertEqual(len(KNOWN_RULES), 426)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10563,7 +10563,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 424)
+        self.assertEqual(len(KNOWN_RULES), 426)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -10581,6 +10581,90 @@ class Session20261226_0030RulesTest(unittest.TestCase):
         _, findings = audit(base + "ttl: 600\n")
         self.assertEqual(
             [f for f in findings if f.rule == "V169"], [])
+
+    def test_v170_lua_hook_name_reference(self):
+        # 2026-12-26 measured on Vector 0.64.0: hooks naming a
+        # global defined in source delivers 3/3 (must not be
+        # V039); an undefined name (typo / local function)
+        # passes validate but startup exits 78 -> V170.
+        base = ("sources: {in: {type: stdin}}\n"
+                "transforms:\n  t:\n    type: lua\n"
+                "    inputs: [in]\n    version: '2'\n"
+                "    source: |\n"
+                "      function process(event, emit)\n"
+                "        emit(event)\n      end\n"
+                "    hooks:\n      process: ")
+        tail = ("\nsinks: {out: {type: console, inputs: [t],"
+                " encoding: {codec: text}}}\n")
+        _, findings = audit(base + "process" + tail)
+        rules = [f.rule for f in findings]
+        self.assertNotIn("V039", rules)
+        self.assertNotIn("V170", rules)
+        _, findings = audit(base + "proces" + tail)
+        rules = [f.rule for f in findings]
+        self.assertIn("V170", rules)
+        self.assertNotIn("V039", rules)
+        local = base.replace("function process",
+                             "local function process")
+        _, findings = audit(local + "process" + tail)
+        self.assertIn("V170", [f.rule for f in findings])
+
+    def test_v039_lua_named_function_without_emit(self):
+        # Resolved body is still emit-checked: a named process
+        # that never emits delivered 0/2 measured, so V039.
+        cfg = ("sources: {in: {type: stdin}}\n"
+               "transforms:\n  t:\n    type: lua\n"
+               "    inputs: [in]\n    version: '2'\n"
+               "    source: |\n"
+               "      function process(event, emit)\n"
+               "        local x = 1\n      end\n"
+               "      function tick(emit) emit({}) end\n"
+               "    hooks:\n      process: process\n"
+               "sinks: {out: {type: console, inputs: [t],"
+               " encoding: {codec: text}}}\n")
+        _, findings = audit(cfg)
+        v039 = [f for f in findings if f.rule == "V039"]
+        self.assertEqual(len(v039), 1)
+        self.assertEqual(v039[0].severity, "high")
+
+    def test_v170_lua_timer_handler_typo(self):
+        cfg = ("sources: {in: {type: stdin}}\n"
+               "transforms:\n  t:\n    type: lua\n"
+               "    inputs: [in]\n    version: '2'\n"
+               "    source: |\n"
+               "      function process(event, emit)"
+               " emit(event) end\n"
+               "    hooks:\n      process: process\n"
+               "    timers:\n      - interval_seconds: 5\n"
+               "        handler: tickk\n"
+               "sinks: {out: {type: console, inputs: [t],"
+               " encoding: {codec: text}}}\n")
+        _, findings = audit(cfg)
+        self.assertIn("V170", [f.rule for f in findings])
+
+    def test_f254_hot_reload_timeout(self):
+        # 2026-12-26 measured on Fluent Bit 5.2.2: timeout=1
+        # aborts (exit 134) even idle; 2 reloads idle; 0/30
+        # clean. <=5 medium, 6-15 low, 0 and >15 silent.
+        def cfg(timeout, reload_on="on"):
+            return ("[SERVICE]\n    flush 1\n"
+                    f"    hot_reload {reload_on}\n"
+                    f"    hot_reload.timeout {timeout}\n"
+                    "[INPUT]\n    name dummy\n"
+                    "[OUTPUT]\n    name stdout\n"
+                    "    match *\n")
+        for timeout, sev in (("1", "medium"), ("5", "medium"),
+                             ("10", "low")):
+            _, findings = audit(cfg(timeout))
+            f254 = [f for f in findings if f.rule == "F254"]
+            self.assertEqual(len(f254), 1, timeout)
+            self.assertEqual(f254[0].severity, sev, timeout)
+        for timeout in ("0", "30"):
+            _, findings = audit(cfg(timeout))
+            self.assertNotIn("F254",
+                             [f.rule for f in findings], timeout)
+        _, findings = audit(cfg("1", reload_on="off"))
+        self.assertNotIn("F254", [f.rule for f in findings])
 
     def test_v169_ttl_wording_mentions_scan(self):
         # 2026-12-26 03:30 runtime measurement: ttl=0 entries
