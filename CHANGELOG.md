@@ -10,10 +10,23 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V147 and Fluent Bit rules F114-F201
+- Vector rules V066-V149 and Fluent Bit rules F114-F207
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 348 rules total, 657 tests). The
+  binaries unless noted; 357 rules total, 664 tests). The
   batches below are newest first.
+
+- V148-V149 / F202-F207 (357 rules): opentelemetry sink
+  `codec: json` with batching is not a valid OTLP body
+  (medium). splunk_hec indexer acknowledgements disabled
+  counts HTTP success as delivered (low). Fluent Bit
+  forward without `host` defaults to 127.0.0.1:24224 and
+  gelf without `host` to 127.0.0.1:12201 (medium,
+  measured --dry-run). cloudwatch_logs without
+  `region`/`log_group_name` has no destination (medium).
+  azure without `customer_id`/`shared_key` cannot
+  authenticate (medium) and without `log_type` lands in
+  the default `fluentbit` type (low). gelf `mode udp`
+  has no delivery confirmation (low).
 
 - V143-V147 / F195-F201 (348 rules): datadog_metrics without
   `default_namespace` sends bare metric names (low). mqtt

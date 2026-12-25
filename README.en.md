@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (348 + G001/G002)
+## Rules (357 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -568,7 +568,9 @@ V143 datadog_metrics without `default_namespace` sends bare metric names that ag
 V144 mqtt source without `topic` subscribes to the default topic `vector` (medium; official docs) /
 V145 amqp source without `queue` consumes the default queue `vector` (medium; official docs) /
 V146 eventstoredb_metrics without `endpoint` scrapes localhost:2113 (medium; official docs) /
-V147 elasticsearch/opensearch data_stream without dataset/namespace aggregates into generic/default (low; official docs)
+V147 elasticsearch/opensearch data_stream without dataset/namespace aggregates into generic/default (low; official docs) /
+V148 opentelemetry `codec: json` with batching is not a valid OTLP body (medium; official docs) /
+V149 splunk_hec indexer acknowledgements disabled counts HTTP success as delivered (low; official docs)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1083,7 +1085,13 @@ F197 opentelemetry without `host` defaults to 127.0.0.1:80, not the Collector 43
 F198 http without `host` defaults to 127.0.0.1:80 (medium; measured) /
 F199 bigquery without `dataset_id`/`table_id` has no destination (medium; official docs) /
 F200 bigquery without credentials: no ADC support, env var is GOOGLE_SERVICE_CREDENTIALS (low; official docs) /
-F201 stackdriver without `resource` aggregates under global (low; official docs)
+F201 stackdriver without `resource` aggregates under global (low; official docs) /
+F202 forward without `host` defaults to 127.0.0.1:24224 (medium; official docs + measured) /
+F203 cloudwatch_logs without `region`/`log_group_name` has no destination (medium; official docs + measured) /
+F204 azure without `customer_id`/`shared_key` cannot authenticate (medium; official docs + measured) /
+F205 azure without `log_type` lands in the default `fluentbit` type (low; official docs + measured) /
+F206 gelf without `host` defaults to 127.0.0.1:12201 (medium; official docs + measured) /
+F207 gelf `mode udp` has no delivery confirmation (low; official docs)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

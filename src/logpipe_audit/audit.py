@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 148)]
-    + [f"F{i:03d}" for i in range(1, 202)]
+    [f"V{i:03d}" for i in range(1, 150)]
+    + [f"F{i:03d}" for i in range(1, 208)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6003,6 +6003,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v131_v136_findings(comps))
     f.extend(_v137_v142_findings(comps))
     f.extend(_v143_v147_findings(comps))
+    f.extend(_v148_v149_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -13212,6 +13213,221 @@ def _f195_f201_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-25 17:30 session rules (V148-V149) ---
+# Measured on Vector 0.64.0 (validate --no-environment):
+# - V148: opentelemetry sink with encoding.codec json
+#   validates; official docs warn the json path emits
+#   newline-delimited JSON, not a valid OTLP body, so
+#   batching must be max_events 1 (or codec otlp).
+# - V149: splunk_hec_logs validates with
+#   indexer_acknowledgements_enabled false; HTTP success
+#   then counts as delivered before indexing.
+# Rejected as already covered: opensearch sink ES rules
+# (V014/V126/V127/V147 include opensearch), nats
+# jetstream, kafka auto_offset_reset, redis channel,
+# parquet schema_mode, new_relic region.
+OWN_MEASUREMENT_1730_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_OTEL_SINK = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/opentelemetry/")
+VECTOR_SPLUNK_HEC = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/splunk_hec_logs/")
+
+
+def _v148_v149_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink" and ctype == "opentelemetry":
+            codec = (c.get("encoding.codec")
+                     or c.get("protocol.encoding.codec")
+                     or "").strip().strip("\"'").lower()
+            max_events = _to_float(c.get("batch.max_events"))
+            wrapped = any(k.endswith("payload_prefix")
+                          or k.endswith("payload_suffix")
+                          for k in c.props)
+            if codec == "json" and max_events != 1 \
+                    and not wrapped:
+                f.append(Finding(
+                    "V148", "medium",
+                    "opentelemetry sink codec json でバッチ送信"
+                    "（OTLP ボディとして不正）",
+                    "encoding.codec が json で batch.max_events "
+                    "が 1 でない（未指定含む）。公式警告: json "
+                    "経路は改行区切り JSON になり有効な OTLP "
+                    "リクエストボディではないため、バッチ単位で"
+                    "受信側に拒否されうる。validate は通る"
+                    "（0.64.0 実測）。",
+                    "encoding.codec を otlp にするか、"
+                    "batch.max_events を 1 にする。",
+                    VECTOR_OTEL_SINK + "（encoding / batch）／"
+                    + OWN_MEASUREMENT_1730_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "sink" and ctype in (
+                "splunk_hec_logs", "splunk_hec_metrics"):
+            ack = c.get(
+                "acknowledgements."
+                "indexer_acknowledgements_enabled")
+            if ack is not None and not _truthy(ack) \
+                    and not _is_placeholder(ack):
+                f.append(Finding(
+                    "V149", "low",
+                    ctype + " indexer acknowledgements 無効"
+                    "（HTTP 成功＝配送完了扱い）",
+                    "indexer_acknowledgements_enabled が "
+                    "false。HEC の HTTP 成功時点で配送完了と"
+                    "みなしてバッファから消すため、Splunk 側で"
+                    "インデックス前に落ちても再送されない。"
+                    "既定は有効。validate は通る"
+                    "（0.64.0 実測）。",
+                    "indexer acknowledgements を有効に戻す"
+                    "（HEC トークン側の有効化も必要）。"
+                    "意図的なら抑制設定に理由を残す。",
+                    VECTOR_SPLUNK_HEC
+                    + "（acknowledgements）／"
+                    + OWN_MEASUREMENT_1730_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 17:30 session rules (F202-F207) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help,
+# no external connections): forward / cloudwatch_logs /
+# azure / gelf outputs all pass --dry-run with the
+# destination fields below unset. Official defaults:
+# forward host 127.0.0.1:24224, cloudwatch_logs region /
+# log_group_name none + auto_create_group false, azure
+# customer_id / shared_key none + log_type fluentbit,
+# gelf host 127.0.0.1 + mode udp (help default udp).
+# Rejected as already covered: forward retain_metadata /
+# require_ack (F042/F043), gelf short_message key (F124),
+# kafka input group_id (F066), opensearch suppress_type
+# (F-rule family), systemd db (F075).
+OWN_MEASUREMENT_1730_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_FORWARD_1730 = ("https://docs.fluentbit.io/manual/"
+                       "data-pipeline/outputs/forward")
+FLUENT_CLOUDWATCH_1730 = ("https://docs.fluentbit.io/manual/"
+                          "data-pipeline/outputs/cloudwatch")
+FLUENT_AZURE_1730 = ("https://docs.fluentbit.io/manual/"
+                     "data-pipeline/outputs/azure")
+FLUENT_GELF_1730 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/gelf")
+
+
+def _f202_f207_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "output":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        if name == "forward" and \
+                not (c.get("host") or "").strip():
+            f.append(Finding(
+                "F202", "medium",
+                "forward 出力 host 未設定で既定 127.0.0.1:24224 "
+                "へ送る",
+                "host 未設定。公式既定は 127.0.0.1:24224 で、"
+                "同一ホスト／同一 Pod 内の受信側へ誤配送され"
+                "うる（居なければ再試行の末に破棄）。"
+                "--dry-run は通る（5.2.2 実測）。",
+                "host に集約先を明示する。sidecar 等ローカル"
+                "集約が意図通りなら抑制設定に理由を残す。",
+                FLUENT_FORWARD_1730 + "（host）／"
+                + OWN_MEASUREMENT_1730_F,
+                FLUENT_APPLIES, c.label))
+        if name == "cloudwatch_logs":
+            missing = []
+            if not (c.get("region") or "").strip():
+                missing.append("region")
+            if not (c.get("log_group_name") or "").strip() \
+                    and not (c.get("log_group_template")
+                             or "").strip():
+                missing.append("log_group_name")
+            if missing:
+                f.append(Finding(
+                    "F203", "medium",
+                    "cloudwatch_logs " + " / ".join(missing)
+                    + " 未設定で宛先が確定しない",
+                    " / ".join(missing) + " が未設定（公式既定 "
+                    "none）。宛先リージョン／ロググループが"
+                    "設定から確定できず、auto_create_group "
+                    "既定 false のため存在しないグループは"
+                    "作られない。flush 失敗後の再試行も"
+                    "既定 retry_limit 1 で破棄されうる。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "region と log_group_name を明示し、"
+                    "グループの事前作成か auto_create_group "
+                    "を決める。",
+                    FLUENT_CLOUDWATCH_1730
+                    + "（region / log_group_name）／"
+                    + OWN_MEASUREMENT_1730_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "azure":
+            missing = [k for k in ("customer_id", "shared_key")
+                       if not (c.get(k) or "").strip()]
+            if missing:
+                f.append(Finding(
+                    "F204", "medium",
+                    "azure 出力 " + " / ".join(missing)
+                    + " 未設定で認証できない",
+                    " / ".join(missing) + " が未設定（公式既定 "
+                    "none）。Workspace ID／共有キーが無いと"
+                    "認証失敗し、再試行上限後に破棄される。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "customer_id と shared_key を明示する"
+                    "（環境変数展開でも可）。",
+                    FLUENT_AZURE_1730
+                    + "（customer_id / shared_key）／"
+                    + OWN_MEASUREMENT_1730_F,
+                    FLUENT_APPLIES, c.label))
+            if not (c.get("log_type") or "").strip() \
+                    and not (c.get("log_type_key")
+                             or "").strip():
+                f.append(Finding(
+                    "F205", "low",
+                    "azure 出力 log_type 未設定で既定 fluentbit "
+                    "種別に入る",
+                    "log_type / log_type_key ともに未設定。"
+                    "既定 log_type は fluentbit（ヘルプ明記）で、"
+                    "想定テーブル側では届いていないように"
+                    "見える誤配送になる。--dry-run は通る"
+                    "（5.2.2 実測）。",
+                    "log_type に想定種別を明示する。",
+                    FLUENT_AZURE_1730 + "（log_type）／"
+                    + OWN_MEASUREMENT_1730_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "gelf":
+            if not (c.get("host") or "").strip():
+                f.append(Finding(
+                    "F206", "medium",
+                    "gelf 出力 host 未設定で既定 127.0.0.1:12201 "
+                    "へ送る",
+                    "host 未設定。公式既定は 127.0.0.1:12201 で、"
+                    "同一ホストに Graylog が無ければ届かない。"
+                    "--dry-run は通る（5.2.2 実測）。",
+                    "host に Graylog 宛先を明示する。",
+                    FLUENT_GELF_1730 + "（host）／"
+                    + OWN_MEASUREMENT_1730_F,
+                    FLUENT_APPLIES, c.label))
+            mode = (c.get("mode") or "udp").strip().lower()
+            if mode == "udp":
+                f.append(Finding(
+                    "F207", "low",
+                    "gelf 出力 mode udp（到達確認なし）",
+                    "mode は udp（既定 udp、ヘルプ明記）。"
+                    "パケットロスがそのまま欠落になり、"
+                    "送信側にエラーは返らない。",
+                    "到達確認が要る経路では mode tcp / tls "
+                    "を使う。LAN 内 UDP が意図的なら抑制設定に"
+                    "理由を残す。",
+                    FLUENT_GELF_1730 + "（mode）／"
+                    + OWN_MEASUREMENT_1730_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -13254,6 +13470,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f183_f188_findings(comps))
     f.extend(_f189_f194_findings(comps))
     f.extend(_f195_f201_findings(comps))
+    f.extend(_f202_f207_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

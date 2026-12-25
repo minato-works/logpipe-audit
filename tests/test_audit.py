@@ -9591,3 +9591,99 @@ class Session20261225_1630RulesTest(unittest.TestCase):
                      "F195", "F196", "F197", "F198", "F199",
                      "F200", "F201"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+class Session20261225_1730RulesTest(unittest.TestCase):
+    """V148-V149/F202-F207 measured 2026-12-25 17:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v148_otel_codec_json_batch(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n    type: opentelemetry\n"
+                "    inputs: [s]\n    protocol: http\n"
+                "    uri: http://127.0.0.1:4318/v1/logs\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V148"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    batch:\n      max_events: 1\n"),
+            "V148"), [])
+        self.assertEqual(self._sev(self._vec(
+            base.replace("codec: json", "codec: otlp")),
+            "V148"), [])
+
+    def test_v149_splunk_indexer_ack(self):
+        base = ("sources:\n  s:\n    type: demo_logs\n"
+                "    format: json\n"
+                "sinks:\n  out:\n"
+                "    type: splunk_hec_logs\n"
+                "    inputs: [s]\n"
+                "    endpoint: https://127.0.0.1:8088\n"
+                "    default_token: dummy\n"
+                "    encoding:\n      codec: json\n"
+                "    acknowledgements:\n"
+                "      indexer_acknowledgements_enabled: "
+                "false\n")
+        self.assertEqual(self._sev(self._vec(base), "V149"),
+                         ["low"])
+        self.assertEqual(self._sev(self._vec(
+            base.replace("false", "true")), "V149"), [])
+
+    def test_f202_forward_host(self):
+        base = "[OUTPUT]\n    Name forward\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F202"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Host agg.internal\n"), "F202"), [])
+
+    def test_f203_cloudwatch_dest(self):
+        base = ("[OUTPUT]\n    Name cloudwatch_logs\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F203"),
+                         ["medium"])
+        full = (base + "    region ap-northeast-1\n"
+                "    log_group_name /app\n")
+        self.assertEqual(self._sev(self._fb(full), "F203"), [])
+
+    def test_f204_f205_azure(self):
+        base = "[OUTPUT]\n    Name azure\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(base), "F204"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(base), "F205"),
+                         ["low"])
+        full = (base + "    customer_id dummy\n"
+                "    shared_key dummy\n"
+                "    log_type app\n")
+        self.assertEqual(self._sev(self._fb(full), "F204"), [])
+        self.assertEqual(self._sev(self._fb(full), "F205"), [])
+
+    def test_f206_f207_gelf(self):
+        base = ("[OUTPUT]\n    Name gelf\n    Match *\n"
+                "    gelf_short_message_key log\n")
+        self.assertEqual(self._sev(self._fb(base), "F206"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(base), "F207"),
+                         ["low"])
+        full = base + "    Host graylog.internal\n" \
+            "    mode tcp\n"
+        self.assertEqual(self._sev(self._fb(full), "F206"), [])
+        self.assertEqual(self._sev(self._fb(full), "F207"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V148", "V149", "F202", "F203", "F204",
+                     "F205", "F206", "F207"):
+            self.assertIn(rule, KNOWN_RULES)
