@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 426)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 428)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 426)
+        self.assertEqual(len(KNOWN_RULES), 428)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 426)
+        self.assertEqual(len(KNOWN_RULES), 428)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10563,7 +10563,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 426)
+        self.assertEqual(len(KNOWN_RULES), 428)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -10733,3 +10733,118 @@ class Session20261226_0030RulesTest(unittest.TestCase):
         _, findings = audit(b6.replace('"false"', '"1"'))
         self.assertIn("F001", [f.rule for f in findings])
 
+
+class TestSession0530Rules(unittest.TestCase):
+    """2026-12-26 05:30 session: V171 lua timer interval,
+    F255 unknown classic section, V061/V066 constant-false
+    forms beyond the literal. Measured on Vector 0.64.0 /
+    Fluent Bit 5.2.2 (see audit.py session comment)."""
+
+    def test_v061_constant_false_forms(self):
+        def cfg(cond):
+            return ("sources: {in: {type: stdin}}\n"
+                    "transforms:\n  f:\n    type: filter\n"
+                    "    inputs: [in]\n"
+                    f"    condition: '{cond}'\n"
+                    "sinks: {out: {type: console, inputs: [f],"
+                    " encoding: {codec: text}}}\n")
+        for cond in ("false", "!true", "(false)",
+                     "false || false", "true && false",
+                     "1 == 2"):
+            _, findings = audit(cfg(cond))
+            self.assertIn("V061",
+                          [f.rule for f in findings], cond)
+        for cond in ("true", ".message == false",
+                     "false || .flag", "1 == 1"):
+            _, findings = audit(cfg(cond))
+            self.assertNotIn("V061",
+                             [f.rule for f in findings], cond)
+
+    def test_v066_route_constant_false_form(self):
+        cfg = ("sources: {in: {type: stdin}}\n"
+               "transforms:\n  r:\n    type: route\n"
+               "    inputs: [in]\n    route:\n"
+               "      dead: '!true'\n"
+               "sinks:\n"
+               "  out: {type: console, inputs: [r.dead],"
+               " encoding: {codec: text}}\n"
+               "  rest: {type: console,"
+               " inputs: [r._unmatched],"
+               " encoding: {codec: text}}\n")
+        _, findings = audit(cfg)
+        self.assertIn("V066", [f.rule for f in findings])
+
+    def _lua_cfg(self, intervals):
+        timers = "".join(
+            f"      - interval_seconds: {iv}\n"
+            "        handler: tick\n" for iv in intervals)
+        return ("sources: {in: {type: stdin}}\n"
+                "transforms:\n  t:\n    type: lua\n"
+                "    version: '2'\n    inputs: [in]\n"
+                "    source: |\n"
+                "      function process(event, emit)"
+                " emit(event) end\n"
+                "      function tick(emit) emit({}) end\n"
+                "    hooks: {process: process}\n"
+                "    timers:\n" + timers +
+                "sinks: {out: {type: console, inputs: [t],"
+                " encoding: {codec: text}}}\n")
+
+    def test_v171_lua_timer_zero_and_huge(self):
+        _, findings = audit(self._lua_cfg([0, 31536000]))
+        v171 = [f for f in findings if f.rule == "V171"]
+        self.assertEqual([f.severity for f in v171],
+                         ["high", "medium"])
+        # Two timers are not a duplicate key.
+        self.assertNotIn("G002", [f.rule for f in findings])
+
+    def test_v171_lua_timer_normal_silent(self):
+        _, findings = audit(self._lua_cfg([5, 86400]))
+        self.assertNotIn("V171", [f.rule for f in findings])
+        _, findings = audit(self._lua_cfg([2592000]))
+        v171 = [f for f in findings if f.rule == "V171"]
+        self.assertEqual([f.severity for f in v171], ["low"])
+
+    def test_v171_lua_timer_toml(self):
+        cfg = ('[sources.in]\ntype = "stdin"\n'
+               '[transforms.t]\ntype = "lua"\n'
+               'version = "2"\ninputs = ["in"]\n'
+               '[[transforms.t.timers]]\n'
+               'interval_seconds = 0\nhandler = "tick"\n'
+               '[sinks.out]\ntype = "console"\n'
+               'inputs = ["t"]\n[sinks.out.encoding]\n'
+               'codec = "text"\n')
+        _, findings = audit(cfg)
+        self.assertIn("V171", [f.rule for f in findings])
+
+    def test_f255_unknown_classic_section(self):
+        cfg = ("[SERVICE]\n    Flush 1\n"
+               "[INPUT]\n    Name dummy\n    Tag app\n"
+               "[STREAM_TASK]\n    Name agg\n"
+               "    Exec CREATE STREAM agg AS SELECT *"
+               " FROM TAG:'app';\n"
+               "[OUTPT]\n    Name stdout\n    Match *\n")
+        _, findings = audit(cfg)
+        f255 = [f for f in findings if f.rule == "F255"]
+        self.assertEqual(len(f255), 2)
+        self.assertTrue(all(f.severity == "high"
+                            for f in f255))
+
+    def test_f255_streams_file_and_custom_silent(self):
+        # A streams_file on its own is [STREAM_TASK] only.
+        _, findings = audit(
+            "[STREAM_TASK]\n    Name agg\n"
+            "    Exec CREATE STREAM agg AS SELECT *"
+            " FROM TAG:'app';\n")
+        self.assertNotIn("F255", [f.rule for f in findings])
+        # [CUSTOM] is a real section.
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "[CUSTOM]\n    Name something\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertNotIn("F255", [f.rule for f in findings])
+
+    def test_known_rules_cover_v171_f255(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        self.assertIn("V171", KNOWN_RULES)
+        self.assertIn("F255", KNOWN_RULES)

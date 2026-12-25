@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 171)]
-    + [f"F{i:03d}" for i in range(1, 255)]
+    [f"V{i:03d}" for i in range(1, 172)]
+    + [f"F{i:03d}" for i in range(1, 256)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -801,6 +801,24 @@ def _flatten(obj, prefix="") -> dict:
                         props.update(_flatten(stage, f"buffer.{i}"))
                     elif stage is not None:
                         props[f"buffer.{i}"] = str(stage)
+            elif isinstance(v, (list, tuple)) and key == "timers":
+                # Lua timers: keep every interval/handler instead
+                # of stringifying the list of dicts, which hid
+                # interval_seconds from the audit (V171).
+                ivals, handlers = [], []
+                for stage in v:
+                    if isinstance(stage, dict):
+                        if stage.get("interval_seconds") is not None:
+                            ivals.append(
+                                str(stage["interval_seconds"]))
+                        if stage.get("handler") is not None:
+                            handlers.append(str(stage["handler"]))
+                if ivals:
+                    props["timers.interval_seconds"] = \
+                        ",".join(ivals)
+                if handlers:
+                    props["timers.handler"] = \
+                        "\x1f".join(handlers)
             elif isinstance(v, (list, tuple)):
                 props[key] = ",".join(str(x) for x in v)
             elif v is not None:
@@ -1053,6 +1071,22 @@ def _vector_components_fallback(text: str):
                     record(current, parent,
                            (prev + "," if prev else "")
                            + _strip_quotes(item))
+                elif parent == "timers" or parent.endswith(".timers"):
+                    # Lua timer entry: `- interval_seconds: 0` is
+                    # the first key of the item; without capturing
+                    # it here the value was dropped entirely, and
+                    # a second timer drew a duplicate-key G002.
+                    m = re.match(
+                        r"(interval_seconds|handler)\s*:\s*(.+)$",
+                        item)
+                    if m:
+                        full = f"timers.{m.group(1)}"
+                        sep = ("," if m.group(1)
+                               == "interval_seconds" else "\x1f")
+                        prev = current.props.get(full, "")
+                        record(current, full,
+                               (prev + sep if prev else "")
+                               + _strip_quotes(m.group(2).strip()))
                 elif parent == "routes" or parent.endswith(".routes"):
                     m = re.match(r"name\s*:\s*(.+)$", item)
                     if m:
@@ -1194,11 +1228,21 @@ def _vector_components_fallback(text: str):
             # two `buffer:` blocks) is also a duplicate entry Vector
             # rejects at load time (measured 0.64.0); last-wins merging
             # here would audit a config that never runs.
-            list_parent = parent.split(".")[0] in ("routes", "metrics")
+            list_parent = parent.split(".")[0] in ("routes", "metrics",
+                                              "timers")
             if not list_parent and (full in current.props or (
                     value == "" and any(k.startswith(full + ".")
                                         for k in current.props))):
                 current.props["_duplicate_key"] = "true"
+            if full in ("timers.interval_seconds",
+                        "timers.handler") and value:
+                sep = ("," if full.endswith("interval_seconds")
+                       else "\x1f")
+                prev = current.props.get(full, "")
+                record(current, full,
+                       (prev + sep if prev else "")
+                       + _strip_quotes(value))
+                continue
             if full in ("routes.condition",
                         "routes.condition.source") and value:
                 prev = current.props.get("routes.conditions", "")
@@ -1306,6 +1350,14 @@ def _vector_components_fallback(text: str):
                 current.props[f"_present.{full}"] = "true"
             for k, v in inline.items():
                 current.props[f"{full}.{k}"] = v
+        elif full in ("timers.interval_seconds",
+                      "timers.handler"):
+            sep = ("," if full.endswith("interval_seconds")
+                   else "\x1f")
+            prev = current.props.get(full, "")
+            current.props[full] = (
+                (prev + sep if prev else "")
+                + _strip_quotes(value))
         else:
             current.props[full] = _strip_quotes(value)
 
@@ -1400,10 +1452,22 @@ def _parse_fluent_classic(text: str):
             return
         kind = {"SERVICE": "service", "INPUT": "input",
                 "OUTPUT": "output", "FILTER": "filter",
-                "PARSER": "parser",
+                "PARSER": "parser", "CUSTOM": "custom",
                 "MULTILINE_PARSER": "multiline_parser"}.get(
                     current_section)
         if kind is None:
+            # Unknown classic section: Fluent Bit 5.2.2 warns
+            # "unknown configuration section ... it has been
+            # ignored" and --dry-run still succeeds (measured
+            # 2026-12-26: [OUTPT] and a main-config
+            # [STREAM_TASK] both silently did nothing, 0
+            # delivered). Keep it as a component so F255 can
+            # report the dead section instead of dropping it.
+            props = dict(current_props)
+            props["section"] = current_section
+            comps.append(Component(
+                "unknown_section",
+                f"[{current_section}]", props))
             return
         label = ("SERVICE" if kind == "service"
                  else _fluent_label(current_section, current_props,
@@ -3563,10 +3627,14 @@ def _v019_findings(c: Component) -> list[Finding]:
                 r"function[ \t]*\(", lua_source):
             defined.setdefault(m.group(1), m.start())
         proc = c.get("hooks.process")
+        hook_values = []
         for hook_key in ("hooks.process", "hooks.init",
-                         "hooks.shutdown", "timers.handler"):
-            raw_hook = (c.get(hook_key) or "").strip().strip(
-                "\"'")
+                         "hooks.shutdown"):
+            hook_values.append((hook_key, c.get(hook_key) or ""))
+        for raw in (c.get("timers.handler") or "").split("\x1f"):
+            hook_values.append(("timers.handler", raw))
+        for hook_key, raw_value in hook_values:
+            raw_hook = raw_value.strip().strip("\"'")
             if not raw_hook or _is_placeholder(raw_hook):
                 continue
             if not re.fullmatch(r"[A-Za-z_][\w.]*", raw_hook):
@@ -6110,6 +6178,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v163_findings(comps))
     f.extend(_v164_v168_findings(comps))
     f.extend(_v169_findings(comps))
+    f.extend(_v171_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -7671,6 +7740,43 @@ AWS_PUT_LOG_EVENTS = ("https://docs.aws.amazon.com/AmazonCloudWatchLogs/"
                       "latest/APIReference/API_PutLogEvents.html")
 
 
+
+def _is_constant_false(cond) -> bool:
+    """True only for VRL conditions that are constant false with
+    no field reference: `false`, `!true`, `(false)`,
+    `false || false`, `true && false`, numeric `1 == 2`.
+    Measured 2026-12-26 on Vector 0.64.0 (stdin -> filter ->
+    console): every such form validated (exit 0) and delivered
+    0/2, while `true` delivered 2/2. Anything referencing a
+    field (`.x == false`, `false || .x`) is not constant and
+    returns False here."""
+    if cond is None:
+        return False
+    text = str(cond).strip().strip("\"'").strip()
+    if not text or _is_placeholder(text):
+        return False
+    m = re.fullmatch(
+        r"(-?\d+(?:\.\d+)?)\s*(==|!=|<=|>=|<|>)"
+        r"\s*(-?\d+(?:\.\d+)?)", text)
+    if m:
+        left, op, right = float(m.group(1)), m.group(2), \
+            float(m.group(3))
+        return {"==": left == right, "!=": left != right,
+                "<": left < right, "<=": left <= right,
+                ">": left > right, ">=": left >= right}[op] \
+            is False
+    tokens = re.findall(r"true|false|&&|\|\||!|\(|\)", text)
+    if not tokens or "".join(tokens) != re.sub(r"\s+", "", text):
+        return False
+    expr = " ".join(
+        {"true": "True", "false": "False", "&&": "and",
+         "||": "or", "!": "not"}.get(t, t) for t in tokens)
+    try:
+        return eval(expr, {"__builtins__": {}}, {}) is False
+    except Exception:
+        return False
+
+
 def _v060_v065_findings(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -7704,12 +7810,12 @@ def _v060_v065_findings(comps) -> list[Finding]:
             cond = c.get("condition.source") or c.get("condition")
             cond_v = (str(cond).strip().strip("\"'").strip()
                       if cond is not None else "")
-            if cond_v == "false":
+            if _is_constant_false(cond_v):
                 f.append(Finding(
                     "V061", "high",
                     "filter の condition が定数 false"
                     "（全イベント破棄）",
-                    "condition がリテラル false の filter は"
+                    "condition が定数 false（" + cond_v + "）の filter は"
                     "全イベントを破棄する（0.64.0 実測: validate "
                     "通過、終了コード0、配送0件。true の対照では"
                     "配送された）。一時停止のつもりで残した設定"
@@ -8012,8 +8118,7 @@ def _v066_v068_findings(comps) -> list[Finding]:
                 elif branch.endswith(".source"):
                     branch = branch[:-len(".source")]
                     cond = val
-                if cond is not None and str(cond).strip().strip(
-                        "\"'").strip() == "false":
+                if cond is not None and _is_constant_false(cond):
                     f.append(Finding(
                         "V066", "medium",
                         "route 分岐 " + branch
@@ -8044,7 +8149,7 @@ def _v066_v068_findings(comps) -> list[Finding]:
             names = (c.props.get("routes.names", "").split(",")
                      if c.get("routes.names") else [])
             for i, cond in enumerate(conds):
-                if str(cond).strip().strip("\"'").strip() == "false":
+                if _is_constant_false(cond):
                     branch = names[i] if i < len(names) and names[i] \
                         else str(i)
                     f.append(Finding(
@@ -15518,6 +15623,147 @@ def _f251_f253_findings(comps) -> list[Finding]:
                     FLUENT_APPLIES, c.label))
     return f
 
+
+# --- 2026-12-26 05:30 session rules (V171, F255) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2, local only:
+# - V171: lua timer interval_seconds=0 passes validate but the
+#   runtime task panics ("period must be non-zero"), is aborted,
+#   and even hooks.process events deliver 0/2 (exit 0 overall).
+#   interval_seconds=31536000 (1 year) validates and process
+#   events deliver, but the timer effectively never fires; a
+#   timer that is the only emit path (aggregation flush) then
+#   produces nothing. Negative values are rejected by validate
+#   (exit 78), so no rule for them.
+# - F255: an unknown classic section ([OUTPT] typo, or
+#   [STREAM_TASK] written in the main config instead of a
+#   streams_file) only warns "unknown configuration section
+#   ... it has been ignored"; --dry-run succeeds and the
+#   section does nothing (0 delivered where the stream/output
+#   was the only path). [CUSTOM] is a real section (unknown
+#   plugin name inside it is a load error). A streams_file
+#   itself consists of [STREAM_TASK] sections, and a tag-less
+#   CREATE STREAM there defaults its tag to the stream name
+#   (measured: Match agg received the stream output), so
+#   tag-less streams are NOT a finding.
+OWN_MEASUREMENT_0530 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_LUA_0530 = ("https://vector.dev/docs/reference/"
+                   "configuration/transforms/lua/")
+FLUENT_STREAMS_0530 = ("https://docs.fluentbit.io/manual/"
+                       "stream-processing/overview")
+FLUENT_CLASSIC_0530 = ("https://docs.fluentbit.io/manual/"
+                       "administration/configuring-fluent-bit/"
+                       "classic-mode/configuration-file")
+
+
+def _v171_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind != "transform" or ctype != "lua":
+            continue
+        raw = c.get("timers.interval_seconds") or ""
+        values = [v.strip() for v in str(raw).split(",")
+                  if v.strip()]
+        if not values and c.get("timers"):
+            # Flow style: timers: [{interval_seconds: 0, ...}]
+            values = re.findall(
+                r"interval_seconds\s*[:=]\s*([\d.]+)",
+                str(c.get("timers")))
+        for value in values:
+            if _is_placeholder(value):
+                continue
+            secs = _to_float(value)
+            if secs is None:
+                continue
+            if secs == 0:
+                f.append(Finding(
+                    "V171", "high",
+                    "lua timer interval_seconds=0 でタスクが"
+                    "panic し全イベントが止まる",
+                    "interval_seconds=0 の lua timer は "
+                    "validate を通る（終了コード0）が、実起動"
+                    "では timer タスクが panic（period must be "
+                    "non-zero）して abort され、hooks.process "
+                    "を通るイベントも配送されなかった"
+                    "（0.64.0 実測: 2件中0件、プロセス自体は"
+                    "終了コード0）。",
+                    "interval_seconds を正の値にする。timer "
+                    "が不要なら timers 自体を削除する。",
+                    VECTOR_LUA_0530 + "（timers）／"
+                    + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+            elif secs >= 2592000:
+                sev = "medium" if secs >= 31536000 else "low"
+                f.append(Finding(
+                    "V171", sev,
+                    "lua timer interval_seconds が極端に長く"
+                    "事実上発火しない",
+                    f"interval_seconds={secs:g}秒"
+                    f"（約{secs / 86400:g}日）。validate は"
+                    "通り process イベントは配送されるが、"
+                    "timer は事実上発火しない（0.64.0 実測: "
+                    "31536000秒で tick なし）。集計 flush など"
+                    "timer が唯一の emit 経路なら、結果は"
+                    "一切出ない。ミリ秒との単位取り違えが典型。",
+                    "秒単位で意図した間隔か確認する。日次・"
+                    "週次集計など意図的なら理由を記録して"
+                    "抑制する。",
+                    VECTOR_LUA_0530 + "（timers）／"
+                    + OWN_MEASUREMENT_0530,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f255_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    unknown = [c for c in comps if c.kind == "unknown_section"]
+    if not unknown:
+        return f
+    # A streams_file consists solely of [STREAM_TASK] sections;
+    # auditing that file on its own is not a dead section.
+    has_pipeline = any(
+        c.kind in ("service", "input", "output", "filter",
+                   "parser", "multiline_parser", "custom")
+        for c in comps)
+    for c in unknown:
+        section = (c.get("section") or "").upper()
+        if section == "STREAM_TASK" and not has_pipeline:
+            continue
+        if section == "STREAM_TASK":
+            detail = (
+                "[STREAM_TASK] をメイン設定に書いても "
+                "Fluent Bit 5.2.2 は unknown configuration "
+                "section として警告のみで無視し、--dry-run "
+                "も成功する（実測: 集計ストリームは作られず"
+                "宛先 Match へ0件）。stream task は "
+                "streams_file 側に書く形式で、そちらでは"
+                "タグ未指定の CREATE STREAM でもストリーム名"
+                "が既定タグになり配送される（実測）。")
+            fix = ("[STREAM_TASK] を streams_file へ移し、"
+                   "[SERVICE] に Streams_File を指定する。")
+        else:
+            detail = (
+                f"[{section}] は Fluent Bit の既知セクション"
+                "（SERVICE / INPUT / OUTPUT / FILTER / "
+                "PARSER / MULTILINE_PARSER / CUSTOM）になく、"
+                "5.2.2 は unknown configuration section と"
+                "警告するだけで無視し、--dry-run も成功する"
+                "（実測: [OUTPT] では出力自体が存在せず0件"
+                "配送）。セクション名のタイプミスが典型。")
+            fix = ("セクション名を既知の名前に直す。不要な"
+                   "セクションなら削除して死に設定を残さない。")
+        f.append(Finding(
+            "F255", "high",
+            f"未知の classic セクション [{section}] が"
+            "無視される",
+            detail, fix,
+            FLUENT_CLASSIC_0530 + "／" + FLUENT_STREAMS_0530
+            + "／" + OWN_MEASUREMENT_0530,
+            FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -15568,6 +15814,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f236_f243_findings(comps))
     f.extend(_f244_f250_findings(comps))
     f.extend(_f251_f253_findings(comps))
+    f.extend(_f255_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

@@ -10,10 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V170 and Fluent Bit rules F114-F254
+- Vector rules V066-V171 and Fluent Bit rules F114-F255
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 424 rules total, 734 tests). The
+  binaries unless noted; 426 rules total, 742 tests). The
   batches below are newest first.
+
+- V171 / F255 (426 rules): lua timer
+  interval_seconds=0 passes validate but panics and aborts
+  the task at runtime, stopping even process-hook events
+  (high, measured); intervals of 30+ days effectively
+  never fire (low, 1+ year medium). Fluent Bit: an unknown
+  classic section -- a typo such as [OUTPT], or
+  [STREAM_TASK] written in the main config instead of a
+  streams_file -- only warns and is ignored while
+  --dry-run succeeds (high, measured). A tag-less
+  CREATE STREAM in a streams_file defaults its tag to the
+  stream name (measured), so it is not flagged. V061/V066
+  now also catch constant-false forms beyond the literal
+  (!true, (false), false || false, 1 == 2; measured 0/2
+  delivered). Multiple lua timers no longer draw a
+  duplicate-key false positive.
 
 - V170 / F254 (424 rules): lua hook/timer name
   references undefined in `source` (typo or
