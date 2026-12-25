@@ -10,10 +10,25 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V163 and Fluent Bit rules F114-F250
+- Vector rules V066-V168 and Fluent Bit rules F114-F253
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 413 rules total, 715 tests). The
+  binaries unless noted; 421 rules total, 724 tests). The
   batches below are newest first.
+
+- V164-V168 / F251-F253 (421 rules): unauthenticated Vector
+  api bound to a non-loopback address (high, measured),
+  removed api.playground / api.graphql keys reject startup
+  (medium, measured), tiny visibility_timeout_secs
+  redelivers mid-processing (medium/low), memory
+  enrichment flush_interval >= ttl is never readable
+  (medium), datadog_agent multiple_outputs unconsumed
+  ports discarded (medium), all measured. Fluent Bit:
+  content_modifier unknown action / extract without
+  pattern passes --dry-run but fails real startup
+  (medium, measured), hot_reload thread safety disabled
+  (low), processor signal type differing from the input
+  never runs (medium, measured). Top-level api and
+  enrichment_tables are now parsed as components.
 
 - V163 / F244-F250 (413 rules): aws_sqs delete_message=false
   redelivers processed messages (medium, measured). Signal-type

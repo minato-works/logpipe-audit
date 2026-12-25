@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 415)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 423)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 415)
+        self.assertEqual(len(KNOWN_RULES), 423)
 
 
 
@@ -10374,5 +10374,155 @@ class Session20261225_2030RulesTest(unittest.TestCase):
         for rule in ("V163", "F244", "F245", "F246", "F247",
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
-        # 413 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 415)
+        # 421 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 423)
+
+class Session20261226_0030RulesTest(unittest.TestCase):
+    """V164-V168/F251-F253 measured 2026-12-26 00:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    _SINK = ("sources:\n  in:\n    type: demo_logs\n"
+             "    format: json\nsinks:\n  out:\n"
+             "    type: console\n    inputs: [in]\n"
+             "    encoding:\n      codec: json\n")
+
+    def test_v164_api_public(self):
+        base = ("api:\n  enabled: true\n"
+                "  address: 0.0.0.0:8686\n" + self._SINK)
+        self.assertEqual(self._sev(self._vec(base), "V164"),
+                         ["high"])
+        loop = base.replace("0.0.0.0", "127.0.0.1")
+        self.assertEqual(self._sev(self._vec(loop), "V164"),
+                         [])
+        off = base.replace("enabled: true",
+                           "enabled: false")
+        self.assertEqual(self._sev(self._vec(off), "V164"),
+                         [])
+
+    def test_v165_api_legacy(self):
+        base = ("api:\n  enabled: true\n"
+                "  playground: true\n" + self._SINK)
+        self.assertEqual(self._sev(self._vec(base), "V165"),
+                         ["medium"])
+        self.assertEqual(
+            self._sev(self._vec(self._SINK), "V165"), [])
+
+    def test_v166_visibility(self):
+        base = ("sources:\n  in:\n    type: aws_sqs\n"
+                "    queue_url: https://example/q\n"
+                "    visibility_timeout_secs: 0\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [in]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V166"),
+                         ["medium"])
+        ok = base.replace("visibility_timeout_secs: 0",
+                          "visibility_timeout_secs: 300")
+        self.assertEqual(self._sev(self._vec(ok), "V166"),
+                         [])
+
+    def test_v167_enrichment_flush_ttl(self):
+        base = ("enrichment_tables:\n  t:\n"
+                "    type: memory\n    ttl: 5\n"
+                "    flush_interval: 60\n" + self._SINK)
+        self.assertEqual(self._sev(self._vec(base), "V167"),
+                         ["medium"])
+        ok = base.replace("flush_interval: 60",
+                          "flush_interval: 1")
+        self.assertEqual(self._sev(self._vec(ok), "V167"),
+                         [])
+
+    def test_v168_dd_multiple_outputs(self):
+        base = ("sources:\n  dd:\n"
+                "    type: datadog_agent\n"
+                "    address: 127.0.0.1:8282\n"
+                "    multiple_outputs: true\n"
+                "sinks:\n  out:\n    type: console\n"
+                "    inputs: [dd.logs]\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._vec(base), "V168"),
+                         ["medium"])
+        ok = base.replace(
+            "multiple_outputs: true",
+            "multiple_outputs: true\n"
+            "    enabled_data_types: [logs]")
+        self.assertEqual(self._sev(self._vec(ok), "V168"),
+                         [])
+
+    def _fb_yaml(self, text):
+        _, findings = audit(text)
+        return findings
+
+    def test_f251_content_modifier_action(self):
+        base = ("service:\n  flush: 1\npipeline:\n"
+                "  inputs:\n    - name: dummy\n"
+                "      dummy: '{\"a\": 1}'\n"
+                "      rate: 1\n      tag: app.log\n"
+                "      processors:\n        logs:\n"
+                "          - name: content_modifier\n"
+                "            action: update\n"
+                "            key: a\n"
+                "  outputs:\n    - name: stdout\n"
+                "      match: '*'\n")
+        self.assertEqual(
+            self._sev(self._fb_yaml(base), "F251"),
+            ["medium"])
+        ok = base.replace("action: update",
+                          "action: delete")
+        self.assertEqual(
+            self._sev(self._fb_yaml(ok), "F251"), [])
+        extract = base.replace("action: update",
+                               "action: extract")
+        self.assertEqual(
+            self._sev(self._fb_yaml(extract), "F251"),
+            ["medium"])
+
+    def test_f252_hot_reload_safety(self):
+        base = ("service:\n  flush: 1\n"
+                "  hot_reload: on\n"
+                "  hot_reload.ensure_thread_safety: off\n"
+                "pipeline:\n  inputs:\n"
+                "    - name: dummy\n"
+                "      dummy: '{\"a\": 1}'\n"
+                "      rate: 1\n      tag: app.log\n"
+                "  outputs:\n    - name: stdout\n"
+                "      match: '*'\n")
+        self.assertEqual(
+            self._sev(self._fb_yaml(base), "F252"),
+            ["low"])
+        ok = base.replace(
+            "  hot_reload.ensure_thread_safety: off\n", "")
+        self.assertEqual(
+            self._sev(self._fb_yaml(ok), "F252"), [])
+
+    def test_f253_processor_signal(self):
+        base = ("service:\n  flush: 1\npipeline:\n"
+                "  inputs:\n    - name: dummy\n"
+                "      dummy: '{\"a\": 1}'\n"
+                "      rate: 1\n      tag: app.log\n"
+                "      processors:\n        metrics:\n"
+                "          - name: metrics_selector\n"
+                "            metric_name: '*'\n"
+                "  outputs:\n    - name: stdout\n"
+                "      match: '*'\n")
+        self.assertEqual(
+            self._sev(self._fb_yaml(base), "F253"),
+            ["medium"])
+        ok = base.replace("processors:\n        metrics:",
+                          "processors:\n        logs:")
+        self.assertEqual(
+            self._sev(self._fb_yaml(ok), "F253"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V164", "V165", "V166", "V167",
+                     "V168", "F251", "F252", "F253"):
+            self.assertIn(rule, KNOWN_RULES)
+        # 421 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 423)

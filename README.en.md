@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (413 + G001/G002)
+## Rules (421 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -584,7 +584,12 @@ V159 mqtt source without client_id gets a random id, orphaning the session on re
 V160 nats source without JetStream loses messages while down (low; official docs + measured) /
 V161 internal_metrics without emit_incremental into datadog_metrics drops each series' first value (low; official docs + measured) /
 V162 exec source streaming never restarts an exited command, that input silently stops (low; official docs + measured) /
-V163 aws_sqs delete_message=false redelivers processed messages forever (medium; official docs + measured)
+V163 aws_sqs delete_message=false redelivers processed messages forever (medium; official docs + measured) /
+V164 unauthenticated api bound to a non-loopback address (high; official docs + measured) /
+V165 removed api.playground / api.graphql keys reject startup (medium; official docs + measured) /
+V166 tiny visibility_timeout_secs redelivers mid-processing (medium/low; official docs + measured) /
+V167 memory enrichment flush_interval >= ttl is never readable (medium; official docs + measured) /
+V168 datadog_agent multiple_outputs unconsumed ports discarded (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1148,7 +1153,10 @@ F246 record_modifier allowlist_key plus remove_key drops the whole record (high;
 F247 lua / wasm filter missing required keys fails startup (medium; official docs + measured) /
 F248 health_check on but http_server off opens no health endpoint (low; official docs + measured) /
 F249 grep Logical_Op with Regex and Exclude behaves unlike the manual (low; official docs + measured) /
-F250 rewrite_tag new tag re-matching its own Match is rejected as a cycle (medium/low; official docs + measured)
+F250 rewrite_tag new tag re-matching its own Match is rejected as a cycle (medium/low; official docs + measured) /
+F251 content_modifier unknown action / extract without pattern fails real startup (medium; official docs + measured) /
+F252 hot_reload thread safety disabled (low; official docs + measured) /
+F253 processor signal type differs from the input and never runs (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

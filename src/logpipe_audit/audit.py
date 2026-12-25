@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 164)]
-    + [f"F{i:03d}" for i in range(1, 251)]
+    [f"V{i:03d}" for i in range(1, 169)]
+    + [f"F{i:03d}" for i in range(1, 254)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -814,7 +814,8 @@ def _vector_components_from_mapping(data: dict):
         return None
     comps = []
     for section, kind in (("sources", "source"), ("transforms", "transform"),
-                          ("sinks", "sink")):
+                          ("sinks", "sink"),
+                          ("enrichment_tables", "enrichment_table")):
         table = data.get(section)
         if isinstance(table, dict):
             for name, body in table.items():
@@ -822,6 +823,9 @@ def _vector_components_from_mapping(data: dict):
                                        _flatten(body if isinstance(body, dict) else {})))
     if not any(c.kind in ("sink", "transform") for c in comps):
         return None
+    api = data.get("api")
+    if isinstance(api, dict):
+        comps.append(Component("api", "api", _flatten(api)))
     ack = data.get("acknowledgements")
     # acknowledgements = true/false (bool shorthand): Vector 0.64.0
     # rejects both at load time (measured; V011). global_ack keeps the
@@ -944,7 +948,8 @@ def _vector_components_fallback(text: str):
         label = f"{section}.{name}"
         if label not in comps:
             kind = {"sources": "source", "transforms": "transform",
-                    "sinks": "sink"}[section]
+                    "sinks": "sink",
+                    "enrichment_tables": "enrichment_table"}[section]
             comps[label] = Component(kind, label, {})
         return comps[label]
 
@@ -960,7 +965,7 @@ def _vector_components_fallback(text: str):
         # TOML array-of-tables header: [[sinks.out.buffer]] (buffer
         # topology stages; repeating the header is the point, not a
         # duplicate definition).
-        m = re.match(r"\[\[\s*(sources|transforms|sinks)\.([^\].]+)((?:\.[^\]]+)?)\s*\]\]", stripped)
+        m = re.match(r"\[\[\s*(sources|transforms|sinks|enrichment_tables)\.([^\].]+)((?:\.[^\]]+)?)\s*\]\]", stripped)
         if m:
             current = get_comp(m.group(1), m.group(2).strip("\"'"))
             base_prefix = m.group(3).lstrip(".").lower()
@@ -973,7 +978,7 @@ def _vector_components_fallback(text: str):
             yaml_section = None
             continue
         # TOML section header: [sinks.out.buffer]
-        m = re.match(r"\[\s*(sources|transforms|sinks)\.([^\].]+)((?:\.[^\]]+)?)\s*\]", stripped)
+        m = re.match(r"\[\s*(sources|transforms|sinks|enrichment_tables)\.([^\].]+)((?:\.[^\]]+)?)\s*\]", stripped)
         if m:
             current = get_comp(m.group(1), m.group(2).strip("\"'"))
             prefix = m.group(3).lstrip(".").lower()
@@ -991,6 +996,11 @@ def _vector_components_fallback(text: str):
         if re.match(r"\[\s*acknowledgements\s*\]", stripped):
             current, prefix = None, "acknowledgements"
             continue
+        if re.match(r"\[\s*api\s*\]", stripped):
+            current = comps.setdefault(
+                "api", Component("api", "api", {}))
+            prefix, yaml_section = "", None
+            continue
         if stripped.startswith("["):
             current, prefix, yaml_section = None, "", None
             continue
@@ -1001,10 +1011,17 @@ def _vector_components_fallback(text: str):
                 global_ack = True
             continue
         # YAML top-level section
-        m = re.match(r"(sources|transforms|sinks|acknowledgements)\s*:\s*(#.*)?$", stripped)
+        m = re.match(r"(sources|transforms|sinks|acknowledgements|enrichment_tables|api)\s*:\s*(#.*)?$", stripped)
         if m and not line[:1].isspace():
             yaml_section = m.group(1)
             current, yaml_stack = None, []
+            continue
+        m = re.match(r"api\s*:\s*(\{.*\})\s*$", stripped)
+        if m and not line[:1].isspace():
+            comp = comps.setdefault(
+                "api", Component("api", "api", {}))
+            for k, v in _parse_inline_table(m.group(1)).items():
+                comp.props[k] = v
             continue
         if yaml_section:
             indent = len(line) - len(line.lstrip())
@@ -1128,6 +1145,12 @@ def _vector_components_fallback(text: str):
             if yaml_section == "acknowledgements":
                 if key == "enabled" and _truthy(value):
                     global_ack = True
+                continue
+            if yaml_section == "api":
+                comp = comps.setdefault(
+                    "api", Component("api", "api", {}))
+                if value:
+                    comp.props[key] = _strip_quotes(value)
                 continue
             if indent <= 2 and current is None or (indent <= 2 and (value == ""
                                                    or value.startswith(("*", "{")))
@@ -1463,6 +1486,7 @@ def _parse_fluent_yaml(text: str):
     item_indent = None          # indent of `- ` items in this section
     merged: dict = {}           # id(comp) -> props from `<<:` merges
     proc_entry = None           # current _processors entry being built
+    proc_signal = ""            # logs|metrics|traces under processors:
     routes_indent = None        # indent of an input's `routes:` key
     route_signal = None         # logs | any | metrics | traces
     route_entry = None          # [signal, name, cond, default, rules, [to]]
@@ -1717,12 +1741,20 @@ def _parse_fluent_yaml(text: str):
             # Nested block (processors:, condition:, ...): never a
             # component, never overwrites the owner's props. Record
             # processor entries for rules that need them.
-            if is_item and key == "name" and value and \
+            if (not is_item and not value and key in
+                    ("logs", "metrics", "traces")):
+                proc_signal = key
+            elif is_item and key == "name" and value and \
                     current.kind in ("input", "output", "filter"):
                 proc_entry = [value]
                 prev = current.props.get("_processors", "")
                 current.props["_processors"] = (
                     prev + ";" if prev else "") + value
+                prev_sig = current.props.get(
+                    "_processor_signals", "")
+                current.props["_processor_signals"] = (
+                    prev_sig + ";" if prev_sig else "") \
+                    + proc_signal + ":" + value
             elif proc_entry is not None and value:
                 current.props["_processors"] += f"|{key}={value}"
                 if proc_entry[0].lower() == "modify" and \
@@ -6010,6 +6042,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
+    f.extend(_v164_v168_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -14987,6 +15020,336 @@ def _f244_f250_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-26 00:30 session rules (V164-V168) ---
+# Measured on Vector 0.64.0, local only: api.enabled with
+# address 0.0.0.0:18686 validates and /health answers 200
+# with no credentials; schema default address is
+# 127.0.0.1:8686 and the schema itself warns the API has
+# no authentication. api.playground / api.graphql are
+# unknown fields (validate exit 78, expected enabled or
+# address) -- the GraphQL API was removed in 0.55.
+# aws_sqs visibility_timeout_secs=0 validates (schema
+# default 300, minimum 0). memory enrichment ttl=5 with
+# flush_interval=60 validates; schema ttl default 600,
+# flush_interval makes writes visible only at that
+# interval (default immediate), reload_behavior default
+# clear-state. datadog_agent multiple_outputs=true with
+# only .logs consumed validates with "has no consumers"
+# warnings for metrics/traces/llmobs.
+OWN_MEASUREMENT_0030_V = ("自社実測（2026-12-26、Vector 0.64.0 "
+                          "validate／generate-schema／実起動）")
+VECTOR_API_0030 = ("https://vector.dev/docs/reference/"
+                   "configuration/api/")
+VECTOR_SQS_0030 = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/aws_sqs/")
+VECTOR_ENRICH_0030 = ("https://vector.dev/docs/reference/"
+                      "configuration/enrichment-tables/memory/")
+VECTOR_DD_0030 = ("https://vector.dev/docs/reference/"
+                  "configuration/sources/datadog_agent/")
+
+
+def _v164_v168_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind == "api":
+            legacy = [k for k in ("playground", "graphql")
+                      if k in c.props]
+            if legacy:
+                f.append(Finding(
+                    "V165", "medium",
+                    "api." + " / api.".join(legacy)
+                    + " は削除済み項目で起動が拒否される",
+                    "api." + ", api.".join(legacy)
+                    + " がある。GraphQL API は 0.55 で削除"
+                    "され、0.64.0 実測では validate が "
+                    "unknown field（expected enabled or "
+                    "address）で終了コード78となり、"
+                    "パイプライン全体が起動しない。"
+                    "リロード時は旧設定のまま動き続け、"
+                    "変更が反映されない形で静かに残る。",
+                    "api.playground / api.graphql を削除する"
+                    "（api は enabled と address のみ）。",
+                    VECTOR_API_0030 + "／"
+                    + OWN_MEASUREMENT_0030_V,
+                    "Vector 0.55-0.64（実測）", c.label))
+            address = (c.get("address") or "").strip() \
+                .strip("\"'")
+            host = address.rsplit(":", 1)[0].strip("[]") \
+                if address else ""
+            loopback = host in ("127.0.0.1", "::1",
+                                "localhost")
+            if _truthy(c.get("enabled") or "") \
+                    and address and not loopback \
+                    and not _is_placeholder(address):
+                f.append(Finding(
+                    "V164", "high",
+                    "api が無認証のまま非ループバックに"
+                    "公開されている",
+                    f"api.enabled=true、address={address}。"
+                    "Vector API には認証がなく（schema "
+                    "自体が警告、既定は 127.0.0.1:8686）、"
+                    "0.64.0 実測では 0.0.0.0 bind で "
+                    "/health が認証なしに 200 を返した。"
+                    "到達できる第三者は tap 相当で通過中"
+                    "ログ本文を読める。",
+                    "address を 127.0.0.1 に戻すか、到達"
+                    "範囲をネットワーク側で隔離したうえで"
+                    "理由を記録して抑制する。コンテナ外"
+                    "公開が要る場合も公開範囲を最小にする。",
+                    VECTOR_API_0030 + "（enabled / address）／"
+                    + OWN_MEASUREMENT_0030_V,
+                    VECTOR_APPLIES, c.label))
+        ctype = (c.get("type") or "").strip().strip("\"'") \
+            .lower()
+        if c.kind == "source" and ctype in ("aws_sqs",
+                                            "aws_s3"):
+            raw = c.get("visibility_timeout_secs",
+                        "sqs.visibility_timeout_secs")
+            secs = _to_float(raw)
+            if secs is not None and secs <= 30 \
+                    and not _is_placeholder(raw):
+                f.append(Finding(
+                    "V166",
+                    "medium" if secs == 0 else "low",
+                    "visibility_timeout_secs が極小で"
+                    "処理中に再配信される",
+                    f"visibility_timeout_secs={secs:g}秒"
+                    "（既定300秒、0.64.0 schema 実測。"
+                    "0 でも validate は通る）。ack（削除）"
+                    "前に可視性が切れると同じメッセージが"
+                    "再配信されて下流で重複し、受信回数"
+                    "上限で DLQ へ移ればパイプラインから"
+                    "静かに消える。下流 batch / 再試行の"
+                    "最悪時間より短いと常態化する。",
+                    "visibility_timeout_secs を下流の"
+                    "batch.timeout_secs＋再試行最悪時間"
+                    "より長くする（通常は既定300秒以上）。",
+                    VECTOR_SQS_0030
+                    + "（visibility_timeout_secs）／"
+                    + OWN_MEASUREMENT_0030_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "enrichment_table" \
+                and ctype == "memory":
+            ttl = _to_float(c.get("ttl"))
+            flush = _to_float(c.get("flush_interval"))
+            if ttl is not None and flush is not None \
+                    and flush >= ttl and ttl > 0:
+                f.append(Finding(
+                    "V167", "medium",
+                    "memory enrichment の flush_interval "
+                    "が ttl 以上で書き込みが参照できない",
+                    f"ttl={ttl:g}秒、flush_interval="
+                    f"{flush:g}秒。flush_interval は書き"
+                    "込みが参照可能になる間隔（既定は即時、"
+                    "0.64.0 schema 実測）で、ttl（既定600秒）"
+                    "以上だと可視化前に失効し、enrichment "
+                    "参照が常にミスになる。validate は通る"
+                    "（実測）。後段 filter がミスで落とす"
+                    "構成ではログが静かに欠ける。",
+                    "flush_interval を ttl より十分短く"
+                    "するか外す（既定は即時可視化）。",
+                    VECTOR_ENRICH_0030
+                    + "（ttl / flush_interval）／"
+                    + OWN_MEASUREMENT_0030_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "datadog_agent" \
+                and _truthy(c.get("multiple_outputs")
+                            or ""):
+            name = c.label.split(".", 1)[-1]
+            consumed = set()
+            for other in comps:
+                if other.kind in ("transform", "sink"):
+                    for inp in _vector_inputs(other) or []:
+                        inp = inp.strip().strip("\"'[]")
+                        if inp == name:
+                            consumed.update(
+                                ("logs", "metrics",
+                                 "traces", "llmobs"))
+                        elif inp.startswith(name + "."):
+                            consumed.add(
+                                inp[len(name) + 1:])
+            enabled_raw = c.get("enabled_data_types")
+            enabled = [x.lower() for x in
+                       _split_list_prop(enabled_raw)] \
+                if enabled_raw else ["logs", "metrics",
+                                     "traces", "llmobs"]
+            disabled = [t for t in ("logs", "metrics",
+                                    "traces", "llmobs",
+                                    "apm_stats")
+                        if _truthy(c.get("disable_" + t)
+                                   or "")]
+            effective = [t for t in enabled
+                         if t not in disabled]
+            missing = [t for t in effective
+                       if t not in consumed]
+            if missing and consumed:
+                f.append(Finding(
+                    "V168", "medium",
+                    "datadog_agent multiple_outputs の"
+                    "一部出力が未接続で破棄される",
+                    "multiple_outputs=true で有効な型 "
+                    + ", ".join(effective)
+                    + " のうち " + ", ".join(missing)
+                    + " を消費する transform / sink が"
+                    "ない。0.64.0 実測では validate は "
+                    "has no consumers の警告付きで通り、"
+                    "未接続ポートのイベントは静かに捨て"
+                    "られる。",
+                    "未接続の型も接続するか、"
+                    "enabled_data_types で受け付け自体を"
+                    "止めて意図を明示する。",
+                    VECTOR_DD_0030
+                    + "（multiple_outputs）／"
+                    + OWN_MEASUREMENT_0030_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-26 00:30 session rules (F251-F253) ---
+# Measured on Fluent Bit 5.2.2, local only:
+# content_modifier action update/bogus passes --dry-run
+# but real startup exits 255 (unknown action); valid
+# actions measured: insert, upsert, delete, rename
+# (value=new key), hash, extract (pattern required --
+# without it startup exits 255). A metrics-signal
+# processor on a dummy log input ran as a no-op (records
+# delivered unchanged, no warning). hot_reload on with
+# hot_reload.ensure_thread_safety off passes --dry-run
+# and runs; the official service section warns disabling
+# thread safety can cause instability. Rejected:
+# streams_file SELECT shapes (stream processor init
+# failed on both syntaxes tried here, syntax unverified),
+# content_modifier insert on existing key (static audit
+# cannot know key presence), service grace (F018 covers).
+OWN_MEASUREMENT_0030_F = ("自社実測（2026-12-26、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_CM_0030 = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/processors/content-modifier")
+FLUENT_PROC_0030 = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/processors")
+FLUENT_SVC_0030 = ("https://docs.fluentbit.io/manual/"
+                   "administration/configuring-fluent-bit/"
+                   "yaml/service-section")
+_CM_ACTIONS_0030 = frozenset({
+    "insert", "upsert", "delete", "rename", "hash",
+    "extract"})
+_METRIC_INPUTS_0030 = frozenset({
+    "cpu", "mem", "disk", "netif", "thermal",
+    "node_exporter_metrics", "prometheus_scrape",
+    "fluentbit_metrics", "process_exporter_metrics"})
+
+
+def _f251_f253_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            parts = [x for x in entry.split("|") if x]
+            if not parts:
+                continue
+            pname = parts[0].strip().lower()
+            if pname != "content_modifier":
+                continue
+            kv = {}
+            for part in parts[1:]:
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    kv.setdefault(k.strip().lower(),
+                                  v.strip())
+            action = kv.get("action", "").lower()
+            if action and action not in _CM_ACTIONS_0030 \
+                    and not _is_placeholder(action):
+                f.append(Finding(
+                    "F251", "medium",
+                    "content_modifier の未知 action で"
+                    "実起動が失敗する",
+                    f"action={action} は有効な action"
+                    "（insert / upsert / delete / rename / "
+                    "hash / extract、5.2.2 実測）にない。"
+                    "--dry-run は通るが実起動は unknown "
+                    "action で終了コード255となり、"
+                    "パイプライン全体が止まる。",
+                    "action を有効な値に直す（上書きは "
+                    "upsert、キー名変更は rename＋value）。",
+                    FLUENT_CM_0030 + "（action）／"
+                    + OWN_MEASUREMENT_0030_F,
+                    FLUENT_APPLIES, c.label))
+            elif action == "extract" \
+                    and not kv.get("pattern"):
+                f.append(Finding(
+                    "F251", "medium",
+                    "content_modifier extract に pattern "
+                    "がなく実起動が失敗する",
+                    "action=extract だが pattern がない。"
+                    "5.2.2 実測では --dry-run は通るが"
+                    "実起動は pattern required で終了"
+                    "コード255となり、パイプライン全体"
+                    "が止まる。",
+                    "extract には正規表現 pattern を明示"
+                    "する。",
+                    FLUENT_CM_0030 + "（extract / pattern）／"
+                    + OWN_MEASUREMENT_0030_F,
+                    FLUENT_APPLIES, c.label))
+        # F253: processor signal vs input signal mismatch.
+        if c.kind == "input":
+            iname = (c.get("name") or "").strip().lower()
+            for entry in (c.props.get("_processor_signals")
+                          or "").split(";"):
+                if ":" not in entry:
+                    continue
+                signal, pname = entry.split(":", 1)
+                signal = signal.strip().lower()
+                pname = pname.strip()
+                mismatch = (
+                    (signal == "metrics"
+                     and iname in _LOG_INPUTS_2330)
+                    or (signal == "logs"
+                        and iname in _METRIC_INPUTS_0030))
+                if mismatch:
+                    f.append(Finding(
+                        "F253", "medium",
+                        "processor の信号種別が入力と違い"
+                        "一切実行されない",
+                        f"{iname} 入力に {signal} 信号の "
+                        f"{pname} processor が付いている。"
+                        "入力の信号種別と違う processor は"
+                        "実行されず、変換・削除・付与が"
+                        "効かないまま配送される（5.2.2 "
+                        "実測: dummy ログ入力＋metrics "
+                        "processor は無警告で素通り）。",
+                        "processor を入力の信号種別"
+                        "（logs / metrics / traces）の下へ"
+                        "移す。",
+                        FLUENT_PROC_0030 + "／"
+                        + OWN_MEASUREMENT_0030_F,
+                        FLUENT_APPLIES, c.label))
+                    break
+        if c.kind == "service" and _truthy(
+                c.get("hot_reload") or ""):
+            safety = (c.get("hot_reload.ensure_thread_safety")
+                      or "").strip().lower()
+            if safety in ("off", "false", "no"):
+                f.append(Finding(
+                    "F252", "low",
+                    "hot_reload の thread safety が無効化"
+                    "されている",
+                    "hot_reload 有効で "
+                    "hot_reload.ensure_thread_safety=off。"
+                    "公式は thread safety 無効化が不安定化"
+                    "を招き得ると警告する。5.2.2 実測では "
+                    "--dry-run は通り通常起動もするが、"
+                    "reload 時のクラッシュでその間のログが"
+                    "欠けうる。",
+                    "ensure_thread_safety を外す（既定 "
+                    "on）か、無効化の理由と reload 時の"
+                    "欠落許容を記録して抑制する。",
+                    FLUENT_SVC_0030
+                    + "（hot_reload.ensure_thread_safety）／"
+                    + OWN_MEASUREMENT_0030_F,
+                    FLUENT_APPLIES, c.label))
+    return f
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -15036,6 +15399,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f230_f235_findings(comps))
     f.extend(_f236_f243_findings(comps))
     f.extend(_f244_f250_findings(comps))
+    f.extend(_f251_f253_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
