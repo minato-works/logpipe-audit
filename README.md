@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（421件＋G001/G002）
+## ルール（422件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -476,7 +476,8 @@ V164 api 無認証の非ループバック公開（high。公式＋実測） /
 V165 api.playground / api.graphql 削除済み項目で起動拒否（medium。公式＋実測） /
 V166 visibility_timeout_secs 極小で処理中に再配信（medium/low。公式＋実測） /
 V167 memory enrichment flush_interval が ttl 以上で参照不能（medium。公式＋実測） /
-V168 datadog_agent multiple_outputs 未接続ポート破棄（medium。公式＋実測）
+V168 datadog_agent multiple_outputs 未接続ポート破棄（medium。公式＋実測） /
+V169 memory enrichment ttl=0 / max_byte_size=0 で保持不能（medium。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で

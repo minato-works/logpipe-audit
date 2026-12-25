@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (421 + G001/G002)
+## Rules (422 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -596,7 +596,8 @@ V164 unauthenticated api bound to a non-loopback address (high; official docs + 
 V165 removed api.playground / api.graphql keys reject startup (medium; official docs + measured) /
 V166 tiny visibility_timeout_secs redelivers mid-processing (medium/low; official docs + measured) /
 V167 memory enrichment flush_interval >= ttl is never readable (medium; official docs + measured) /
-V168 datadog_agent multiple_outputs unconsumed ports discarded (medium; official docs + measured)
+V168 datadog_agent multiple_outputs unconsumed ports discarded (medium; official docs + measured) /
+V169 memory enrichment ttl=0 / max_byte_size=0 retains nothing (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`

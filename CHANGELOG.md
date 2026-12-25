@@ -10,10 +10,18 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V168 and Fluent Bit rules F114-F253
+- Vector rules V066-V169 and Fluent Bit rules F114-F253
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 421 rules total, 726 tests). The
+  binaries unless noted; 422 rules total, 729 tests). The
   batches below are newest first.
+
+- V169 (422 rules): memory enrichment ttl=0 /
+  max_byte_size=0 retains nothing (medium; schema text +
+  validate acceptance measured on 0.64.0). Real-config
+  corpus false-positive checks (storage.inherit, wildcard
+  inputs, OTLP partial connection, Fluent Bit YAML
+  defaults anchors, env: substitution) confirmed clean
+  and locked in as regression tests.
 
 - V164-V168 / F251-F253 (421 rules): unauthenticated Vector
   api bound to a non-loopback address (high, measured),

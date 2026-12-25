@@ -280,7 +280,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 169)]
+    [f"V{i:03d}" for i in range(1, 170)]
     + [f"F{i:03d}" for i in range(1, 254)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
@@ -6043,6 +6043,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
     f.extend(_v164_v168_findings(comps))
+    f.extend(_v169_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -15204,6 +15205,64 @@ def _v164_v168_findings(comps) -> list[Finding]:
                     + OWN_MEASUREMENT_0030_V,
                     VECTOR_APPLIES, c.label))
     return f
+
+# --- 2026-12-26 02:30 session rule (V169) ---
+# Vector 0.64.0 generate-schema (measured this session): memory
+# enrichment ttl minimum is 0 (default 600) and max_byte_size
+# minimum is 0 (default: no limit); the schema text states every
+# insertion that would exceed max_byte_size is rejected, so
+# max_byte_size=0 rejects all insertions and ttl=0 gives entries
+# zero lifetime. `vector validate` accepts both (exit 0, measured).
+# Runtime insertion visibility could not be confirmed this session
+# (even the ttl=600 control missed), so the rule rests on the
+# schema text + validate acceptance, not a runtime claim.
+OWN_MEASUREMENT_0230_V = ("自社実測（2026-12-26、Vector 0.64.0 "
+                          "generate-schema／validate）")
+VECTOR_ENRICH_0230 = ("https://vector.dev/docs/reference/"
+                      "configuration/enrichment-tables/memory/")
+
+
+def _v169_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        is_memory = (
+            (c.kind == "enrichment_table" and ctype == "memory")
+            or (c.kind == "sink"
+                and ctype == "memory_enrichment_table"))
+        if not is_memory:
+            continue
+        bad = []
+        ttl_raw = c.get("ttl")
+        if _to_float(ttl_raw) == 0 \
+                and not _is_placeholder(ttl_raw):
+            bad.append("ttl=0（既定600秒）でエントリの寿命が"
+                       "ゼロになる")
+        max_raw = c.get("max_byte_size")
+        if _to_float(max_raw) == 0 \
+                and not _is_placeholder(max_raw):
+            bad.append("max_byte_size=0（既定は無制限）で"
+                       "全挿入が拒否される")
+        if bad:
+            f.append(Finding(
+                "V169", "medium",
+                "memory enrichment が ttl=0 / "
+                "max_byte_size=0 で何も保持できない",
+                "、".join(bad) + "。0.64.0 schema 実測では"
+                "どちらも最小値0で validate は通る（終了"
+                "コード0）が、max_byte_size を超える挿入は"
+                "拒否されると schema 自体が明記しており、"
+                "参照は常にミスになる。後段 filter がミスで"
+                "落とす構成ではログが静かに欠ける。",
+                "ttl は想定保持期間（既定600秒）に、"
+                "max_byte_size はエントリ総量より大きく"
+                "設定するか、どちらも外して既定に戻す。",
+                VECTOR_ENRICH_0230
+                + "（ttl / max_byte_size）／"
+                + OWN_MEASUREMENT_0230_V,
+                VECTOR_APPLIES, c.label))
+    return f
+
 
 
 # --- 2026-12-26 00:30 session rules (F251-F253) ---

@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 423)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 424)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 423)
+        self.assertEqual(len(KNOWN_RULES), 424)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 423)
+        self.assertEqual(len(KNOWN_RULES), 424)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10559,7 +10559,77 @@ class Session20261226_0030RulesTest(unittest.TestCase):
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V164", "V165", "V166", "V167",
-                     "V168", "F251", "F252", "F253"):
+                     "V168", "V169", "F251", "F252",
+                     "F253"):
             self.assertIn(rule, KNOWN_RULES)
-        # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 423)
+        # 422 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 424)
+
+    def test_v169_memory_enrichment_degenerate(self):
+        # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
+        # validate on 0.64.0 but can retain nothing (schema).
+        base = ("sources:\n  in: {type: stdin}\n"
+                "sinks:\n  out: {type: console, inputs: [in],"
+                " encoding: {codec: json}}\n"
+                "enrichment_tables:\n  cache:\n"
+                "    type: memory\n    inputs: [in]\n    ")
+        for cfg in ("ttl: 0\n", "max_byte_size: 0\n"):
+            _, findings = audit(base + cfg)
+            self.assertEqual(
+                [f.severity for f in findings
+                 if f.rule == "V169"], ["medium"], cfg)
+        _, findings = audit(base + "ttl: 600\n")
+        self.assertEqual(
+            [f for f in findings if f.rule == "V169"], [])
+
+    def test_fp_corpus_wildcard_inputs_no_v013(self):
+        # Real-config corpus A2: wildcard inputs resolve to
+        # both sources; no unconnected-source finding.
+        _, findings = audit(
+            "sources:\n"
+            "  app_web: {type: demo_logs, format: json,"
+            " interval: 1}\n"
+            "  app_api: {type: demo_logs, format: json,"
+            " interval: 1}\n"
+            "sinks:\n"
+            "  out: {type: console, inputs: [\"app_*\"],"
+            " encoding: {codec: json}}\n")
+        self.assertEqual(
+            [f for f in findings if f.rule == "V013"], [])
+
+    def test_fp_corpus_fb_defaults_anchor_and_env(self):
+        # Real-config corpus B5/B6: Fluent Bit YAML defaults
+        # anchor-merge and env: substitution must be resolved,
+        # so filesystem + retry_limit false is recognised
+        # (F008 fires, the retry-limit finding does not), and
+        # the env contrast value still fires.
+        b5 = ("defaults:\n  durable: &durable\n"
+              "    storage.type: filesystem\n"
+              "    retry_limit: false\n"
+              "service:\n  storage.path: /var/log/flb\n"
+              "pipeline:\n  inputs:\n"
+              "    - name: tail\n      path: /var/log/app.log\n"
+              "      tag: app\n      <<: *durable\n"
+              "  outputs:\n    - name: loki\n"
+              "      match: \"*\"\n"
+              "      host: loki.example.com\n"
+              "      <<: *durable\n")
+        _, findings = audit(b5)
+        rules = [f.rule for f in findings]
+        self.assertIn("F008", rules)
+        self.assertNotIn("F001", rules)
+        b6 = ("env:\n  RETRY: \"false\"\n"
+              "service:\n  storage.path: /var/log/flb\n"
+              "pipeline:\n  inputs:\n"
+              "    - name: tail\n      path: /var/log/app.log\n"
+              "      tag: app\n"
+              "      storage.type: filesystem\n"
+              "  outputs:\n    - name: loki\n"
+              "      match: \"*\"\n"
+              "      host: loki.example.com\n"
+              "      retry_limit: ${RETRY}\n")
+        _, findings = audit(b6)
+        self.assertNotIn("F001", [f.rule for f in findings])
+        _, findings = audit(b6.replace('"false"', '"1"'))
+        self.assertIn("F001", [f.rule for f in findings])
+
