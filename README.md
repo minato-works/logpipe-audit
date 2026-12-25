@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（300件＋G001/G002）
+## ルール（312件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -432,7 +432,13 @@ V120 papertrail process 未設定で vector 誤表示（low。公式） /
 V121 axiom region/url 未設定で既定エンドポイント（low。公式） /
 V122 keep endpoint 未設定で localhost:8080/test 既定（medium。公式） /
 V123 tls.verify_certificate/hostname=false で検証無効（medium。公式） /
-V124 webhdfs endpoint 未設定で 127.0.0.1:9870 既定（medium。公式）
+V124 webhdfs endpoint 未設定で 127.0.0.1:9870 既定（medium。公式） /
+V125 humio endpoint 未設定で cloud.humio.com US 既定（low。公式） /
+V126 elasticsearch bulk.index 未設定で vector-%Y.%m.%d 既定（low。公式） /
+V127 elasticsearch suppress_type_name 未設定で doc_type 送信形（medium。公式） /
+V128 greptimedb_logs dbname 未設定で public 既定（low。公式） /
+V129 pulsar 短縮 topic は public/default 解決（low。公式） /
+V130 loki 展開ラベルキーの lowercase 化既定（low。公式）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -834,7 +840,13 @@ F172 azure_kusto ingestion_mapping_reference 未設定（low。公式） /
 F173 azure Data Collector API サポート終了（medium。Microsoft公式） /
 F174 opentelemetry port 未設定80番／4317でgrpc未有効（low〜medium。公式） /
 F175 azure_blob auto_create_container 既定 true（low。公式） /
-F176 gcs google_service_credentials 未設定でメタデータサーバ ID（low。公式）
+F176 gcs google_service_credentials 未設定でメタデータサーバ ID（low。公式） /
+F177 kafka topics 未設定で fluent-bit トピック既定（medium。公式） /
+F178 loki labels 未設定で job=fluent-bit のみ（low。公式） /
+F179 es index 未設定で fluent-bit 既定（low。公式） /
+F180 tcp format 未設定で msgpack 既定（low。公式） /
+F181 kinesis_streams time_key 未設定で時刻なし（low。公式） /
+F182 s3 region 未設定で us-east-1 既定（low。公式）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

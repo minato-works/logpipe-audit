@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (300 + G001/G002)
+## Rules (312 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -545,7 +545,13 @@ V120 papertrail without `process` defaults to vector (low; official docs) /
 V121 axiom without `region`/`url` uses the default endpoint (low; official docs) /
 V122 keep without `endpoint` defaults to localhost:8080 test (medium; official docs) /
 V123 `tls.verify_certificate`/`verify_hostname=false` disables verification (medium; official docs) /
-V124 webhdfs without `endpoint` defaults to 127.0.0.1:9870 (medium; official docs).
+V124 webhdfs without `endpoint` defaults to 127.0.0.1:9870 (medium; official docs) /
+V125 humio without `endpoint` defaults to cloud.humio.com US (low; official docs) /
+V126 elasticsearch without `bulk.index` defaults to vector-%Y.%m.%d (low; official docs) /
+V127 elasticsearch without `suppress_type_name` sends doc_type (medium; official docs) /
+V128 greptimedb_logs without `dbname` defaults to public (low; official docs) /
+V129 pulsar short topic resolves to public/default (low; official docs) /
+V130 loki expanded label keys lowercased by default (low; official docs).
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1035,7 +1041,13 @@ F172 azure_kusto without `ingestion_mapping_reference` (low; official docs) /
 F173 azure uses the end-of-support Data Collector API (medium; Microsoft) /
 F174 opentelemetry port unset (80) / 4317 without grpc (low-medium; official docs) /
 F175 azure_blob `auto_create_container` defaults true (low; official docs) /
-F176 gcs without `google_service_credentials` falls back to metadata server (low; official docs).
+F176 gcs without `google_service_credentials` falls back to metadata server (low; official docs) /
+F177 kafka without `topics` defaults to fluent-bit topic (medium; official docs) /
+F178 loki without `labels` defaults to job=fluent-bit only (low; official docs) /
+F179 es without `index` defaults to fluent-bit (low; official docs) /
+F180 tcp without `format` defaults to msgpack (low; official docs) /
+F181 kinesis_streams without `time_key` adds no timestamp (low; official docs) /
+F182 s3 without `region` defaults to us-east-1 (low; official docs).
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

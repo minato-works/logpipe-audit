@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 125)]
-    + [f"F{i:03d}" for i in range(1, 177)]
+    [f"V{i:03d}" for i in range(1, 131)]
+    + [f"F{i:03d}" for i in range(1, 183)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -5999,6 +5999,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v107_v112_findings(comps))
     f.extend(_v113_v118_findings(comps))
     f.extend(_v119_v124_findings(comps))
+    f.extend(_v125_v130_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -11913,6 +11914,309 @@ def _f171_f176_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-25 12:30 session rules (V125-V130) ---
+# Measured on Vector 0.64.0 (validate --no-environment +
+# generate-schema defaults):
+# - V125: humio_logs validates without endpoint; schema
+#   default https://cloud.humio.com/ (US cloud; EU /
+#   self-hosted LogScale needs its own endpoint).
+# - V126: elasticsearch validates with endpoints only;
+#   schema bulk.index default vector-%Y.%m.%d, mode bulk.
+# - V127: elasticsearch suppress_type_name default false,
+#   doc_type default _doc; schema notes the type field
+#   was removed in Elasticsearch 8.x.
+# - V128: greptimedb_logs validates without dbname;
+#   schema default public (GreptimeCloud dbname comes
+#   from the instance connection info).
+# - V129: pulsar validates with topic app-logs; Pulsar
+#   resolves short names to persistent://public/default/.
+# - V130: loki validates with labels {"*": ...} expansion
+#   and no expanded_key_case; schema default lowercase.
+OWN_MEASUREMENT_1230_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_HUMIO_LOGS = ("https://vector.dev/docs/reference/"
+                     "configuration/sinks/humio_logs/")
+VECTOR_ES_1230 = ("https://vector.dev/docs/reference/"
+                  "configuration/sinks/elasticsearch/")
+VECTOR_GREPTIME = ("https://vector.dev/docs/reference/"
+                   "configuration/sinks/greptimedb_logs/")
+VECTOR_PULSAR_1230 = ("https://vector.dev/docs/reference/"
+                      "configuration/sinks/pulsar/")
+PULSAR_TOPIC = ("https://pulsar.apache.org/docs/"
+                "concepts-messaging/#topics")
+VECTOR_LOKI_1230 = ("https://vector.dev/docs/reference/"
+                    "configuration/sinks/loki/")
+
+
+def _v125_v130_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "sink":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype in ("humio_logs", "humio_metrics") and \
+                not (c.get("endpoint") or "").strip():
+            f.append(Finding(
+                "V125", "low",
+                ctype + " endpoint 未設定で既定の "
+                "cloud.humio.com（US）へ送られる",
+                "endpoint 未設定。schema 既定は "
+                "https://cloud.humio.com/（US クラウド）。"
+                "EU クラウドや自社 LogScale のトークンでは"
+                "認証エラーか別環境への誤配送でデータが"
+                "見えなくなる。validate は通る"
+                "（0.64.0 実測、humio_logs）。",
+                "利用リージョン／自社クラスタの endpoint "
+                "を明示する。",
+                VECTOR_HUMIO_LOGS + "（endpoint）／"
+                + OWN_MEASUREMENT_1230_V,
+                VECTOR_APPLIES, c.label))
+        if ctype in ("elasticsearch", "opensearch"):
+            mode = (c.get("mode") or "").strip().lower()
+            has_ds = any(k.startswith("data_stream.")
+                         for k in c.props)
+            if mode in ("", "bulk") and not has_ds and \
+                    not (c.get("bulk.index") or "").strip():
+                f.append(Finding(
+                    "V126", "low",
+                    ctype + " bulk.index 未設定で既定 "
+                    "vector-%Y.%m.%d インデックスへ入る",
+                    "bulk.index 未設定（mode は bulk 既定）。"
+                    "schema 既定は vector-%Y.%m.%d で、"
+                    "意図したインデックス／ILM ポリシーでは"
+                    "なく vector-* 日次インデックスに蓄積し、"
+                    "検索・保持ポリシーの対象から外れる。"
+                    "validate は通る（0.64.0 実測）。",
+                    "bulk.index を明示するか、data_stream "
+                    "モードへ切り替える。",
+                    VECTOR_ES_1230 + "（bulk.index）／"
+                    + OWN_MEASUREMENT_1230_V,
+                    VECTOR_APPLIES, c.label))
+            if not _truthy(c.get("suppress_type_name") or ""):
+                f.append(Finding(
+                    "V127", "medium",
+                    ctype + " suppress_type_name 未設定で "
+                    "doc_type=_doc を送る形（ES 8+ で削除済み）",
+                    "suppress_type_name が有効でない"
+                    "（既定 false、doc_type 既定 _doc）。"
+                    "schema 明記: type フィールドは "
+                    "Elasticsearch 7.x で非推奨、8.x で削除。"
+                    "ES 8+ / OpenSearch 2+ 宛では拒否され"
+                    "何もインデックスされない形になる。"
+                    "validate は通る（0.64.0 実測）。",
+                    "suppress_type_name: true を明示する"
+                    "（ES 6 以前宛の場合のみ抑制設定に理由を"
+                    "残す）。",
+                    VECTOR_ES_1230
+                    + "（suppress_type_name）／"
+                    + OWN_MEASUREMENT_1230_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "greptimedb_logs" and \
+                not (c.get("dbname") or "").strip():
+            f.append(Finding(
+                "V128", "low",
+                "greptimedb_logs dbname 未設定で既定 public "
+                "データベースへ入る",
+                "dbname 未設定。schema 既定は public。"
+                "GreptimeCloud では dbname はインスタンスの"
+                "接続情報で決まるため、未設定だと想定外の"
+                "データベースへ書くか書けずに失敗する"
+                "（schema 明記）。validate は通る"
+                "（0.64.0 実測）。",
+                "接続情報の dbname を明示する。public が"
+                "意図通りなら抑制設定に理由を残す。",
+                VECTOR_GREPTIME + "（dbname）／"
+                + OWN_MEASUREMENT_1230_V,
+                VECTOR_APPLIES, c.label))
+        if ctype == "pulsar":
+            topic = (c.get("topic") or "").strip().strip("\"'")
+            if topic and "{{" not in topic and \
+                    "://" not in topic and \
+                    topic.count("/") < 2:
+                f.append(Finding(
+                    "V129", "low",
+                    "pulsar topic 短縮名は "
+                    "persistent://public/default/ 配下に解決"
+                    "される",
+                    "topic=" + topic + " は tenant/namespace "
+                    "を含まない短縮名。Pulsar は "
+                    "persistent://public/default/" + topic
+                    + " に解決するため、本番 namespace の"
+                    "consumer からはログが来ないように見える。"
+                    "validate は通る（0.64.0 実測）。",
+                    "persistent://tenant/namespace/topic "
+                    "形式で明示する。public/default が意図"
+                    "通りなら抑制設定に理由を残す。",
+                    VECTOR_PULSAR_1230 + "（topic）／"
+                    + PULSAR_TOPIC + "／"
+                    + OWN_MEASUREMENT_1230_V,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "loki":
+            case = (c.get("expanded_key_case")
+                    or "").strip().lower()
+            expands = any(
+                k.startswith(("labels.",
+                              "structured_metadata."))
+                and "*" in k.split(".", 1)[1]
+                for k in c.props)
+            if expands and case in ("", "lowercase"):
+                f.append(Finding(
+                    "V130", "low",
+                    "loki 展開ラベルキーが既定 lowercase 化"
+                    "される（expanded_key_case 未設定）",
+                    "labels / structured_metadata の * 展開"
+                    "があり、expanded_key_case "
+                    + ("未設定（既定 lowercase）"
+                       if not case else "lowercase")
+                    + "。展開されたキー名は小文字化され、"
+                    "大文字を含む元フィールド（例 HostName）"
+                    "は hostname になり、クエリ側の想定と"
+                    "ずれて検索で見つからなくなる。validate "
+                    "は通る（0.64.0 実測）。",
+                    "元の大文字小文字を保つなら "
+                    "expanded_key_case: exact を明示する。",
+                    VECTOR_LOKI_1230
+                    + "（expanded_key_case）／"
+                    + OWN_MEASUREMENT_1230_V,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 12:30 session rules (F177-F182) ---
+# Measured on Fluent Bit 5.2.2 (--dry-run + plugin help);
+# defaults from official docs / help:
+# - F177: kafka passes --dry-run without topics; official
+#   docs: topics defaults to fluent-bit.
+# - F178: loki passes --dry-run without labels; help:
+#   default label is job=fluent-bit.
+# - F179: es passes --dry-run without index; help default
+#   index fluent-bit.
+# - F180: tcp passes --dry-run without format; help
+#   default format msgpack (binary).
+# - F181: kinesis_streams passes --dry-run without
+#   time_key; help: timestamp is not added by default.
+# - F182: s3 passes --dry-run without region; help
+#   default region us-east-1.
+OWN_MEASUREMENT_1230_F = ("自社実測（2026-12-25、Fluent Bit 5.2.2 "
+                          "実バイナリ再現）")
+FLUENT_KAFKA_1230 = ("https://docs.fluentbit.io/manual/"
+                     "pipeline/outputs/kafka")
+FLUENT_LOKI_1230 = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/outputs/loki")
+FLUENT_ES_1230 = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/elasticsearch")
+FLUENT_TCP_1230 = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/outputs/tcp")
+FLUENT_KINESIS = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/kinesis")
+FLUENT_S3_1230 = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/s3")
+
+
+def _f177_f182_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "output":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        if name == "kafka" and \
+                not (c.get("topics") or "").strip() and \
+                not (c.get("topic_key") or "").strip():
+            f.append(Finding(
+                "F177", "medium",
+                "kafka topics 未設定で既定 fluent-bit "
+                "トピックへ送られる",
+                "topics も topic_key も未設定。公式"
+                "ドキュメント既定は fluent-bit トピックで、"
+                "意図したトピックの consumer からはログが"
+                "来ないように見える。--dry-run は通る"
+                "（5.2.2 実測）。",
+                "topics を明示する。",
+                FLUENT_KAFKA_1230 + "（topics）／"
+                + OWN_MEASUREMENT_1230_F,
+                FLUENT_APPLIES, c.label))
+        if name == "loki" and \
+                not (c.get("labels") or "").strip() and \
+                not (c.get("label_keys") or "").strip():
+            f.append(Finding(
+                "F178", "low",
+                "loki labels 未設定で既定 job=fluent-bit "
+                "のみになる",
+                "labels も label_keys も未設定。help 明記: "
+                "既定ラベルは job=fluent-bit のみで、全"
+                "サービス・全ホストのログが同一ストリームに"
+                "混ざり、サービス単位の検索・保持ができ"
+                "なくなる。--dry-run は通る（5.2.2 実測）。",
+                "labels に job 等の識別ラベルを明示する。",
+                FLUENT_LOKI_1230 + "（labels）／"
+                + OWN_MEASUREMENT_1230_F,
+                FLUENT_APPLIES, c.label))
+        if name in ("es", "opensearch") and \
+                not (c.get("index") or "").strip() and \
+                not (c.get("index_key") or "").strip() and \
+                not _truthy(c.get("logstash_format") or ""):
+            f.append(Finding(
+                "F179", "low",
+                name + " index 未設定で既定 fluent-bit "
+                "インデックスへ入る",
+                "index 未設定（logstash_format も無効）。"
+                "help 既定は fluent-bit で、意図した"
+                "インデックス／ILM の対象から外れて蓄積"
+                "する。--dry-run は通る（5.2.2 実測）。",
+                "index を明示するか logstash_format 等の"
+                "日次命名を有効にする。",
+                FLUENT_ES_1230 + "（index）／"
+                + OWN_MEASUREMENT_1230_F,
+                FLUENT_APPLIES, c.label))
+        if name == "tcp" and \
+                not (c.get("format") or "").strip():
+            f.append(Finding(
+                "F180", "low",
+                "tcp format 未設定で既定 msgpack"
+                "（バイナリ）で送られる",
+                "format 未設定。help 既定は msgpack で、"
+                "JSON lines / テキスト前提の受信側では"
+                "パースできず静かに捨てられる。--dry-run "
+                "は通る（5.2.2 実測）。",
+                "受信側に合わせて format json_lines 等を"
+                "明示する。msgpack 前提なら抑制設定に理由"
+                "を残す。",
+                FLUENT_TCP_1230 + "（format）／"
+                + OWN_MEASUREMENT_1230_F,
+                FLUENT_APPLIES, c.label))
+        if name == "kinesis_streams" and \
+                not (c.get("time_key") or "").strip():
+            f.append(Finding(
+                "F181", "low",
+                "kinesis_streams time_key 未設定で"
+                "レコードにタイムスタンプが付かない",
+                "time_key 未設定。help 明記: 既定では "
+                "Fluent Bit のタイムスタンプはレコードに"
+                "追加されない。下流は到着時刻でしか並べ"
+                "られず、遅延・リトライ時に時系列がずれる。"
+                "--dry-run は通る（5.2.2 実測）。",
+                "time_key を明示してイベント時刻を残す。",
+                FLUENT_KINESIS + "（time_key）／"
+                + OWN_MEASUREMENT_1230_F,
+                FLUENT_APPLIES, c.label))
+        if name == "s3" and \
+                not (c.get("region") or "").strip():
+            f.append(Finding(
+                "F182", "low",
+                "s3 region 未設定で既定 us-east-1 前提に"
+                "なる",
+                "region 未設定。help 既定は us-east-1 で、"
+                "他リージョンのバケットでは署名・"
+                "リダイレクトで失敗し続け、spool に滞留"
+                "したまま静かに消える形になる。--dry-run "
+                "は通る（5.2.2 実測）。",
+                "バケットのリージョンを region に明示する。",
+                FLUENT_S3_1230 + "（region）／"
+                + OWN_MEASUREMENT_1230_F,
+                FLUENT_APPLIES, c.label))
+    return f
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -11951,6 +12255,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f159_f164_findings(comps))
     f.extend(_f165_f170_findings(comps))
     f.extend(_f171_f176_findings(comps))
+    f.extend(_f177_f182_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

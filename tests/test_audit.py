@@ -8996,3 +8996,158 @@ class Session1130RulesTest(unittest.TestCase):
                      "V124", "F171", "F172", "F173", "F174",
                      "F175", "F176"):
             self.assertIn(rule, KNOWN_RULES)
+
+
+
+class Session1230RulesTest(unittest.TestCase):
+    """V125-V130/F177-F182 measured 2026-12-25 12:30."""
+
+    def _vec(self, text):
+        from logpipe_audit.audit import audit_vector
+        return audit_vector(text)
+
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    def _sink_yaml(self, body):
+        return self._vec(
+            "sources:\n  s:\n    type: demo_logs\n"
+            "    format: json\n"
+            "sinks:\n  out:\n" + body +
+            "    inputs: [s]\n")
+
+    def _fb(self, body):
+        _, findings = audit(
+            "[INPUT]\n    Name dummy\n    Tag app\n"
+            "    Dummy {\"log\":\"x\"}\n" + body)
+        return findings
+
+    def test_v125_humio_endpoint(self):
+        base = ("    type: humio_logs\n    token: dummy\n"
+                "    index: logs\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V125"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    endpoint: https://cloud.eu.humio.com\n"),
+            "V125"), [])
+
+    def test_v126_es_bulk_index(self):
+        base = ("    type: elasticsearch\n"
+                "    endpoints: [\"http://localhost:9200\"]\n"
+                "    suppress_type_name: true\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V126"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    bulk:\n      index: app-%Y.%m.%d\n"),
+            "V126"), [])
+
+    def test_v127_es_suppress_type(self):
+        base = ("    type: elasticsearch\n"
+                "    endpoints: [\"http://localhost:9200\"]\n"
+                "    bulk:\n      index: app-logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V127"), ["medium"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    suppress_type_name: true\n"),
+            "V127"), [])
+
+    def test_v128_greptime_dbname(self):
+        base = ("    type: greptimedb_logs\n"
+                "    endpoint: http://localhost:4000\n"
+                "    table: logs\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V128"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    dbname: prod\n"), "V128"), [])
+
+    def test_v129_pulsar_short_topic(self):
+        base = ("    type: pulsar\n"
+                "    endpoint: pulsar://localhost:6650\n"
+                "    topic: app-logs\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V129"), ["low"])
+        full = base.replace(
+            "topic: app-logs",
+            "topic: persistent://prod/logs/app-logs")
+        self.assertEqual(self._sev(self._sink_yaml(full),
+                                   "V129"), [])
+
+    def test_v130_loki_expanded_key_case(self):
+        base = ("    type: loki\n"
+                "    endpoint: http://localhost:3100\n"
+                "    labels:\n      \"*\": \"{{ .labels }}\"\n"
+                "    encoding:\n      codec: json\n")
+        self.assertEqual(self._sev(self._sink_yaml(base),
+                                   "V130"), ["low"])
+        self.assertEqual(self._sev(self._sink_yaml(
+            base + "    expanded_key_case: exact\n"),
+            "V130"), [])
+        plain = base.replace(
+            "    labels:\n      \"*\": \"{{ .labels }}\"\n",
+            "    labels:\n      job: app\n")
+        self.assertEqual(self._sev(self._sink_yaml(plain),
+                                   "V130"), [])
+
+    def test_f177_kafka_topics(self):
+        base = ("[OUTPUT]\n    Name kafka\n    Match *\n"
+                "    Brokers kafka:9092\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F177"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Topics app-logs\n"), "F177"), [])
+
+    def test_f178_loki_labels(self):
+        base = ("[OUTPUT]\n    Name loki\n    Match *\n"
+                "    Host loki.example.com\n    Port 3100\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F178"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    labels job=app\n"), "F178"), [])
+
+    def test_f179_es_index(self):
+        base = ("[OUTPUT]\n    Name es\n    Match *\n"
+                "    Host es.example.com\n"
+                "    suppress_type_name on\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F179"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Index app-logs\n"), "F179"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Logstash_Format on\n"), "F179"), [])
+
+    def test_f180_tcp_format(self):
+        base = ("[OUTPUT]\n    Name tcp\n    Match *\n"
+                "    Host collector.example.com\n"
+                "    Port 5170\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F180"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Format json_lines\n"), "F180"), [])
+
+    def test_f181_kinesis_time_key(self):
+        base = ("[OUTPUT]\n    Name kinesis_streams\n"
+                "    Match *\n    region ap-northeast-1\n"
+                "    stream app-events\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F181"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    time_key @timestamp\n"),
+            "F181"), [])
+
+    def test_f182_s3_region(self):
+        base = ("[OUTPUT]\n    Name s3\n    Match *\n"
+                "    bucket my-log-archive\n")
+        self.assertEqual(self._sev(self._fb(base),
+                                   "F182"), ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    region ap-northeast-1\n"),
+            "F182"), [])
+
+    def test_known_rules_cover_new_rules(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V125", "V126", "V127", "V128",
+                     "V129", "V130", "F177", "F178",
+                     "F179", "F180", "F181", "F182"):
+            self.assertIn(rule, KNOWN_RULES)
