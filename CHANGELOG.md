@@ -10,6 +10,243 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Vector rules V066-V142 and Fluent Bit rules F114-F194
+  (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
+  binaries unless noted; 336 rules total, 645 tests). The
+  batches below are newest first.
+
+- V137-V142 / F189-F194 (336 rules): datadog_logs and
+  datadog_metrics without `site`/`endpoint` default to the
+  US site (low). `prometheus_remote_write` schemeless
+  endpoint defaults to https since 0.58, failing against
+  plaintext receivers (medium). greptimedb_metrics without
+  `dbname` lands in `public` (low). socket sink `mode: udp`
+  has no delivery confirmation (low).
+  aws_cloudwatch_metrics without `region` depends on the
+  AWS default chain (low). logdna without `app` aggregates
+  under "Fluent Bit" (low). gcs `store_dir` defaults to
+  /tmp/fluent-bit/gcs with no size cap (medium). splunk
+  without `splunk_token` and kinesis_firehose without
+  `delivery_stream`/`region` fail at startup (medium,
+  measured by real startup). syslog without
+  `syslog_message_key` sends an empty body (medium).
+  azure_blob without `tls` defaults to plaintext HTTP
+  (medium).
+
+- V131-V136 / F183-F188 (324 rules): greptimedb_logs
+  `pipeline_name` defaults to identity (low). doris
+  `max_retries` defaults to -1, unlimited retries (low).
+  prometheus_exporter without `address` binds 0.0.0.0:9598
+  (low). gcp_stackdriver_metrics `default_namespace`
+  defaults to the literal "namespace" (low). clickhouse
+  without `database` uses the server default DB (low).
+  vector sink schemeless address defaults to https since
+  0.61 (medium). kafka `topic_key` values outside the
+  topic list silently fall back to the first topic
+  (medium). s3 `store_dir` defaults to /tmp/fluent-bit/s3
+  uncapped (medium). slack without `webhook` and logdna
+  without `api_key` fail at startup (medium). influxdb
+  without `database`/`org` defaults to fluentbit/fluent
+  (low). blob without `database_file` and a success action
+  resends everything on restart (medium).
+
+- V125-V130 / F177-F182 (312 rules): humio without
+  `endpoint` defaults to the US cloud (low).
+  elasticsearch/opensearch `bulk.index` defaults to
+  vector-%Y.%m.%d (low) and unset `suppress_type_name`
+  still sends doc_type=_doc, removed in ES 8+ (medium).
+  greptimedb_logs without `dbname` lands in `public`
+  (low). Short pulsar topics resolve to
+  persistent://public/default/ (low). Expanded loki label
+  keys are lowercased by default (low). kafka without
+  `topics` defaults to the fluent-bit topic (medium). loki
+  without `labels` sends only job=fluent-bit (low).
+  es/opensearch without `index` defaults to fluent-bit
+  (low). tcp output without `format` defaults to msgpack
+  (low). kinesis_streams without `time_key` sends no
+  timestamp (low). s3 without `region` defaults to
+  us-east-1 (low).
+
+- V119-V124 / F171-F176 (300 rules): honeycomb, axiom and
+  keep endpoint defaults (keep defaults to
+  localhost:8080/test, medium; others low). papertrail
+  without `process` reports as vector (low).
+  `tls.verify_certificate`/`verify_hostname: false`
+  disables verification (medium). webhdfs without
+  `endpoint` defaults to 127.0.0.1:9870 (medium).
+  es/opensearch unset `suppress_type_name` sends
+  _type=_doc, rejected by ES 8+/OpenSearch 2+ (medium).
+  azure_kusto without `ingestion_mapping_reference`
+  assumes the default 3-column schema (low). azure Data
+  Collector API support ends 2026-09-14 (medium).
+  opentelemetry port defaults to 80; 4317 without grpc
+  (medium). azure_blob `auto_create_container` defaults
+  on (low). gcs without credentials falls back to the
+  metadata-server identity (low).
+
+- V113-V118 / F165-F170 (288 rules): datadog_events/traces
+  without `site` default to US (low). mezmo without
+  `default_env`/`default_app` reports production/vector
+  (low). sematext and new_relic region defaults to us
+  (low). databend `missing_field_as` NULL hides schema
+  drift (low). oracle_log_analytics `oci_config_in_record`
+  without the injection filter drops chunks (high).
+  nrlogs, td, chronicle default to US endpoints (td
+  medium, others low). collectd without `typesdb` uses
+  the stock types.db (low). kafka-rest without `topic`
+  defaults to fluent-bit (medium).
+
+- V107-V112 / F159-F164 (276 rules): syslog `max_length`
+  small, and TCP unset defaults to a 100KiB drop limit.
+  aws_cloudwatch_logs short `retention` applies to new
+  groups. gcp_stackdriver_logs without `severity_key`
+  marks everything DEFAULT (low). databricks_zerobus
+  batch defaults exceed the SDK 10MB limit after Arrow
+  expansion; short stream timeouts pass validate.
+  aws_cloudwatch_logs `create_missing_*: false` with
+  templated names (medium). azure_logs_ingestion
+  `table_name` without _CL or with reserved prefixes.
+  checklist overwrites existing fields (measured).
+  winevtlog without db loses downtime events (high),
+  winlog without db re-reads (medium; docs-based, Windows
+  only). azure `log_type` ending in _CL misroutes to
+  _CL_CL (medium). winevtlog `ignore_missing_channels`
+  (medium). splunk raw mode ignores `time_key` (medium).
+
+- V101-V106 / F153-F158 (264 rules): file sink short
+  `truncate.*_secs` truncates unread data.
+  websocket_server small `message_buffering.max_events`
+  ring buffer. sample small `max_state_bytes` with
+  `group_by` evicts group state. gcp_stackdriver_logs
+  `severity_key` removes the field from the body.
+  aws_s3 `sqs.max_number_of_messages: 0` polls nothing
+  (high); explicit `delete_failed_message: true` deletes
+  failed messages (low). kubernetes_events
+  `kube_watch_timeout: 0` never recovers a hung watch
+  (medium). Short kube retention / small request limits
+  miss events. docker_events short reconnect grace gives
+  up permanently while the process stays up (measured);
+  small `buffer_size`. datadog non-default `dd_message_key`
+  absent from records (low). azure invalid `log_type`
+  characters (medium); `log_type_key` without `log_type`
+  misroutes to fluentbit (low).
+
+- V095-V100 / F147-F152 (252 rules): datadog_agent empty
+  `enabled_data_types` intersection drops everything at
+  the source (high). prometheus_scrape `endpoints: []`
+  scrapes nothing (high). host_metrics `collectors: []`
+  collects nothing (medium). opentelemetry sink small
+  `batch.max_bytes` rejects large single events. loki
+  `remove_structured_metadata_fields` strips body fields
+  (low). splunk_hec/humio `timestamp_key: ""` sends no
+  timestamp (low). Input `routable: false` drops every
+  record (high). blob `upload_failure_action: delete`
+  deletes the original on failure (high).
+  log_to_metrics `discard_logs` (medium). kmsg low
+  `prio_level`, head small/unset `buf_size` (default 256
+  bytes), forward fixed `tag` mismatching downstream
+  matches (low).
+
+- V089-V094 / F143-F146 (240 rules): docker_logs
+  `exclude_containers` is prefix matching, so app also
+  excludes app-worker. kubernetes_logs
+  `exclude_paths_glob_patterns` leaves files unread.
+  windows_event_log `ignore_event_ids`/`max_event_age_secs`
+  exclusions and `max_event_data_length` truncation.
+  opentelemetry source small `max_concurrent_requests`
+  rejects excess. fluent/logstash small
+  `connection_limit`. mqtt input small/unset `buffer_size`
+  (default 2,048 bytes) drops oversized messages. splunk
+  `splunk_send_raw` rejects batches with unknown keys
+  (medium). cloudwatch_logs `log_key` drops other fields
+  (low). rewrite_tag small `emitter_mem_buf_limit` stops
+  re-emission.
+
+- V083-V088 / F141-F142 (230 rules): doris
+  `headers.max_filter_ratio > 0` discards bad rows as
+  success; `headers.where` unselected rows vanish
+  uncounted (medium). greptimedb_logs `skip_error`/
+  `ignore_errors` extra_params (medium). aws_sns fixed
+  `message_deduplication_id` deduplicates distinct events
+  (high). nats source small `subscriber_capacity` and
+  dnstap small `max_frame_length` drop overflow.
+  kubernetes filter `k8s-logging.exclude` lets Pod
+  annotations exclude everything (medium). pgsql silently
+  accepts unknown properties, so legacy keys do nothing
+  (high) and unset host/database/table/user fall back to
+  libpq environment (medium). Parser fix: hyphenated
+  classic keys such as k8s-logging.exclude were silently
+  dropped by the auditor itself.
+
+- V077-V082 / F133-F140 (222 rules): pulsar
+  non-persistent topics store nothing without subscribers
+  (medium). nats jetstream fixed `message_id`
+  deduplicates later events (high). postgres
+  `on_conflict` do_nothing discards conflicting rows; the
+  default error fails the whole batch on one row. delay
+  `overflow_strategy: drop_newest` drops queue overflow
+  (measured 2 of 10 delivered). amqp short
+  `expiration_ms`; amqp has no mandatory/publisher-confirm
+  option, so unroutable publishes are undetectable.
+  file `format template` default {time} {message} drops
+  other fields; `on_missing_field`/`on_limit_reached`
+  drop; small rotate retention deletes early. tcp/udp
+  `raw_message_key` sends the literal key name (high).
+  stackdriver `text_payload_key` narrows to the body
+  (low). http parser limits reject whole batches with
+  413. multiline partial-message cap flushes fragments
+  unjoined. s3/gcs/azure `upload_timeout` leaves data
+  unuploaded.
+
+- V073-V076 / F124-F132 (208 rules): mqtt
+  `max_packet_size` default 10,240 bytes loops reconnects
+  on oversized events (measured with a fake broker);
+  `retain: true` with a static topic keeps only the last
+  event (low). websocket_server without
+  `message_buffering` does not replay to late clients
+  (low). azure_logs_ingestion default `batch.max_bytes`
+  10,000,000 exceeds the 1MB Logs Ingestion API limit
+  (medium). gelf without `gelf_short_message_key` drops
+  every record (high); small `packet_size` exceeds the
+  128-chunk cap. udp input oversized datagrams vanish
+  (default 32KB). http input `tag_key` without Match *
+  returns 201 while dropping mismatched tags (medium).
+  azure_blob/azure_kusto shared buffering keys across
+  instances and `delete_on_max_upload_error` (medium).
+  chronicle legacy api (info). azure_kusto/chronicle
+  `log_key` field narrowing (low). http input small
+  `buffer_max_size` rejects with 413 (medium).
+
+- V069-V072 / F118-F123 (195 rules): file source
+  `exclude` covering `include` collects nothing (high,
+  conservative glob containment only). journald
+  include/exclude unit overlap (medium). clickhouse
+  `skip_unknown_fields` discards unknown fields (low).
+  loki `remove_label_fields` strips label sources from
+  the body (low). grep Logical_Op and with mutually
+  exclusive regexes on one field delivers nothing.
+  forward input small `buffer_max_size` drops records.
+  kafka `message_key` field narrowing (low). bigquery
+  `skip_invalid_rows` (medium) / `ignore_unknown_values`
+  (low). loki `remove_keys $log` strips the body
+  (medium). exec small `buf_size` splits lines (low).
+
+- V066-V068 / F114-F117 (185 rules): route/exclusive_route
+  branch condition constant false delivers nothing to
+  that branch (medium). remap `del(.)` forwards {} unless
+  rebuilt later (high). azure_blob block overwrite with
+  `blob_append_uuid: false` at day granularity, and
+  append 50,000-block cap with coarse `blob_time_format`.
+  loki `tenant_id_key` with default partial success drops
+  the failing tenant's share (medium). tail
+  `exclude_path` covering `path` collects nothing (high).
+  syslog UDP capped only by `buffer_chunk_size` (low).
+  http `body_key` + `headers_key` drops other fields
+  (low). F044 extended to gcs `static_file_path`, F047 to
+  opensearch `drop_unrecoverable_records`. False-positive
+  fix: repeated keys in routes:/metrics: list items were
+  misread as duplicate definitions (G002 high).
+
 - Vector rules V060-V065 and Fluent Bit rules F110-F113
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
   binaries unless noted; 178 rules total): V060
