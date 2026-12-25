@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (387 + G001/G002)
+## Rules (396 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -579,7 +579,10 @@ V154 opentelemetry source signal_types partial listing leaves unlisted signals i
 V155 console without target defaults to stdout (low; official docs + measured) /
 V156 sample exclude events get no sample_rate annotation (low; official docs + measured) /
 V157 aggregate without interval_ms flushes every 10s by default (low; official docs + measured) /
-V158 gcp_cloud_storage api_key is not used for authentication (medium, low with credentials_path; official docs + measured)
+V158 gcp_cloud_storage api_key is not used for authentication (medium, low with credentials_path; official docs + measured) /
+V159 mqtt source without client_id gets a random id, orphaning the session on restart (medium; official docs + measured) /
+V160 nats source without JetStream loses messages while down (low; official docs + measured) /
+V161 internal_metrics without emit_incremental into datadog_metrics drops each series' first value (low; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1122,7 +1125,13 @@ F225 prometheus_remote_write without host defaults to 127.0.0.1:80 (medium; offi
 F226 kafka-rest without host defaults to 127.0.0.1:8082 (medium; official docs + measured) /
 F227 udp without host defaults to 127.0.0.1:5170 with no delivery confirmation (medium; official docs + measured) /
 F228 gcs without bucket has no destination (medium; official docs + measured) /
-F229 azure_kusto without ingestion_endpoint/database_name/table_name has no destination (medium; official docs + measured)
+F229 azure_kusto without ingestion_endpoint/database_name/table_name has no destination (medium; official docs + measured) /
+F230 kubernetes K8S-Logging.Exclude lets pods opt out via annotation (low; official docs + measured) /
+F231 kubernetes K8S-Logging.Parser lets pods choose the parser (low; official docs + measured) /
+F232 file output without mkdir cannot write when Path is missing (low; official docs + measured) /
+F233 s3 without file_delivery_attempt_limit tries file delivery once (low; official docs + measured) /
+F234 loki auto_kubernetes_labels turns every k8s label into a stream label (low; official docs + measured) /
+F235 file output without Path/File writes ./<tag> in the working directory (low; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

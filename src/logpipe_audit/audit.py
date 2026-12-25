@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 159)]
-    + [f"F{i:03d}" for i in range(1, 230)]
+    [f"V{i:03d}" for i in range(1, 162)]
+    + [f"F{i:03d}" for i in range(1, 236)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6007,6 +6007,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v150_v153_findings(comps))
     f.extend(_v154_v155_findings(comps))
     f.extend(_v156_v158_findings(comps))
+    f.extend(_v159_v161_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -14173,6 +14174,250 @@ def _f223_f229_findings(comps) -> list[Finding]:
 
 
 
+# --- 2026-12-25 21:30 session rules (V159-V161) ---
+# Measured on Vector 0.64.0 with a local fake MQTT broker:
+# the mqtt source CONNECTs with clean_session=false and
+# SUBSCRIBEs at QoS 1, but without client_id it generates a
+# random client id per start (vectorSourceXXXXXX, differed
+# across two runs), so the broker-side persistent session
+# queue is orphaned on every restart. There is no
+# quality_of_service / clean_session option on the source
+# (validate exit 78 unknown field). nats source without
+# jetstream validates (connection_name is required);
+# core NATS has no persistence. internal_metrics schema:
+# emit_incremental defaults false and its description says
+# datadog_metrics drops the first value of each series.
+# Rejected as already covered / not silent: kafka source
+# group_id is required (validate exit 78), most parallel-
+# research candidates (V019/V028/V035/V044/V045/V053/V054/
+# V063/V071/V081/V082, F004/F009/F013/F046/F066/F171/F178/
+# F184) already have rules.
+OWN_MEASUREMENT_2130_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "実バイナリ再現）")
+VECTOR_MQTT_2130 = ("https://vector.dev/docs/reference/"
+                    "configuration/sources/mqtt/")
+VECTOR_NATS_2130 = ("https://vector.dev/docs/reference/"
+                    "configuration/sources/nats/")
+VECTOR_IM_2130 = ("https://vector.dev/docs/reference/"
+                  "configuration/sources/internal_metrics/")
+
+
+def _v159_v161_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    has_dd_metrics = any(
+        c.kind == "sink"
+        and (c.get("type") or "").strip().strip("\"'").lower()
+        == "datadog_metrics" for c in comps)
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "source" and ctype == "mqtt" \
+                and not (c.get("client_id") or "").strip():
+            f.append(Finding(
+                "V159", "medium",
+                "mqtt source client_id 未設定で再起動のたびに"
+                "セッションが孤立する",
+                "client_id 未設定。Vector 0.64.0 は "
+                "clean_session=false・購読 QoS 1 で接続する"
+                "（ローカル偽ブローカーで実測）が、client_id "
+                "は起動ごとにランダム生成されるため、停止中に"
+                "ブローカーが旧セッションへ溜めた QoS 1 "
+                "メッセージは再起動後に受け取れず消える。"
+                "source 側に quality_of_service / "
+                "clean_session の設定項目自体が無い。",
+                "client_id にデプロイごとに安定した一意な値を"
+                "明示する（複数レプリカで共有すると互いを"
+                "蹴り合うためレプリカごとに分ける）。揮発で"
+                "よい用途なら抑制設定に理由を残す。",
+                VECTOR_MQTT_2130 + "（client_id）／"
+                + OWN_MEASUREMENT_2130_V,
+                VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "nats":
+            has_js = any(k == "jetstream" or
+                         k.startswith("jetstream.")
+                         for k in c.props)
+            if not has_js:
+                f.append(Finding(
+                    "V160", "low",
+                    "nats source JetStream なしは停止中の"
+                    "メッセージが消える",
+                    "jetstream 未設定のコア NATS 購読は永続化"
+                    "されず、Vector 停止・再接続中に publish "
+                    "された分は届かない（validate は通る、"
+                    "0.64.0 実測）。queue group は負荷分散で"
+                    "あって永続化ではない。",
+                    "欠落が困るなら jetstream を有効化し、"
+                    "stream / consumer を明示する。揮発でよい"
+                    "メトリクス等なら抑制設定に理由を残す。",
+                    VECTOR_NATS_2130 + "（jetstream）／"
+                    + OWN_MEASUREMENT_2130_V,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "source" and ctype == "internal_metrics" \
+                and has_dd_metrics \
+                and not _truthy(c.get("emit_incremental")
+                                or ""):
+            f.append(Finding(
+                "V161", "low",
+                "internal_metrics emit_incremental 無効＋"
+                "datadog_metrics で各系列の初回値が落ちる",
+                "emit_incremental 未設定（既定 false）の"
+                "絶対値を datadog_metrics へ送ると、増分変換"
+                "のため各系列の最初の値が破棄される（公式"
+                "スキーマ明記）。再起動のたびに初回サンプル"
+                "が欠ける。validate は通る（0.64.0 実測）。",
+                "emit_incremental: true にするか、初回欠落が"
+                "許容範囲なら抑制設定に理由を残す。",
+                VECTOR_IM_2130 + "（emit_incremental）／"
+                + OWN_MEASUREMENT_2130_V,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 21:30 session rules (F230-F235) ---
+# Measured on Fluent Bit 5.2.2: plugin help defaults
+# k8s-logging.exclude / k8s-logging.parser false,
+# file mkdir false, s3 file_delivery_attempt_limit 1,
+# loki auto_kubernetes_labels false; --dry-run passes all
+# shapes below. Runtime: dummy -> file with a nonexistent
+# Path dir errors "error opening" and writes nothing;
+# dummy -> file with no Path/File writes ./<tag> in the
+# working directory. Rejected as already covered: tail
+# long lines / DB (F004/F009/F013), parser reserve_data
+# (F046), kafka group_id (F066), es suppress_type_name
+# (F171), s3 store_dir (F184), loki labels (F178),
+# null output (F010).
+OWN_MEASUREMENT_2130_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_K8S_2130 = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/filters/kubernetes")
+FLUENT_FILE_2130 = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/outputs/file")
+FLUENT_S3_2130 = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/outputs/s3")
+FLUENT_LOKI_2130 = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/outputs/loki")
+
+
+def _f230_f235_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "filter" and name == "kubernetes":
+            if _truthy(c.get("k8s-logging.exclude") or ""):
+                f.append(Finding(
+                    "F230", "low",
+                    "kubernetes K8S-Logging.Exclude 有効で Pod "
+                    "側アノテーションが収集を止められる",
+                    "K8S-Logging.Exclude が有効。Pod に "
+                    "fluentbit.io/exclude: \"true\" "
+                    "アノテーションが付くと、その Pod のログは"
+                    "収集対象から外れる（既定 off、5.2.2 "
+                    "help 実測）。Helm chart 既定で有効化され"
+                    "ている構成では、アプリ側の付け忘れ・"
+                    "コピペで監査ログまで静かに消えうる。",
+                    "除外を許す範囲を把握し、必須ログの Pod "
+                    "にアノテーションが付かない運用にする。"
+                    "意図的なら抑制設定に理由を残す。",
+                    FLUENT_K8S_2130
+                    + "（k8s-logging.exclude）／"
+                    + OWN_MEASUREMENT_2130_F,
+                    FLUENT_APPLIES, c.label))
+            if _truthy(c.get("k8s-logging.parser") or ""):
+                f.append(Finding(
+                    "F231", "low",
+                    "kubernetes K8S-Logging.Parser 有効で Pod "
+                    "側がパーサを選べる",
+                    "K8S-Logging.Parser が有効。Pod の "
+                    "fluentbit.io/parser アノテーションで"
+                    "適用パーサが決まるため、誤ったパーサ名・"
+                    "形式違いでフィールド化に失敗し、構造化"
+                    "フィールドが欠けたまま流れる（既定 off、"
+                    "5.2.2 help 実測）。",
+                    "許可するパーサ名を運用で固定し、"
+                    "アノテーションの付け間違いを検知できる"
+                    "ようにする。意図的なら抑制設定に理由を"
+                    "残す。",
+                    FLUENT_K8S_2130
+                    + "（k8s-logging.parser）／"
+                    + OWN_MEASUREMENT_2130_F,
+                    FLUENT_APPLIES, c.label))
+        if c.kind != "output":
+            continue
+        if name == "file":
+            path = (c.get("path") or "").strip()
+            file_ = (c.get("file") or "").strip()
+            if path and not _truthy(c.get("mkdir") or ""):
+                f.append(Finding(
+                    "F232", "low",
+                    "file 出力 mkdir 無効で Path ディレクトリ"
+                    "が無いと書けない",
+                    "Path が設定されているが mkdir は無効"
+                    "（既定 off、5.2.2 help 実測）。"
+                    "ディレクトリが存在しない環境では "
+                    "--dry-run は通るのに実行時に error "
+                    "opening で書けず、再試行枯渇で消える"
+                    "（実測）。",
+                    "mkdir On にするか、デプロイ側で "
+                    "Path ディレクトリの存在を保証する。",
+                    FLUENT_FILE_2130 + "（path / mkdir）／"
+                    + OWN_MEASUREMENT_2130_F,
+                    FLUENT_APPLIES, c.label))
+            if not path and not file_:
+                f.append(Finding(
+                    "F235", "low",
+                    "file 出力 Path/File 未設定で作業"
+                    "ディレクトリのタグ名ファイルへ書く",
+                    "Path も File も未設定。作業ディレクトリ"
+                    "直下にタグ名のファイルが作られる"
+                    "（5.2.2 実測: Tag app.logs で ./app.logs）。"
+                    "意図した保存先でない場所に溜まり、"
+                    "ローテーション・回収の対象から外れて"
+                    "実質失われる。",
+                    "Path と File を明示する。作業"
+                    "ディレクトリ宛が意図通りなら抑制設定に"
+                    "理由を残す。",
+                    FLUENT_FILE_2130 + "（path / file）／"
+                    + OWN_MEASUREMENT_2130_F,
+                    FLUENT_APPLIES, c.label))
+        if name == "s3" and not (
+                c.get("file_delivery_attempt_limit")
+                or "").strip():
+            f.append(Finding(
+                "F233", "low",
+                "s3 file_delivery_attempt_limit 未設定で"
+                "ファイル配送は1回だけ試行",
+                "file_delivery_attempt_limit 未設定"
+                "（既定 1、5.2.2 help 実測）。通常の "
+                "retry_limit とは別系統のファイル配送で、"
+                "一時的なアップロード失敗でも再試行されず"
+                "そのファイル分が欠ける。--dry-run は通る。",
+                "file_delivery_attempt_limit を 2 以上に"
+                "明示する。1回でよいなら抑制設定に理由を"
+                "残す。",
+                FLUENT_S3_2130
+                + "（file_delivery_attempt_limit）／"
+                + OWN_MEASUREMENT_2130_F,
+                FLUENT_APPLIES, c.label))
+        if name == "loki" and _truthy(
+                c.get("auto_kubernetes_labels") or ""):
+            f.append(Finding(
+                "F234", "low",
+                "loki auto_kubernetes_labels 有効で全 "
+                "Kubernetes ラベルがストリームラベル化",
+                "auto_kubernetes_labels が有効（既定 "
+                "false、5.2.2 help 実測）。Pod の全ラベルが "
+                "Loki ストリームラベルになり、"
+                "カーディナリティ爆発で取り込み上限に"
+                "当たって拒否・欠落しうる。",
+                "label_keys で必要なラベルだけに絞る。"
+                "ラベルが少ない環境で意図的なら抑制設定に"
+                "理由を残す。",
+                FLUENT_LOKI_2130
+                + "（auto_kubernetes_labels）／"
+                + OWN_MEASUREMENT_2130_F,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -14219,6 +14464,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f208_f213_findings(comps))
     f.extend(_f214_f222_findings(comps))
     f.extend(_f223_f229_findings(comps))
+    f.extend(_f230_f235_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

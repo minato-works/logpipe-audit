@@ -6623,6 +6623,107 @@ class Session2030RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(base),
                                    "F152"), [])
 
+
+    def test_v159_mqtt_client_id(self):
+        base = ("sources:\n  s:\n    type: mqtt\n"
+                "    host: broker.internal\n"
+                "    topic: app/logs\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [s]\n")
+        self.assertEqual(self._sev(self._vec(base), "V159"),
+                         ["medium"])
+        with_id = base.replace(
+            "    topic: app/logs\n",
+            "    topic: app/logs\n    client_id: vec-1\n")
+        self.assertEqual(self._sev(self._vec(with_id),
+                                   "V159"), [])
+
+    def test_v160_nats_jetstream(self):
+        base = ("sources:\n  s:\n    type: nats\n"
+                "    url: nats://127.0.0.1:4222\n"
+                "    subject: app.logs\n"
+                "    connection_name: vec\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [s]\n")
+        self.assertEqual(self._sev(self._vec(base), "V160"),
+                         ["low"])
+        with_js = base.replace(
+            "    connection_name: vec\n",
+            "    connection_name: vec\n"
+            "    jetstream:\n      stream: APP\n")
+        self.assertEqual(self._sev(self._vec(with_js),
+                                   "V160"), [])
+
+    def test_v161_internal_metrics_datadog(self):
+        base = ("sources:\n  s:\n"
+                "    type: internal_metrics\n"
+                "sinks:\n  out:\n"
+                "    type: datadog_metrics\n"
+                "    inputs: [s]\n"
+                "    default_api_key: dummy\n")
+        self.assertEqual(self._sev(self._vec(base), "V161"),
+                         ["low"])
+        incr = base.replace(
+            "    type: internal_metrics\n",
+            "    type: internal_metrics\n"
+            "    emit_incremental: true\n")
+        self.assertEqual(self._sev(self._vec(incr),
+                                   "V161"), [])
+        other_sink = base.replace("datadog_metrics",
+                                  "blackhole").replace(
+            "    default_api_key: dummy\n", "")
+        self.assertEqual(self._sev(self._vec(other_sink),
+                                   "V161"), [])
+
+    def test_f230_f231_k8s_logging(self):
+        base = ("[FILTER]\n    Name kubernetes\n"
+                "    Match *\n"
+                "    K8S-Logging.Exclude On\n"
+                "    K8S-Logging.Parser On\n"
+                "[OUTPUT]\n    Name stdout\n"
+                "    Match *\n")
+        findings = self._fb(base)
+        self.assertEqual(self._sev(findings, "F230"),
+                         ["low"])
+        self.assertEqual(self._sev(findings, "F231"),
+                         ["low"])
+        off = base.replace(" On\n", " Off\n")
+        findings = self._fb(off)
+        self.assertEqual(self._sev(findings, "F230"), [])
+        self.assertEqual(self._sev(findings, "F231"), [])
+
+    def test_f232_f235_file_output(self):
+        base = ("[OUTPUT]\n    Name file\n"
+                "    Match *\n    Path /var/log/app\n")
+        self.assertEqual(self._sev(self._fb(base), "F232"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    mkdir On\n"), "F232"), [])
+        bare = "[OUTPUT]\n    Name file\n    Match *\n"
+        self.assertEqual(self._sev(self._fb(bare), "F235"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F235"),
+                         [])
+
+    def test_f233_s3_attempt_limit(self):
+        base = ("[OUTPUT]\n    Name s3\n    Match *\n"
+                "    bucket b\n")
+        self.assertEqual(self._sev(self._fb(base), "F233"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    file_delivery_attempt_limit 3\n"),
+            "F233"), [])
+
+    def test_f234_loki_auto_k8s_labels(self):
+        base = ("[OUTPUT]\n    Name loki\n    Match *\n"
+                "    Host loki.internal\n"
+                "    auto_kubernetes_labels On\n")
+        self.assertEqual(self._sev(self._fb(base), "F234"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base.replace(" On\n", " Off\n")), "F234"),
+            [])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V056", "V057", "F093", "F094"):
@@ -9827,7 +9928,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 389)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 398)  # updated 19:30
 
 
 
@@ -9935,7 +10036,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 389)
+        self.assertEqual(len(KNOWN_RULES), 398)
 
 
 
@@ -10054,8 +10155,8 @@ class Session20261225_2030RulesTest(unittest.TestCase):
 
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("V156", "V157", "V158", "F223", "F224",
-                     "F225", "F226", "F227", "F228", "F229"):
+        for rule in ("V159", "V160", "V161", "F230", "F231",
+                     "F232", "F233", "F234", "F235"):
             self.assertIn(rule, KNOWN_RULES)
-        # 387 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 389)
+        # 396 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 398)

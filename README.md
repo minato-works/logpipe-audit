@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（387件＋G001/G002）
+## ルール（396件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -466,7 +466,10 @@ V154 opentelemetry source signal_types 部分指定（列挙外は native 形式
 V155 console target 未設定で stdout 既定（low。公式＋実測） /
 V156 sample exclude 対象にだけ sample_rate 注釈が付かない（low。公式＋実測） /
 V157 aggregate interval_ms 未設定で10秒フラッシュ既定（low。公式＋実測） /
-V158 gcp_cloud_storage api_key は認証に使われない（medium、credentials_path 併記で low。公式＋実測）
+V158 gcp_cloud_storage api_key は認証に使われない（medium、credentials_path 併記で low。公式＋実測） /
+V159 mqtt source client_id 未設定でランダムID生成・再起動でセッション孤立（medium。公式＋実測） /
+V160 nats source JetStream なしで停止中分が消える（low。公式＋実測） /
+V161 internal_metrics emit_incremental 無効＋datadog_metrics で初回値破棄（low。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -921,7 +924,13 @@ F225 prometheus_remote_write host 未設定で 127.0.0.1:80 既定（medium。�
 F226 kafka-rest host 未設定で 127.0.0.1:8082 既定（medium。公式＋実測） /
 F227 udp host 未設定で 127.0.0.1:5170 既定・到達確認なし（medium。公式＋実測） /
 F228 gcs bucket 未設定で保存先なし（medium。公式＋実測） /
-F229 azure_kusto ingestion_endpoint/database_name/table_name 未設定で宛先不定（medium。公式＋実測）
+F229 azure_kusto ingestion_endpoint/database_name/table_name 未設定で宛先不定（medium。公式＋実測） /
+F230 kubernetes K8S-Logging.Exclude 有効で Pod アノテーション除外可（low。公式＋実測） /
+F231 kubernetes K8S-Logging.Parser 有効で Pod 側パーサ選択可（low。公式＋実測） /
+F232 file 出力 mkdir 無効で Path 不在時に書けない（low。公式＋実測） /
+F233 s3 file_delivery_attempt_limit 未設定で配送試行1回（low。公式＋実測） /
+F234 loki auto_kubernetes_labels 有効で全ラベルがストリーム化（low。公式＋実測） /
+F235 file 出力 Path/File 未設定で作業ディレクトリのタグ名ファイルへ（low。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

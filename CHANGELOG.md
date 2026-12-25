@@ -10,10 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V158 and Fluent Bit rules F114-F229
+- Vector rules V066-V161 and Fluent Bit rules F114-F235
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 387 rules total, 691 tests). The
+  binaries unless noted; 396 rules total, 698 tests). The
   batches below are newest first.
+
+- V159-V161 / F230-F235 (396 rules): mqtt source without client_id
+  gets a random id per start, orphaning its
+  QoS 1 persistent session on restart (medium, measured
+  with a local fake broker). nats source without JetStream
+  loses messages while down (low). internal_metrics
+  without emit_incremental into datadog_metrics drops
+  each series first value (low). Fluent Bit kubernetes K8S-Logging.Exclude /
+  K8S-Logging.Parser let pods
+  opt out or choose parsers via annotations (low). file
+  output without mkdir cannot write when Path is missing,
+  and without Path/File writes ./<tag> (low, measured at
+  runtime). s3 without file_delivery_attempt_limit
+  tries file delivery once (low). loki auto_kubernetes_labels
+  turns every k8s label into a
+  stream label (low).
 
 - V156-V158 / F223-F229 (387 rules): sample `exclude`
   events get no `sample_rate` annotation while sampled
