@@ -194,7 +194,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (405 + G001/G002)
+## Rules (413 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -583,7 +583,8 @@ V158 gcp_cloud_storage api_key is not used for authentication (medium, low with 
 V159 mqtt source without client_id gets a random id, orphaning the session on restart (medium; official docs + measured) /
 V160 nats source without JetStream loses messages while down (low; official docs + measured) /
 V161 internal_metrics without emit_incremental into datadog_metrics drops each series' first value (low; official docs + measured) /
-V162 exec source streaming never restarts an exited command, that input silently stops (low; official docs + measured)
+V162 exec source streaming never restarts an exited command, that input silently stops (low; official docs + measured) /
+V163 aws_sqs delete_message=false redelivers processed messages forever (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1140,7 +1141,14 @@ F239 elasticsearch input without hostname answers sniffing with localhost (low; 
 F240 skywalking default destination/service names misroute and aggregate (low; official docs + measured) /
 F241 collectd input without listen binds all interfaces (low; official docs + measured) /
 F242 websocket output without format leaves payload format unclear (low; official docs + measured) /
-F243 prometheus_remote_write without uri posts to the default path (low; official docs + measured)
+F243 prometheus_remote_write without uri posts to the default path (low; official docs + measured) /
+F244 statsd without metrics enabled feeding only metrics-only outputs (medium; official docs + measured) /
+F245 log input routed only to metrics-only outputs vanishes entirely (medium; official docs + measured) /
+F246 record_modifier allowlist_key plus remove_key drops the whole record (high; official docs + measured) /
+F247 lua / wasm filter missing required keys fails startup (medium; official docs + measured) /
+F248 health_check on but http_server off opens no health endpoint (low; official docs + measured) /
+F249 grep Logical_Op with Regex and Exclude behaves unlike the manual (low; official docs + measured) /
+F250 rewrite_tag new tag re-matching its own Match is rejected as a cycle (medium/low; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

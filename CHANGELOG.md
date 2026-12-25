@@ -10,10 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V162 and Fluent Bit rules F114-F243
+- Vector rules V066-V163 and Fluent Bit rules F114-F250
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 405 rules total, 707 tests). The
+  binaries unless noted; 413 rules total, 715 tests). The
   batches below are newest first.
+
+- V163 / F244-F250 (413 rules): aws_sqs delete_message=false
+  redelivers processed messages (medium, measured). Signal-type
+  mismatch into metrics-only outputs: statsd without metrics
+  enabled (F244) and log inputs (F245) vanish with no warning
+  (medium, measured). record_modifier allowlist_key plus
+  remove_key drops the whole record (high, measured). lua/wasm
+  missing required keys fail startup (medium, measured).
+  health_check without http_server opens no endpoint (low),
+  grep Logical_Op with Regex+Exclude drops unlike the manual
+  (low), rewrite_tag new tag re-matching its own Match is
+  rejected as an emitter cycle (medium/low), all measured.
 
 - V162 / F236-F243 (405 rules): exec source streaming
   never restarts an exited command (low, measured).

@@ -6831,6 +6831,115 @@ class Session2030RulesTest(unittest.TestCase):
         self.assertEqual(self._sev(self._fb(
             base + "    Uri /api/v1/write\n"), "F243"), [])
 
+
+    def test_v163_sqs_delete_message(self):
+        base = ("sources:\n  in:\n    type: aws_sqs\n"
+                "    queue_url: https://sqs.example/q\n")
+        sink = ("sinks:\n  out:\n    type: console\n"
+                "    inputs: [in]\n    encoding:\n"
+                "      codec: json\n")
+        self.assertEqual(self._sev(self._vec(
+            base + "    delete_message: false\n" + sink),
+            "V163"), ["medium"])
+        self.assertEqual(self._sev(self._vec(
+            base + "    delete_message: true\n" + sink),
+            "V163"), [])
+        self.assertEqual(self._sev(self._vec(base + sink),
+                                   "V163"), [])
+
+    def test_f244_statsd_metrics_off(self):
+        base = ("[INPUT]\n    Name statsd\n"
+                "    Tag statsd.test\n"
+                "[OUTPUT]\n    Name prometheus_exporter\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F244"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base.replace("Tag statsd.test",
+                         "Tag statsd.test\n    Metrics On")),
+            "F244"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "[OUTPUT]\n    Name stdout\n"
+            "    Match *\n"), "F244"), [])
+
+    def test_f245_log_to_metrics_only(self):
+        base = ("[INPUT]\n    Name dummy\n"
+                "    Tag dummy.test\n"
+                "[OUTPUT]\n"
+                "    Name prometheus_remote_write\n"
+                "    Match *\n    Host prom.internal\n"
+                "    Uri /api/v1/write\n")
+        self.assertEqual(self._sev(self._fb(base), "F245"),
+                         ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "[OUTPUT]\n    Name file\n"
+            "    Match *\n"), "F245"), [])
+
+    def test_f246_allowlist_remove(self):
+        base = ("[INPUT]\n    Name dummy\n"
+                "    Tag dummy.test\n"
+                "[FILTER]\n    Name record_modifier\n"
+                "    Match *\n"
+                "    Allowlist_key message\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Remove_key level\n"), "F246"),
+            ["high"])
+        self.assertEqual(self._sev(self._fb(base), "F246"),
+                         [])
+
+    def test_f247_lua_wasm_missing(self):
+        base = ("[INPUT]\n    Name dummy\n"
+                "    Tag dummy.test\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "[FILTER]\n    Name lua\n"
+            "    Match *\n"), "F247"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "[FILTER]\n    Name lua\n"
+            "    Match *\n    Code function cb() end\n"
+            "    Call cb\n"), "F247"), [])
+        self.assertEqual(self._sev(self._fb(
+            base + "[FILTER]\n    Name wasm\n"
+            "    Match *\n    WASM_Path /tmp/x.wasm\n"),
+            "F247"), ["medium"])
+
+    def test_f248_health_no_http(self):
+        base = ("[SERVICE]\n    Health_Check On\n"
+                "[INPUT]\n    Name dummy\n"
+                "    Tag dummy.test\n"
+                "[OUTPUT]\n    Name stdout\n"
+                "    Match *\n")
+        self.assertEqual(self._sev(self._fb(base), "F248"),
+                         ["low"])
+        self.assertEqual(self._sev(self._fb(
+            base.replace("Health_Check On",
+                         "Health_Check On\n"
+                         "    HTTP_Server On")), "F248"),
+            [])
+
+    def test_f249_grep_logical_exclude(self):
+        base = ("[INPUT]\n    Name dummy\n"
+                "    Tag dummy.test\n"
+                "[FILTER]\n    Name grep\n    Match *\n"
+                "    Logical_Op and\n"
+                "    Regex message error\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Exclude message hello\n"),
+            "F249"), ["low"])
+        self.assertEqual(self._sev(self._fb(base), "F249"),
+                         [])
+
+    def test_f250_rewrite_tag_self_match(self):
+        base = ("[INPUT]\n    Name dummy\n"
+                "    Tag raw.test\n"
+                "[FILTER]\n    Name rewrite_tag\n"
+                "    Match raw.*\n")
+        self.assertEqual(self._sev(self._fb(
+            base + "    Rule $message ^hello$ "
+            "raw.routed false\n"), "F250"), ["medium"])
+        self.assertEqual(self._sev(self._fb(
+            base + "    Rule $message ^hello$ "
+            "routed.raw false\n"), "F250"), [])
+
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V056", "V057", "F093", "F094"):
@@ -10035,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 407)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 415)  # updated 19:30
 
 
 
@@ -10143,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 407)
+        self.assertEqual(len(KNOWN_RULES), 415)
 
 
 
@@ -10262,8 +10371,8 @@ class Session20261225_2030RulesTest(unittest.TestCase):
 
     def test_known_rules_cover_new_rules(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("V162", "F236", "F237", "F238", "F239",
-                     "F240", "F241", "F242", "F243"):
+        for rule in ("V163", "F244", "F245", "F246", "F247",
+                     "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
-        # 405 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 407)
+        # 413 rules + G001/G002.
+        self.assertEqual(len(KNOWN_RULES), 415)

@@ -280,8 +280,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 163)]
-    + [f"F{i:03d}" for i in range(1, 244)]
+    [f"V{i:03d}" for i in range(1, 164)]
+    + [f"F{i:03d}" for i in range(1, 251)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6009,6 +6009,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v156_v158_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
+    f.extend(_v163_findings(comps))
     f.extend(_v049_findings(comps, global_ack))
     f.extend(_v050_findings(comps, global_ack))
     for c in comps:
@@ -14636,6 +14637,356 @@ def _f236_f243_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-25 23:30 session rules (V163) ---
+# Measured on Vector 0.64.0: aws_sqs delete_message=false
+# validates clean; generate-schema default is true and the
+# description itself frames false as a debugging/setup aid.
+# Undeleted messages become visible again after the
+# visibility timeout and are redelivered (duplicates, and
+# eventually DLQ), so a debug leftover silently multiplies
+# downstream records. Rejected this session: udp
+# raw_message_key (already F136), prometheus_remote_write
+# stale expiration (no such config option in 5.2.2 help),
+# most parallel-research candidates already covered
+# (V011/V022 bool shorthand, V051 ${VAR}, V013 exclusive
+# route, V042 window, V045 reduce, V019/V044 throttle,
+# V034 batch timeout, F046 reserve_data, F060/F109
+# allowlist, F025 acks=0, F183 topic_key).
+OWN_MEASUREMENT_2330_V = ("自社実測（2026-12-25、Vector 0.64.0 "
+                          "validate／generate-schema）")
+VECTOR_SQS_2330 = ("https://vector.dev/docs/reference/"
+                   "configuration/sources/aws_sqs/")
+
+
+def _v163_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        delete = (c.get("delete_message") or "").strip() \
+            .strip("\"'").lower()
+        if c.kind == "source" and ctype == "aws_sqs" \
+                and delete == "false":
+            f.append(Finding(
+                "V163", "medium",
+                "aws_sqs delete_message=false で処理済み"
+                "メッセージが再配信され続ける",
+                "delete_message=false（既定 true、0.64.0 "
+                "generate-schema 実測。公式説明もデバッグ／"
+                "初期設定用と明記）。処理後もメッセージが"
+                "削除されず、可視性タイムアウト後に再配信"
+                "されて下流で重複し、最終的に DLQ へ移る。"
+                "validate は無警告で通る（実測）。",
+                "delete_message を外す（既定 true）か true "
+                "にする。デバッグで意図的に残すなら抑制設定"
+                "に理由と期限を残す。",
+                VECTOR_SQS_2330 + "（delete_message）／"
+                + OWN_MEASUREMENT_2330_V,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+# --- 2026-12-25 23:30 session rules (F244-F250) ---
+# Measured on Fluent Bit 5.2.2, local only: statsd input
+# with metrics off (the help default) feeding only
+# prometheus_exporter produced no series and no warning,
+# metrics on produced the series; dummy log input feeding
+# only prometheus_exporter / prometheus_remote_write
+# produced nothing (no scrape series, no POST, no
+# warning); cpu metrics input to stdout also produced
+# nothing while file output converted metrics to records,
+# so only the log->metrics-only direction is ruled here.
+# record_modifier allowlist+remove_key dropped the whole
+# record (allowlist alone delivered it). lua without
+# script/code or call and wasm without path/function fail
+# --dry-run (exit 1). health_check on with http_server off
+# passes --dry-run and opens no listener. grep
+# Logical_Op+Regex+Exclude passes --dry-run and the
+# Exclude still drops (official manual calls the
+# combination an error). rewrite_tag whose new tag matches
+# its own Match is rejected at runtime with an emitter
+# cycle error.
+OWN_MEASUREMENT_2330_F = ("自社実測（2026-12-25、Fluent Bit "
+                          "5.2.2 実バイナリ再現）")
+FLUENT_STATSD_2330 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/inputs/statsd")
+FLUENT_PE_2330 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/outputs/prometheus-exporter")
+FLUENT_RM_2330 = ("https://docs.fluentbit.io/manual/"
+                  "pipeline/filters/record-modifier")
+FLUENT_LUA_2330 = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/filters/lua")
+FLUENT_WASM_2330 = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/filters/wasm")
+FLUENT_SVC_2330 = ("https://docs.fluentbit.io/manual/"
+                   "administration/configuring-fluent-bit/"
+                   "yaml/service-section")
+FLUENT_GREP_2330 = ("https://docs.fluentbit.io/manual/"
+                    "pipeline/filters/grep")
+FLUENT_RWT_2330 = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/filters/rewrite-tag")
+_METRICS_ONLY_OUTPUTS_2330 = frozenset({
+    "prometheus_exporter", "prometheus_remote_write"})
+_LOG_INPUTS_2330 = frozenset({
+    "dummy", "tail", "syslog", "tcp", "udp", "http",
+    "forward", "exec", "systemd", "docker", "winlog",
+    "kafka", "mqtt", "splunk", "elasticsearch", "stdin"})
+
+
+def _f244_f250_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    inputs = [c for c in comps if c.kind == "input"]
+    outputs = [c for c in comps if c.kind == "output"]
+    filters = [c for c in comps if c.kind == "filter"]
+    service = next((c for c in comps if c.kind == "service"),
+                   None)
+
+    def name_of(c):
+        return (c.get("name") or "").strip().lower()
+
+    def match_state(out, tag):
+        """True definite match, False definite no-match,
+        None unknown (placeholder / missing Match)."""
+        match = (out.get("match") or "").strip().strip("\"'")
+        regex = (out.get("match_regex") or "").strip() \
+            .strip("\"'")
+        if not match and not regex:
+            return None
+        states = []
+        if match:
+            if _is_placeholder(match):
+                states.append(None)
+            elif tag:
+                states.append(_glob_intersects(match, tag))
+            else:
+                states.append(match == "*")
+        if regex:
+            if _is_placeholder(regex) or not tag \
+                    or "*" in tag:
+                states.append(None)
+            else:
+                try:
+                    states.append(
+                        re.search(regex, tag) is not None)
+                except re.error:
+                    states.append(None)
+        if True in states:
+            return True
+        if None in states:
+            return None
+        return False
+
+    # F244/F245: signal-type mismatch into metrics-only
+    # outputs. Conservative: skip when rewrite_tag can
+    # retag or processors can convert, and require a
+    # definite metrics-only match with no definite or
+    # unknown log-capable match.
+    retag = any(name_of(c) == "rewrite_tag" for c in filters)
+    processors = any(
+        any(k.startswith("processors") for k in c.props)
+        for c in comps)
+    if outputs and not retag and not processors:
+        for c in inputs:
+            iname = name_of(c)
+            tag = (c.get("tag") or "").strip().strip("\"'")
+            if _is_placeholder(tag):
+                continue
+            metrics_hit = any(
+                name_of(o) in _METRICS_ONLY_OUTPUTS_2330
+                and match_state(o, tag) is True
+                for o in outputs)
+            log_hit = any(
+                name_of(o) not in _METRICS_ONLY_OUTPUTS_2330
+                and match_state(o, tag) is not False
+                for o in outputs)
+            if not metrics_hit or log_hit:
+                continue
+            if iname == "statsd" and not _truthy(
+                    c.get("metrics") or ""):
+                f.append(Finding(
+                    "F244", "medium",
+                    "statsd metrics 未有効のままメトリクス"
+                    "専用 OUTPUT だけに届いている",
+                    "statsd 入力の metrics は既定 off"
+                    "（5.2.2 help 実測）でイベントはログ型に"
+                    "なる。行き先が prometheus_exporter / "
+                    "prometheus_remote_write 等のメトリクス"
+                    "専用 OUTPUT だけだと、系列は一切出ず"
+                    "警告も出ない（5.2.2 実測: metrics off "
+                    "で scrape に系列なし、on で出現）。",
+                    "statsd 入力に Metrics On を付けるか、"
+                    "ログ型のまま受ける OUTPUT を併設する。",
+                    FLUENT_STATSD_2330 + "（metrics）／"
+                    + OWN_MEASUREMENT_2330_F,
+                    FLUENT_APPLIES, c.label))
+            elif iname in _LOG_INPUTS_2330:
+                f.append(Finding(
+                    "F245", "medium",
+                    "ログ入力の行き先がメトリクス専用 "
+                    "OUTPUT だけで全件消える",
+                    f"{iname} 入力はログ型イベントを出すが、"
+                    "一致する OUTPUT が prometheus_exporter"
+                    " / prometheus_remote_write 等の"
+                    "メトリクス専用だけのため、ログは"
+                    "配送されず警告も出ない（5.2.2 実測: "
+                    "dummy→prometheus_exporter は scrape "
+                    "系列なし、dummy→prometheus_remote_"
+                    "write は POST なし）。",
+                    "ログを受ける OUTPUT を併設するか、"
+                    "Match を分けてメトリクス入力だけを"
+                    "メトリクス専用 OUTPUT へ向ける。",
+                    FLUENT_PE_2330 + "／"
+                    + OWN_MEASUREMENT_2330_F,
+                    FLUENT_APPLIES, c.label))
+
+    for c in filters:
+        fname = name_of(c)
+        if fname == "record_modifier":
+            allow = _prop_values(c, "allowlist_key",
+                                 "whitelist_key")
+            remove = _prop_values(c, "remove_key")
+            if allow and remove:
+                f.append(Finding(
+                    "F246", "high",
+                    "record_modifier allowlist_key と "
+                    "remove_key の併用でレコード全体が消える",
+                    "allowlist_key と remove_key は公式に"
+                    "排他とされる組み合わせ。5.2.2 実測では"
+                    "--dry-run は通るが、allowlist 単独では"
+                    "届いたレコードが併用時は1件も届か"
+                    "なかった（フィールド削減ではなく全件"
+                    "消失）。",
+                    "allowlist_key だけで残すキーを決めるか、"
+                    "remove_key だけで落とすキーを決める。"
+                    "併用しない。",
+                    FLUENT_RM_2330 + "（allowlist_key / "
+                    "remove_key）／" + OWN_MEASUREMENT_2330_F,
+                    FLUENT_APPLIES, c.label))
+        if fname == "lua":
+            has_code = bool((c.get("script") or "").strip()
+                            or (c.get("code") or "").strip())
+            has_call = bool((c.get("call") or "").strip())
+            if not has_code or not has_call:
+                miss = []
+                if not has_code:
+                    miss.append("script / code")
+                if not has_call:
+                    miss.append("call")
+                f.append(Finding(
+                    "F247", "medium",
+                    "lua フィルタの必須項目欠落で起動失敗する",
+                    " / ".join(miss) + " が未設定。5.2.2 "
+                    "実測では --dry-run の時点で filter "
+                    "cannot be loaded となり終了コード1で"
+                    "起動しない（パイプライン全体が止まる）。",
+                    "script か code と、呼び出す関数名 call "
+                    "の両方を明示する。",
+                    FLUENT_LUA_2330 + "（script / code / "
+                    "call）／" + OWN_MEASUREMENT_2330_F,
+                    FLUENT_APPLIES, c.label))
+        if fname == "wasm":
+            miss = [k for k in ("wasm_path", "function_name")
+                    if not (c.get(k) or "").strip()]
+            if miss:
+                f.append(Finding(
+                    "F247", "medium",
+                    "wasm フィルタの必須項目欠落で起動失敗する",
+                    " / ".join(miss) + " が未設定。5.2.2 "
+                    "実測では --dry-run の時点で初期化に"
+                    "失敗し終了コード1で起動しない"
+                    "（パイプライン全体が止まる）。",
+                    "WASM_Path と Function_Name の両方を"
+                    "明示する。",
+                    FLUENT_WASM_2330 + "（WASM_Path / "
+                    "Function_Name）／"
+                    + OWN_MEASUREMENT_2330_F,
+                    FLUENT_APPLIES, c.label))
+        if fname == "grep" and (c.get("logical_op")
+                                or "").strip():
+            if _prop_values(c, "regex") \
+                    and _prop_values(c, "exclude"):
+                f.append(Finding(
+                    "F249", "low",
+                    "grep Logical_Op と Regex / Exclude "
+                    "併用の実効条件が公式と食い違う",
+                    "公式は Logical_Op 設定時の Regex と "
+                    "Exclude 併用をエラーとするが、5.2.2 "
+                    "実測では --dry-run は通り、Exclude に"
+                    "一致したレコードは Regex 一致でも"
+                    "落とされた。意図した論理条件になって"
+                    "いない可能性がある。",
+                    "Logical_Op を使うなら Regex だけに"
+                    "寄せるか、Exclude を外して条件を"
+                    "明示し直す。",
+                    FLUENT_GREP_2330 + "（Logical_Op）／"
+                    + OWN_MEASUREMENT_2330_F,
+                    FLUENT_APPLIES, c.label))
+        if fname == "rewrite_tag":
+            match = (c.get("match") or "").strip() \
+                .strip("\"'")
+            regex = (c.get("match_regex") or "").strip() \
+                .strip("\"'")
+            for raw in _prop_values(c, "rule"):
+                parts = raw.split()
+                if len(parts) < 3:
+                    continue
+                new_tag = parts[2].strip("\"'")
+                keep = len(parts) > 3 and _truthy(parts[3])
+                if "$" in new_tag or "<" in new_tag \
+                        or _is_placeholder(new_tag):
+                    continue
+                hit = False
+                if match and not _is_placeholder(match):
+                    hit = _glob_intersects(match, new_tag)
+                if regex and not _is_placeholder(regex):
+                    try:
+                        hit = hit or re.search(
+                            regex, new_tag) is not None
+                    except re.error:
+                        pass
+                if hit:
+                    f.append(Finding(
+                        "F250",
+                        "low" if keep else "medium",
+                        "rewrite_tag の新タグが自フィルタの "
+                        "Match に再一致して再発行が拒否される",
+                        f"新タグ {new_tag} が自フィルタの "
+                        "Match に一致する。5.2.2 実測では"
+                        "emitter cycle detected エラーで"
+                        "再発行が拒否され、"
+                        + ("KEEP 有効のため元レコードだけが"
+                           "残る。" if keep else
+                           "KEEP 無効のため書き換え分は"
+                           "届かず消える。"),
+                        "新タグが自フィルタの Match に一致"
+                        "しない接頭辞に変えるか、Match を"
+                        "入力タグだけに絞る。",
+                        FLUENT_RWT_2330 + "（Rule / Match）／"
+                        + OWN_MEASUREMENT_2330_F,
+                        FLUENT_APPLIES, c.label))
+                    break
+
+    if service is not None and _truthy(
+            service.get("health_check") or "") \
+            and not _truthy(service.get("http_server")
+                            or ""):
+        f.append(Finding(
+            "F248", "low",
+            "health_check 有効だが http_server 無効で"
+            "ヘルスエンドポイントが開かない",
+            "health_check は http_server 有効が前提"
+            "（公式）。5.2.2 実測では http_server off の"
+            "まま --dry-run は通り、起動しても"
+            "ヘルスエンドポイントのポートは開かなかった"
+            "ため、probe や監視が機能しないままログだけ"
+            "流れる。",
+            "HTTP_Server On と HTTP_Listen / HTTP_Port を"
+            "明示するか、health_check を外す。",
+            FLUENT_SVC_2330 + "（health_check / "
+            "http_server）／" + OWN_MEASUREMENT_2330_F,
+            FLUENT_APPLIES, service.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -14684,6 +15035,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f223_f229_findings(comps))
     f.extend(_f230_f235_findings(comps))
     f.extend(_f236_f243_findings(comps))
+    f.extend(_f244_f250_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
