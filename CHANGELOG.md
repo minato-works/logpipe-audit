@@ -10,10 +10,25 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V200 and Fluent Bit rules F114-F299
+- Vector rules V066-V203 and Fluent Bit rules F114-F301
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 499 rules total, 905 tests). The
+  binaries unless noted; 504 rules total, 912 tests). The
   batches below are newest first.
+
+- V201-V203, F300-F301 (504 rules): a remap branch condition
+  (if / while) referencing a near-miss of an assigned field
+  never runs the branch -- V201 medium. A sink template
+  (path etc.) referencing a near-miss fails to render and the
+  event is dropped -- V202 high. A sample / throttle exclude
+  condition referencing a near-miss never excludes, so the
+  events meant to be protected are thinned too -- V203 high
+  for sample rate >= 10, otherwise medium. A grep Regex key
+  that is a near-miss matches nothing and every record is
+  dropped -- F300 high. A modify Condition Key_does_not_exist
+  key that is a near-miss always matches, so the operations
+  apply unconditionally -- F301 medium. F299 now also covers
+  Key_value_does_not_equal / does_not_match on a near-miss
+  key (measured to never match on a missing key).
 
 - V198-V200, F296-F299 (499 rules): a route branch condition
   referencing a near-miss of an upstream-assigned field sends

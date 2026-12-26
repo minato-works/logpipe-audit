@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（499件＋G001/G002）
+## ルール（504件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -508,7 +508,10 @@ V196 sink encoding.except_fields が代入フィールドの近似綴りだと�
 V197 log_to_metric tags のテンプレート参照が代入フィールドの近似綴りだとタグが丸ごと落ちて系列が合流する（medium。公式＋実測） /
 V198 route 分岐条件が代入フィールドの近似綴りだと分岐に1件も流れず全て _unmatched に落ちる（_unmatched 未接続なら high、接続済みなら medium。公式＋実測） /
 V199 filter 条件が代入フィールドの近似綴りだと全イベントが無言で破棄される（high。公式＋実測） /
-V200 reduce group_by が代入フィールドの近似綴りだと分類が効かず全件1グループに畳まれる（medium。公式＋実測）
+V200 reduce group_by が代入フィールドの近似綴りだと分類が効かず全件1グループに畳まれる（medium。公式＋実測） /
+V201 remap の分岐条件（if / while）が代入フィールドの近似綴りだと分岐が常に不成立で else 側へ流れる（medium。公式＋実測） /
+V202 sink のテンプレート（path 等）が代入フィールドの近似綴りだとレンダリング失敗でイベントが破棄される（high。公式＋実測） /
+V203 sample / throttle の exclude 条件が代入フィールドの近似綴りだと除外が効かず守るつもりのイベントも間引かれる（sample rate 10以上は high、それ以外 medium。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -1033,7 +1036,9 @@ F295 nest Wildcard が前段の設定キーの近似綴りだとネストが無�
 F296 modify Remove_wildcard のパターンが前段の設定キーの前方一致になっていない（近似綴りや * 付き）と削除が無言で効かない（medium。公式＋実測） /
 F297 grep Exclude のキーが前段の設定キーの近似綴りだと除外が効かず対象レコードが素通りする（medium。公式＋実測） /
 F298 record_modifier Record のキーが設定済みだと上書きされずキーが二重になって配送される（medium。公式＋実測） /
-F299 modify Condition のキーが前段の設定キーの近似綴りだと Condition が常に不成立で modify 全体が不発になる（medium。公式＋実測）
+F299 modify Condition のキーが前段の設定キーの近似綴りだと Condition が常に不成立で modify 全体が不発になる（Key_value_does_not_equal / does_not_match も含む。medium。公式＋実測） /
+F300 grep Regex のキーが前段の設定キーの近似綴りだと一致せず全レコードが破棄される（high。公式＋実測） /
+F301 modify Condition Key_does_not_exist のキーが前段の設定キーの近似綴りだと常時成立し操作が条件なしで全件に適用される（medium。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
