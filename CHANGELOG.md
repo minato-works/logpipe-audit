@@ -10,10 +10,31 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V171 and Fluent Bit rules F114-F263
+- Vector rules V066-V171 and Fluent Bit rules F114-F265
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 434 rules total, 782 tests). The
+  binaries unless noted; 436 rules total, 796 tests). The
   batches below are newest first.
+
+- F264-F265 + F251/F262/V020 fixes (436 rules): a grep
+  `Logical_Op` value typo (`andd`, `xor`) is not an error
+  -- measured on 5.2.2, it silently falls back to legacy
+  semantics (two Regex conditions, one matching: `and`
+  delivered 0/3, `andd`/`xor`/`legacy` delivered 3/3), so
+  records an intended AND was written to drop pass
+  through -- F264 high. A modify `Condition` name typo
+  (`Key_exist`) passes --dry-run but fails real startup
+  (exit 255, Invalid config for condition) -- F265
+  medium; rule-name typos are rejected by --dry-run.
+  F251 now also covers content_modifier context /
+  converted_type value typos, convert without
+  converted_type, and otel_scope_name/version key
+  mismatch (all dry-run-passing startup failures), and
+  no longer flags `action: convert`, which is valid.
+  F262 now also covers metrics_selector `context` typos
+  (`delete_label` kills the input at runtime). Kafka
+  `acks=0` with `acknowledgements.enabled=true` is now
+  V020 high: the ack is backed by no broker response,
+  a false end-to-end guarantee that still validates.
 
 - F261-F263 (434 rules): a YAML `defaults:` anchor that
   nothing merges is never applied (measured: storage.type

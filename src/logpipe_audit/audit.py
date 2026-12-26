@@ -7032,15 +7032,38 @@ def _audit_vector_components(comps, global_ack: bool,
             # ISR), so delivery failure is invisible and unretryable.
             acks = c.get("librdkafka_options.acks",
                          "librdkafka_options.request.required.acks")
+            ack_enabled = _truthy(
+                c.get("acknowledgements.enabled") or "") \
+                or (c.get("acknowledgements") or "").lower() \
+                == "true"
             if acks is not None and acks.strip().strip("\"'") == "0":
+                # Measured 2026-12-26 (10:30): acks=0 together
+                # with acknowledgements.enabled=true still
+                # validates clean (0.64.0, --skip-healthchecks)
+                # -- the ack the source waits for is then
+                # backed by no broker response at all, a
+                # false end-to-end guarantee, hence high.
+                # A librdkafka_options key typo (ack) is loud
+                # instead: producer creation fails at startup
+                # ("No such configuration property"), so no
+                # rule for that.
                 f.append(Finding(
-                    "V020", "info" if inherited else "medium",
+                    "V020",
+                    "info" if inherited else
+                    "high" if ack_enabled else "medium",
                     "kafka librdkafka_options acks=0（配送確認なし）",
                     "acks=0 ではブローカーが応答を一切返さない（既定 -1 = "
                     "全 ISR コミット待ち）。ブローカー未達・リーダー障害でも"
-                    "成功扱いになり、再送も効かない。acknowledgements を"
-                    "有効にしても、この経路では「届いた」ことの裏付けに"
-                    "ならない。vector validate は通る（0.64.0 実測）。",
+                    "成功扱いになり、再送も効かない。"
+                    + ("この sink は acknowledgements.enabled=true "
+                       "だが、その ack はブローカー応答の裏付けが"
+                       "一切ないまま source へ返るため、"
+                       "end-to-end 保証があるように見えて実際は"
+                       "ない（acks=0＋ack 有効でも validate は"
+                       "通る、0.64.0 実測）。" if ack_enabled else
+                       "acknowledgements を有効にしても、この経路"
+                       "では「届いた」ことの裏付けにならない。"
+                       "vector validate は通る（0.64.0 実測）。"),
                     "acks を all（-1）に戻す。喪失許容のメトリクス用途なら"
                     "理由を記録して抑制する。",
                     LIBRDKAFKA_CONFIG + "（acks）／" + OWN_MEASUREMENT_CAND13,
@@ -15608,7 +15631,28 @@ FLUENT_SVC_0030 = ("https://docs.fluentbit.io/manual/"
                    "yaml/service-section")
 _CM_ACTIONS_0030 = frozenset({
     "insert", "upsert", "delete", "rename", "hash",
-    "extract"})
+    "extract", "convert"})
+# Measured 2026-12-26 (10:30 session) on Fluent Bit 5.2.2:
+# `action: convert` + converted_type int is valid and delivers
+# (F251 used to flag it -- false positive, fixed here). The
+# neighbouring value typos all pass --dry-run and fail real
+# startup with exit 255: context `attribute` / `log_body` /
+# `span_attributes` under logs: ("unknown logs context"),
+# converted_type `float` / `integer` / `bool` ("unsupported
+# converted_type"; valid string/boolean/int/double), convert
+# without converted_type, and context otel_scope_name /
+# otel_scope_version with a key other than name / version.
+# Valid logs contexts measured: attributes, body, metadata,
+# otel_resource_attributes, otel_scope_name,
+# otel_scope_version, otel_scope_attributes,
+# otel_log_attributes (case-insensitive).
+_CM_LOG_CONTEXTS_1030 = frozenset({
+    "attributes", "body", "metadata",
+    "otel_resource_attributes", "otel_scope_name",
+    "otel_scope_version", "otel_scope_attributes",
+    "otel_log_attributes"})
+_CM_CONVERTED_TYPES_1030 = frozenset({
+    "string", "boolean", "int", "double"})
 _METRIC_INPUTS_0030 = frozenset({
     "cpu", "mem", "disk", "netif", "thermal",
     "node_exporter_metrics", "prometheus_scrape",
@@ -15665,6 +15709,115 @@ def _f251_f253_findings(comps) -> list[Finding]:
                     "する。",
                     FLUENT_CM_0030 + "（extract / pattern）／"
                     + OWN_MEASUREMENT_0030_F,
+                    FLUENT_APPLIES, c.label))
+            # F251 extension (2026-12-26 10:30): context /
+            # converted_type value typos and convert without
+            # converted_type -- same dry-run-passes,
+            # startup-255 shape. Signal comes from the
+            # parallel _processor_signals list; context is
+            # only judged under logs: (the measured set),
+            # other signals are left alone to avoid FPs.
+            signals = [x.split(":", 1)[0].strip().lower()
+                       for x in (c.props.get(
+                           "_processor_signals") or "")
+                       .split(";") if ":" in x]
+            entries = [x for x in raw_procs.split(";") if x]
+            signal = ""
+            if entry in entries:
+                idx = entries.index(entry)
+                if idx < len(signals):
+                    signal = signals[idx]
+            context = kv.get("context", "").strip() \
+                .strip("\"'").lower()
+            if signal == "logs" and context \
+                    and context not in _CM_LOG_CONTEXTS_1030 \
+                    and not _is_placeholder(context):
+                f.append(Finding(
+                    "F251", "medium",
+                    "content_modifier の context 値ミスで"
+                    "実起動が失敗する（--dry-run は通る）",
+                    f"context={context} は logs の正規値"
+                    "（attributes / body / metadata / "
+                    "otel_resource_attributes / "
+                    "otel_scope_name / otel_scope_version / "
+                    "otel_scope_attributes / "
+                    "otel_log_attributes、大文字小文字不問）"
+                    "にない。5.2.2 実測では attribute / "
+                    "log_body / span_attributes は "
+                    "--dry-run 成功だが実起動で unknown "
+                    "logs context となり終了コード255で"
+                    "パイプライン全体が止まった。",
+                    "context を正規値に直す（レコード本体は "
+                    "body、メタデータは attributes / "
+                    "metadata）。",
+                    FLUENT_CM_0030 + "（context）／"
+                    "自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                    "実バイナリ再現）",
+                    FLUENT_APPLIES, c.label))
+            scope_key = {"otel_scope_name": "name",
+                         "otel_scope_version": "version"}.get(
+                             context)
+            cm_key = kv.get("key", "").strip().strip("\"'")
+            if scope_key and cm_key \
+                    and cm_key.lower() != scope_key \
+                    and not _is_placeholder(cm_key):
+                f.append(Finding(
+                    "F251", "medium",
+                    "content_modifier の otel_scope context "
+                    "と key が食い違い実起動が失敗する",
+                    f"context={context} では key は "
+                    f"{scope_key} でなければならないが "
+                    f"key={cm_key} になっている。5.2.2 "
+                    "実測では --dry-run は通るが実起動で "
+                    "requires the name of the key to be "
+                    f"'{scope_key}' と終了コード255に"
+                    "なった。",
+                    f"key を {scope_key} にするか、context "
+                    "を対象に合う値に直す。",
+                    FLUENT_CM_0030 + "（context / key）／"
+                    "自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                    "実バイナリ再現）",
+                    FLUENT_APPLIES, c.label))
+            converted = kv.get("converted_type", "").strip() \
+                .strip("\"'").lower()
+            if converted \
+                    and converted not in \
+                    _CM_CONVERTED_TYPES_1030 \
+                    and not _is_placeholder(converted):
+                f.append(Finding(
+                    "F251", "medium",
+                    "content_modifier の converted_type "
+                    "値ミスで実起動が失敗する"
+                    "（--dry-run は通る）",
+                    f"converted_type={converted} は正規値"
+                    "（string / boolean / int / double）に"
+                    "ない。5.2.2 実測では float / integer / "
+                    "bool は --dry-run 成功だが実起動で "
+                    "unsupported converted_type と終了"
+                    "コード255になった。",
+                    "converted_type を string / boolean / "
+                    "int / double のいずれかに直す（浮動"
+                    "小数は double、整数は int）。",
+                    FLUENT_CM_0030 + "（converted_type）／"
+                    "自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                    "実バイナリ再現）",
+                    FLUENT_APPLIES, c.label))
+            elif action == "convert" and not converted:
+                f.append(Finding(
+                    "F251", "medium",
+                    "content_modifier convert に "
+                    "converted_type がなく実起動が失敗する",
+                    "action=convert だが converted_type が"
+                    "ない。5.2.2 実測では --dry-run は通る"
+                    "が実起動は processor 初期化失敗で終了"
+                    "コード255となり、パイプライン全体が"
+                    "止まる。",
+                    "converted_type（string / boolean / "
+                    "int / double）を明示する。",
+                    FLUENT_CM_0030
+                    + "（convert / converted_type）／"
+                    "自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                    "実バイナリ再現）",
                     FLUENT_APPLIES, c.label))
         # F253: processor signal vs input signal mismatch.
         if c.kind == "input":
@@ -16501,6 +16654,8 @@ def _f261_f263_findings(comps) -> list[Finding]:
             bad = []
             for key, valid in (
                     ("action", r"include|exclude"),
+                    ("context",
+                     r"metric_name|delete_label_value"),
                     ("operation_type",
                      r"(prefix|substring)(_match)?")):
                 m = re.search(r"(?:^|\|)" + key + r"=([^|]*)",
@@ -16519,16 +16674,22 @@ def _f261_f263_findings(comps) -> list[Finding]:
                     "（--dry-run は通る）",
                     "metrics_selector の " + "、".join(bad)
                     + " は正規値ではない（action は include / "
-                    "exclude、operation_type は prefix / substring"
-                    "（_match 付き可）、いずれも大文字小文字は"
-                    "問わない）。5.2.2 実測では --dry-run は成功"
-                    "するのに、実起動で unknown action type と"
+                    "exclude、context は metric_name / "
+                    "delete_label_value、operation_type は "
+                    "prefix / substring（_match 付き可）、"
+                    "いずれも大文字小文字は問わない）。5.2.2 "
+                    "実測では --dry-run は成功するのに、実起動で "
+                    "unknown action type / unknown context と"
                     "なって processor 初期化に失敗し、入力全体が"
-                    "死んでメトリクスが1件も出なかった。フィールド"
-                    "名ミスは --dry-run で弾かれるが、値ミスは"
-                    "弾かれない。",
-                    "action を include / exclude、operation_type "
-                    "を prefix / substring に直す。デプロイ前の"
+                    "死んでメトリクスが1件も出なかった"
+                    "（context: delete_label で実測、"
+                    "METRIC_NAME / DELETE_LABEL_VALUE の大文字"
+                    "形は正常）。フィールド名ミスは --dry-run "
+                    "で弾かれるが、値ミスは弾かれない。",
+                    "action を include / exclude、context を "
+                    "metric_name / delete_label_value、"
+                    "operation_type を prefix / substring に"
+                    "直す。デプロイ前の"
                     "--dry-run だけでは検出できないため、起動"
                     "ログの unknown action type も監視する。",
                     FLUENT_PROCESSORS_0930 + "／"
@@ -16590,6 +16751,110 @@ def _f261_f263_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 10:30 session (F264-F265) ---
+# Measured on Fluent Bit 5.2.2, local only:
+# - F264: grep Logical_Op with an invalid value (andd / xor)
+#   passes --dry-run and silently falls back to legacy
+#   semantics: with two Regex conditions of which one matches,
+#   `and` delivered 0/3 while `andd` / `xor` / `legacy`
+#   delivered 3/3. and/or are case-insensitive (AND/And/OR
+#   measured). A typo meant as AND therefore lets records
+#   through that the filter was written to drop.
+# - F265: modify Condition with an unknown condition name
+#   (Key_exist) passes --dry-run but real startup exits 255
+#   ("Invalid config for condition"). Condition names are
+#   case-insensitive (key_exists / KEY_EXISTS measured). Rule
+#   name typos (Removee/Addd) and labels processor key typos
+#   (delet) are rejected by --dry-run already, so they need
+#   no rule. Vector wasm transform is removed since 0.17
+#   (validate: unknown variant, exit 78) -- nothing to add.
+OWN_MEASUREMENT_1030 = ("自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+_MODIFY_CONDITIONS_1030 = frozenset({
+    "key_exists", "key_does_not_exist", "a_key_matches",
+    "no_key_matches", "key_value_equals",
+    "key_value_does_not_equal", "key_value_matches",
+    "key_value_does_not_match",
+    "matching_keys_have_matching_values",
+    "matching_keys_do_not_have_matching_values"})
+
+
+def _f264_f265_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().lower()
+        if name == "grep":
+            op = (c.get("logical_op") or "").strip() \
+                .strip("\"'")
+            if op and op.lower() not in ("and", "or",
+                                         "legacy") \
+                    and not _is_placeholder(op):
+                f.append(Finding(
+                    "F264", "high",
+                    "grep Logical_Op の値ミスで legacy "
+                    "意味論に無言フォールバックする",
+                    f"Logical_Op={op} は正規値（and / or / "
+                    "legacy、大文字小文字不問）にない。"
+                    "5.2.2 実測では --dry-run は成功し、"
+                    "実起動でもエラーにならず legacy として"
+                    "動いた: Regex 2条件のうち1つだけ一致"
+                    "するレコードは and では配送0件、"
+                    "andd / xor / legacy では3件全て配送"
+                    "された。and のつもりのタイプミスだと、"
+                    "落とすはずだったレコードが素通りする"
+                    "（秘匿フィールドの除外条件なら漏洩に"
+                    "なる）。",
+                    "Logical_Op を and / or / legacy の"
+                    "いずれかに直す。legacy が意図的なら"
+                    "明示し、Regex の本数と Exclude 併用の"
+                    "実効条件を確認する。",
+                    FLUENT_GREP + "（Logical_Op）／"
+                    + OWN_MEASUREMENT_1030,
+                    FLUENT_APPLIES, c.label))
+        if name == "modify":
+            bad = []
+            for entry in _prop_values(c, "condition"):
+                parts = str(entry).strip().split()
+                if not parts:
+                    continue
+                cond = parts[0].strip("\"'")
+                if cond.lower() not in \
+                        _MODIFY_CONDITIONS_1030 \
+                        and not _is_placeholder(cond):
+                    bad.append(cond)
+            if bad:
+                f.append(Finding(
+                    "F265", "medium",
+                    "modify Condition の条件名ミスで実起動が"
+                    "失敗する（--dry-run は通る）",
+                    "Condition " + "、".join(bad)
+                    + " は正規の条件名（Key_exists / "
+                    "Key_does_not_exist / A_key_matches / "
+                    "No_key_matches / Key_value_equals / "
+                    "Key_value_does_not_equal / "
+                    "Key_value_matches / "
+                    "Key_value_does_not_match / "
+                    "Matching_keys_have_matching_values / "
+                    "Matching_keys_do_not_have_matching_"
+                    "values、大文字小文字不問）にない。"
+                    "5.2.2 実測では Key_exist は --dry-run "
+                    "成功だが実起動で Invalid config for "
+                    "condition と終了コード255になり、"
+                    "パイプライン全体が止まった。ルール名"
+                    "ミス（Removee 等）は --dry-run で"
+                    "弾かれるが、条件名ミスは弾かれない。",
+                    "条件名を正規値に直す。デプロイ前の "
+                    "--dry-run だけでは検出できないため、"
+                    "起動ログの Invalid config for "
+                    "condition も監視する。",
+                    FLUENT_MODIFY + "（Condition）／"
+                    + OWN_MEASUREMENT_1030,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -16645,6 +16910,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f258_f259_findings(comps))
     f.extend(_f260_findings(comps))
     f.extend(_f261_f263_findings(comps))
+    f.extend(_f264_f265_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

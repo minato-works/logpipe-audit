@@ -2187,7 +2187,9 @@ acks = "0"
 """
         _, findings = audit(toml)
         v020 = [f for f in findings if f.rule == "V020"]
-        self.assertEqual({f.severity for f in v020}, {"medium", "low"})
+        # acks=0 + acknowledgements.enabled=true: high
+        # (false end-to-end guarantee, 2026-12-26 10:30)
+        self.assertEqual({f.severity for f in v020}, {"high", "low"})
         yaml = """
 sources:
   in:
@@ -11264,3 +11266,182 @@ class TestSession20261226_0930Rules(unittest.TestCase):
         for rule in ("F261", "F262", "F263"):
             self.assertIn(rule, KNOWN_RULES)
         self.assertEqual(len(KNOWN_RULES), 436)
+
+
+class TestSession20261226_1030Rules(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _GREP = ("[INPUT]\n    Name dummy\n    Tag app\n"
+             "[FILTER]\n    Name grep\n    Match app\n"
+             "    Logical_Op {op}\n"
+             "    Regex level error\n"
+             "    Regex service api\n"
+             "[OUTPUT]\n    Name stdout\n    Match app\n")
+
+    def test_f264_logical_op_typo_high(self):
+        for op in ("andd", "xor"):
+            _, findings = audit(self._GREP.format(op=op))
+            self.assertEqual(self._sev(findings, "F264"),
+                             ["high"], op)
+
+    def test_f264_valid_ops_silent(self):
+        for op in ("and", "AND", "And", "or", "OR", "legacy",
+                   "${OP}"):
+            _, findings = audit(self._GREP.format(op=op))
+            self.assertEqual(self._sev(findings, "F264"), [], op)
+
+    def test_f264_yaml_form(self):
+        cfg = ("pipeline:\n  inputs:\n    - name: dummy\n"
+               "      tag: app\n  filters:\n"
+               "    - name: grep\n      match: app\n"
+               "      logical_op: andd\n"
+               "      regex: level error\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: app\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F264"), ["high"])
+
+    _MODIFY = ("[INPUT]\n    Name dummy\n    Tag app\n"
+               "[FILTER]\n    Name modify\n    Match app\n"
+               "    Condition {cond}\n"
+               "    Remove secret\n"
+               "[OUTPUT]\n    Name stdout\n    Match app\n")
+
+    def test_f265_condition_typo_medium(self):
+        _, findings = audit(
+            self._MODIFY.format(cond="Key_exist secret"))
+        self.assertEqual(self._sev(findings, "F265"),
+                         ["medium"])
+
+    def test_f265_valid_conditions_silent(self):
+        for cond in ("Key_exists secret", "key_exists secret",
+                     "KEY_EXISTS secret",
+                     "Key_does_not_exist secret",
+                     "Key_value_equals level error",
+                     "A_key_matches level err.*",
+                     "Matching_keys_have_matching_values "
+                     "level level"):
+            _, findings = audit(self._MODIFY.format(cond=cond))
+            self.assertEqual(self._sev(findings, "F265"), [],
+                             cond)
+
+    _CM = ("pipeline:\n  inputs:\n    - name: dummy\n"
+           "      tag: app\n      processors:\n"
+           "        logs:\n"
+           "          - name: content_modifier\n"
+           "{body}"
+           "  outputs:\n    - name: stdout\n"
+           "      match: app\n")
+
+    def test_f251_convert_valid_silent(self):
+        cfg = self._CM.format(body=(
+            "            action: convert\n"
+            "            key: count\n"
+            "            converted_type: int\n"))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F251"), [])
+
+    def test_f251_context_typo_medium(self):
+        for ctx in ("attribute", "log_body",
+                    "span_attributes", "resource_attributes"):
+            cfg = self._CM.format(body=(
+                "            action: delete\n"
+                f"            context: {ctx}\n"
+                "            key: secret\n"))
+            _, findings = audit(cfg)
+            self.assertEqual(self._sev(findings, "F251"),
+                             ["medium"], ctx)
+
+    def test_f251_valid_contexts_silent(self):
+        for ctx in ("attributes", "body", "BODY", "metadata",
+                    "otel_resource_attributes",
+                    "otel_scope_attributes",
+                    "otel_log_attributes"):
+            cfg = self._CM.format(body=(
+                "            action: delete\n"
+                f"            context: {ctx}\n"
+                "            key: secret\n"))
+            _, findings = audit(cfg)
+            self.assertEqual(self._sev(findings, "F251"), [],
+                             ctx)
+
+    def test_f251_scope_context_key_mismatch(self):
+        cfg = self._CM.format(body=(
+            "            action: delete\n"
+            "            context: otel_scope_name\n"
+            "            key: secret\n"))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F251"),
+                         ["medium"])
+        cfg = self._CM.format(body=(
+            "            action: upsert\n"
+            "            context: otel_scope_version\n"
+            "            key: version\n"
+            "            value: v1\n"))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F251"), [])
+
+    def test_f251_converted_type_typo_and_missing(self):
+        for body in (
+                "            action: convert\n"
+                "            key: count\n"
+                "            converted_type: float\n",
+                "            action: convert\n"
+                "            key: count\n"):
+            _, findings = audit(self._CM.format(body=body))
+            self.assertEqual(self._sev(findings, "F251"),
+                             ["medium"], body)
+
+    def test_f262_context_typo_high(self):
+        cfg = ("pipeline:\n  inputs:\n"
+               "    - name: node_exporter_metrics\n"
+               "      tag: metrics\n"
+               "      processors:\n        metrics:\n"
+               "          - name: metrics_selector\n"
+               "            context: delete_label\n"
+               "            label: name stdout.0\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: metrics\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F262"), ["high"])
+
+    def test_f262_valid_context_silent(self):
+        for ctx in ("delete_label_value",
+                    "DELETE_LABEL_VALUE", "metric_name",
+                    "METRIC_NAME"):
+            cfg = ("pipeline:\n  inputs:\n"
+                   "    - name: node_exporter_metrics\n"
+                   "      tag: metrics\n"
+                   "      processors:\n        metrics:\n"
+                   "          - name: metrics_selector\n"
+                   f"            context: {ctx}\n"
+                   "            action: include\n"
+                   "            metric_name: /^node_cpu.*/\n"
+                   "  outputs:\n    - name: stdout\n"
+                   "      match: metrics\n")
+            _, findings = audit(cfg)
+            self.assertEqual(self._sev(findings, "F262"), [],
+                             ctx)
+
+    _KAFKA = ("sources:\n  in:\n    type: stdin\n"
+              "sinks:\n  k:\n    type: kafka\n"
+              "    inputs: [in]\n"
+              "    bootstrap_servers: 127.0.0.1:9092\n"
+              "    topic: logs\n"
+              "    encoding:\n      codec: json\n"
+              "{ack}"
+              "    librdkafka_options:\n"
+              "      acks: \"0\"\n")
+
+    def test_v020_acks0_with_ack_enabled_high(self):
+        cfg = self._KAFKA.format(ack=(
+            "    acknowledgements:\n      enabled: true\n"))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "V020"),
+                         ["high"])
+
+    def test_v020_acks0_without_ack_medium(self):
+        _, findings = audit(self._KAFKA.format(ack=""))
+        self.assertEqual(self._sev(findings, "V020"),
+                         ["medium"])

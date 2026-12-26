@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（434件＋G001/G002）
+## ルール（436件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -956,7 +956,7 @@ F247 lua / wasm フィルタの必須項目欠落で起動失敗（medium。公�
 F248 health_check 有効だが http_server 無効でヘルスエンドポイントが開かない（low。公式＋実測） /
 F249 grep Logical_Op と Regex / Exclude 併用の実効条件が公式と食い違う（low。公式＋実測） /
 F250 rewrite_tag の新タグが自フィルタの Match に再一致して再発行が拒否される（medium/low。公式＋実測） /
-F251 content_modifier 未知 action / extract pattern 欠落で実起動失敗（medium。公式＋実測） /
+F251 content_modifier 未知 action / extract pattern 欠落 / context・converted_type 値ミス / convert の converted_type 欠落 / otel_scope context と key の食い違いで実起動失敗（medium。--dry-run は通る。convert は正規 action。公式＋実測） /
 F252 hot_reload thread safety 無効化（low。公式＋実測） /
 F253 processor 信号種別が入力と違い一切実行されない（medium。公式＋実測） /
 F254 hot_reload.timeout が小さく reload でプロセス abort（medium/low。公式＋実測） /
@@ -967,8 +967,10 @@ F258 無制限リトライ＋memory 入力＋Mem_Buf_Limit で入力が障害中
 F259 SERVICE 近似キー（flush_interval / grace_period 等）が未知プロパティとして無視される（low/medium。公式＋実測） /
 F260 未知の YAML トップレベルセクション（servce: 等のタイプミス）が警告のみで無視される（近似名 medium、その他 low。リスト／スカラー／空／入れ子と pipeline 配下の未知コンポーネントは読み込み中止として G002。YAML stream_processor: のタスクも解析し F011 誤検知回避・F257 対象化。公式＋実測）
 F261 defaults: のアンカーがどこからも参照されず適用されない（storage.type 等の耐久性キー含みは high、その他 medium。defaults: は自動適用されず、未参照なら中身のキー名ミスも素通り。include 跨ぎ参照は追跡。公式＋実測） /
-F262 metrics_selector の action / operation_type 値ミス（includ、regex_match 等）は --dry-run を通るが実起動で入力全体が死ぬ（high。正規値は include/exclude、prefix/substring。公式＋実測） /
-F263 memrb 入力＋無制限リトライでリング上書き破棄が無言で進む（high。既定リング約9.8K、dropped_records 0 のまま・破棄メトリクスも API に出ず。F258 の裏返し。公式＋実測）
+F262 metrics_selector の action / context / operation_type 値ミス（includ、delete_label、regex_match 等）は --dry-run を通るが実起動で入力全体が死ぬ（high。正規値は include/exclude、metric_name/delete_label_value、prefix/substring。公式＋実測） /
+F263 memrb 入力＋無制限リトライでリング上書き破棄が無言で進む（high。既定リング約9.8K、dropped_records 0 のまま・破棄メトリクスも API に出ず。F258 の裏返し。公式＋実測） /
+F264 grep Logical_Op の値ミス（andd、xor 等）はエラーにならず legacy 意味論に無言フォールバックし、and のつもりでも落とすはずのレコードが素通りする（high。公式＋実測） /
+F265 modify Condition の条件名ミス（Key_exist 等）は --dry-run を通るが実起動で Invalid config for condition と失敗する（medium。ルール名ミスは --dry-run で弾かれる。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
