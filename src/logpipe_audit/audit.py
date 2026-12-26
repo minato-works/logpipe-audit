@@ -78,6 +78,8 @@ OWN_MEASUREMENT_FLUENT = "自社実測（2026-12-22、Fluent Bit 5.2.2/5.1.5 実
 # exclusive_route _unmatched and other unconsumed outputs: validate warns
 # "has no consumers" but exits 0, events are dropped).
 OWN_MEASUREMENT_ROUTING = "自社実測（2026-12-22、Fluent Bit 5.2.2 / Vector 0.64.0 実バイナリ再現）"
+OWN_MEASUREMENT_NODEST = ("自社実測（2026-12-27、Vector 0.64.0 / "
+                          "Fluent Bit 5.2.2 実バイナリ再現）")
 # Reproduced 2026-12-22 (16:30 session): Fluent Bit 5.2.2 tail without DB
 # skips lines appended while down (Read_From_Head default off); with DB
 # they are delivered; Read_From_Head On without DB duplicates instead.
@@ -2131,7 +2133,29 @@ def _audit_vector_topology(comps) -> list[Finding]:
     f: list[Finding] = []
     sinks = [c for c in comps if c.kind == "sink"]
     if not sinks:
-        return f  # fragment: consumers may live outside the audited set
+        # Destination-less audited set (2026-12-27 policy change,
+        # aligning with G001/G002): silence here passed a complete
+        # config with nowhere for events to go. One explicit high
+        # instead of per-producer spam; fragment users audit the
+        # whole set or suppress with a reason.
+        producers = [c for c in comps
+                     if c.kind in ("source", "transform")]
+        if producers:
+            f.append(Finding(
+                "V013", "high",
+                "監査対象内に sink がない（行き先なし）",
+                "source / transform はあるが sink が監査対象内に無く、"
+                "イベントの行き先がない。完全な設定なら Vector は"
+                "起動しない（0.64.0 実測: validate が「No sinks "
+                "defined」で終了コード78）。断片を単体で監査している"
+                "場合は行き先が未監査ファイルにある可能性があるため、"
+                "この指摘は「監査が完結していない」ことも含む。",
+                "sink を含む設定全体（config-dir ならディレクトリ"
+                "ごと）を一緒に監査する。意図的な断片単体監査なら"
+                "理由を記録して抑制する。",
+                VECTOR_ROUTE + "／" + OWN_MEASUREMENT_NODEST,
+                VECTOR_APPLIES, producers[0].label))
+        return f
     consumers = [c for c in comps if c.kind in ("transform", "sink")]
     inputs_by_comp = {}
     for c in consumers:
@@ -2279,7 +2303,31 @@ def _audit_fluent_routing(comps) -> list[Finding]:
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     if not outputs:
-        return f  # fragment: the other side may be in an unaudited file
+        # Destination-less audited set: see _audit_vector_topology.
+        # Unlike Vector, Fluent Bit starts anyway, so a complete
+        # config like this deletes everything at routing.
+        if inputs:
+            internal_only = all(
+                (c.get("name") or "").lower()
+                in ("fluentbit_metrics", "fluentbit-metrics")
+                for c in inputs)
+            f.append(Finding(
+                "F011", "info" if internal_only else "high",
+                "監査対象内に OUTPUT がない（行き先なし）",
+                "INPUT はあるが OUTPUT が監査対象内に無く、収集した"
+                "データの行き先がない。完全な設定でも Fluent Bit は"
+                "起動を拒否しない（5.2.2 実測: INPUT のみの設定で "
+                "--dry-run 終了コード0、警告なし）。一致する OUTPUT "
+                "の無い Tag のデータはルーティング時に削除される"
+                "（公式）ため、全入力分が無言で消える。断片単体監査"
+                "なら行き先が未監査ファイルにある可能性がある。",
+                "OUTPUT を含む設定全体を一緒に監査する（@INCLUDE は"
+                "自動で追う）。意図的な断片単体監査なら理由を記録"
+                "して抑制する。意図的に捨てるなら null output で"
+                "明示する。",
+                FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_NODEST,
+                FLUENT_APPLIES, inputs[0].label))
+        return f
     rewrite_filters = [c for c in comps if c.kind == "filter"
                        and (c.get("name") or "").lower() == "rewrite_tag"]
     streams, streams_unknown = _legit_stream_tasks(comps)
@@ -7389,6 +7437,20 @@ def _audit_vector_whole(text: str) -> list[Finding]:
             "設定全体（または sink を含む断片）を渡すか、監査"
             "対象から外す。")]
     f: list[Finding] = []
+    has_sink_marker = _has(text, r"^\s*\[?\s*sinks\b")
+    if (_has(text, r"^\s*\[?\s*(sources|transforms)\b")
+            and not has_sink_marker):
+        f.append(Finding(
+            "V013", "high", "監査対象内に sink がない（行き先なし）",
+            "source / transform はあるが sink が監査対象内に無く、"
+            "イベントの行き先がない。完全な設定なら Vector は起動"
+            "しない（0.64.0 実測: validate が「No sinks defined」"
+            "で終了コード78）。断片単体監査なら行き先が未監査"
+            "ファイルにある可能性がある。",
+            "sink を含む設定全体を一緒に監査する。意図的な断片"
+            "単体監査なら理由を記録して抑制する。",
+            VECTOR_ROUTE + "／" + OWN_MEASUREMENT_NODEST,
+            VECTOR_APPLIES))
     ack_bool = _has(text, r"(?m)^\s*(acknowledgements|healthcheck)\s*[:=]\s*(true|false)\s*$")
     if ack_bool:
         f.append(Finding("V011", "medium", "acknowledgements / healthcheck の bool 省略記法",
@@ -7399,13 +7461,15 @@ def _audit_vector_whole(text: str) -> list[Finding]:
         or _has(text, r"acknowledgements\s*[:=]\s*\{[^}]*enabled\s*[:=]\s*true") \
         or _has(text, r"acknowledgements\.enabled\s*[:=]\s*true") \
         or _has(text, r"(?m)^\s*acknowledgements\s*[:=]\s*true\s*$")
-    if not ack_on:
+    if not ack_on and (has_sink_marker
+                       or _has(text, r"acknowledgements")):
         f.append(Finding("V001", "high", "acknowledgements が有効でない",
                          "ack無効では送信元は受理応答で完了とみなすが、チャネル滞留分（sinkあたり約8,000件＋変換段）がkill/再起動で無言に消える。ackはメモリ膨張の防壁でもある。",
                          "sink単位（またはglobal）で acknowledgements.enabled = true を設定する。source側の旧設定は0.21でsinkへ移動し0.64で削除された。送信側タイムアウトは最遅グループ到達時間より長くする。",
                          VECTOR_GUARANTEES, "Vector 0.21-0.64"))
     disk_buffer = _has(text, r"type\s*[:=]\s*\"?disk\"?")
-    if not disk_buffer:
+    if not disk_buffer and (has_sink_marker
+                            or _has(text, r"buffer")):
         f.append(Finding("V002", "high", "メモリバッファ使用",
                          "buffer既定はmemory（500イベント）で、未設定でもメモリバッファになる。プロセス異常終了で滞留分が全て消える。ディスクバッファなら損失は重複（数バッチ）に変換できる。",
                          "buffer.type = \"disk\" にし、max_size は実効容量が max_size-128MiB になる前提で決める。",
@@ -25093,11 +25157,29 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
             "設定全体（または INPUT/OUTPUT を含む断片）を"
             "渡すか、監査対象から外す。")]
     f: list[Finding] = []
+    has_output_marker = _has(text, r"\[OUTPUT\]|^\s*outputs\s*:")
+    if (_has(text, r"\[INPUT\]|^\s*inputs\s*:")
+            and not has_output_marker):
+        f.append(Finding(
+            "F011", "high", "監査対象内に OUTPUT がない（行き先なし）",
+            "INPUT はあるが OUTPUT が監査対象内に無く、収集した"
+            "データの行き先がない。完全な設定でも Fluent Bit は"
+            "起動を拒否しない（5.2.2 実測: INPUT のみの設定で "
+            "--dry-run 終了コード0、警告なし）。一致する OUTPUT の"
+            "無い Tag のデータはルーティング時に削除される（公式）"
+            "ため、全入力分が無言で消える。断片単体監査なら行き先"
+            "が未監査ファイルにある可能性がある。",
+            "OUTPUT を含む設定全体を一緒に監査する（@INCLUDE は"
+            "自動で追う）。意図的な断片単体監査なら理由を記録して"
+            "抑制する。",
+            FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_NODEST,
+            FLUENT_APPLIES))
     filesystem = _has(text, r"storage\.type\s+filesystem|storage\.type\s*[:=]\s*\"?filesystem")
     memrb = _has(text, r"storage\.type\s+memrb|storage\.type\s*[:=]\s*\"?memrb")
     unlimited_retry = _has(text, r"Retry_Limit\s*[:=\s]\s*\"?(False|no_limits)\"?\b")
     rl = _num(text, "Retry_Limit")
-    if not unlimited_retry and (rl is None or rl <= 1):
+    if (not unlimited_retry and (rl is None or rl <= 1)
+            and (has_output_marker or _has(text, r"retry_limit"))):
         f.append(Finding("F001", "high", "Retry_Limit が小さい",
                          "Retry_Limit既定は1で、未設定でも1回再試行して破棄される。送信先の短い障害でも失われる。",
                          "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",

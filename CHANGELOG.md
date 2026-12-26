@@ -18,6 +18,16 @@ Fluent Bit 5.2.2 binaries.
   only) now reports G002 high instead of phantom default
   findings (V001/V002, F001/F002/F003) about sinks/outputs
   that do not exist; real fragments keep the whole-text scan.
+- Destination-less configs no longer pass silently: a Vector
+  config with sources/transforms but no sink in the audited set
+  now reports one V013 high (measured: Vector 0.64.0 `validate`
+  rejects it, exit 78, "No sinks defined") instead of silence or
+  phantom V001/V002 defaults about an absent sink; a Fluent Bit
+  config with INPUTs but no OUTPUT reports one F011 high
+  (measured: Fluent Bit 5.2.2 `--dry-run` accepts it, exit 0, so
+  all input data would be deleted at routing). For fragment-only
+  audits, pass the whole config set together or suppress with a
+  recorded reason.
   Tests 924 -> 928.
 
 ### Added

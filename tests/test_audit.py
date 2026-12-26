@@ -1178,7 +1178,11 @@ encoding.codec = "json"
         self.assertEqual([f.severity for f in hit], ["high"])
         self.assertIn("parse.dropped", hit[0].detail)
 
-    def test_vector_fragment_without_sink_not_flagged(self):
+    def test_vector_fragment_without_sink_single_v013(self):
+        # 2026-12-27 policy change (aligns with G001/G002): a
+        # destination-less audited set is one explicit V013 high,
+        # not silence. Fragment users audit the whole set or
+        # suppress with a reason.
         text = """
 [sources.in]
 type = "stdin"
@@ -1189,7 +1193,9 @@ inputs = ["in"]
 errors = '.level == "error"'
 """
         _, findings = audit(text)
-        self.assertNotIn("V013", {f.rule for f in findings})
+        hits = [(f.rule, f.severity) for f in findings
+                if f.rule == "V013"]
+        self.assertEqual(hits, [("V013", "high")])
 
     def test_vector_yaml_block_list_inputs_consumed(self):
         # Block-list inputs used to be invisible to the YAML fallback
@@ -13603,3 +13609,56 @@ class TestNoComponentIncomplete(unittest.TestCase):
             "Retry_Limit 1\n", "fluent-bit")]
         self.assertIn("F001", rules)
         self.assertNotIn("G002", rules)
+
+
+class TestDestinationLess20261227(unittest.TestCase):
+    """2026-12-27: producer-only audited sets used to pass silently
+    (Vector source+transform, Fluent Bit INPUT-only) or get phantom
+    default findings about absent sinks (Vector source-only whole
+    text: V001/V002). Measured: Vector 0.64.0 validate rejects a
+    sink-less config (exit 78, "No sinks defined"); Fluent Bit
+    5.2.2 --dry-run accepts an INPUT-only config (exit 0), so its
+    data is deleted at routing. Now: one explicit V013/F011 high.
+    """
+
+    def _rules(self, text, kind=None):
+        _, findings = audit(text, kind) if kind else audit(text)
+        return [(f.rule, f.severity) for f in findings]
+
+    def test_vector_source_only_no_phantom_defaults(self):
+        rules = self._rules(
+            "sources:\n  in:\n    type: file\n"
+            "    include: [/var/log/app.log]\n")
+        self.assertEqual(rules, [("V013", "high")])
+
+    def test_vector_source_transform_no_sink(self):
+        rules = self._rules(
+            "sources:\n  in:\n    type: stdin\n"
+            "transforms:\n  t:\n    type: remap\n"
+            "    inputs: [in]\n    source: .x = 1\n")
+        self.assertEqual(rules, [("V013", "high")])
+
+    def test_vector_sink_only_no_v013(self):
+        rules = self._rules(
+            "sinks:\n  out:\n    type: console\n    inputs: [in]\n")
+        self.assertNotIn("V013", [r for r, _ in rules])
+
+    def test_fluent_input_only_f011_high(self):
+        rules = self._rules(
+            "[INPUT]\n    Name tail\n    Path /var/log/app.log\n"
+            "    Tag app\n")
+        self.assertIn(("F011", "high"), rules)
+        # Retry_Limit is an OUTPUT property: no phantom F001.
+        self.assertNotIn("F001", [r for r, _ in rules])
+
+    def test_fluent_metrics_only_f011_info(self):
+        rules = self._rules(
+            "[INPUT]\n    Name fluentbit_metrics\n"
+            "    Tag fb.metrics\n")
+        self.assertIn(("F011", "info"), rules)
+
+    def test_fluent_output_only_no_f011(self):
+        rules = self._rules(
+            "[OUTPUT]\n    Name http\n    Match app.*\n"
+            "    Host example.com\n")
+        self.assertNotIn("F011", [r for r, _ in rules])

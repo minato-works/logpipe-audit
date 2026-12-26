@@ -1321,8 +1321,10 @@ The finding text changes with the output and with `throttle`.
   from every OUTPUT `Match`; partially overlapping selective routing is
   not flagged. Inputs whose Tag may be rewritten by a `rewrite_tag`
   filter are excluded (the rewritten Tag's destination is not
-  evaluated). V013 stays silent on fragments with no sink in the
-  audited set (the consumer may live in an unaudited file).
+  evaluated). A config with no destination (sink / OUTPUT) in the
+  audited set is reported as V013 / F011 high: as a complete config
+  every event has nowhere to go. For fragment-only audits, pass the
+  whole config set together or suppress with a recorded reason.
 - A Fluent Bit config with no INPUT in the audited set still gets F003:
   `storage.type` cannot be confirmed to be `filesystem`.
 - V006 (`ewma_alpha` out of range panics with exit code 0) and V007
