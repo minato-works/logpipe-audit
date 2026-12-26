@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 195)]
-    + [f"F{i:03d}" for i in range(1, 294)]
+    [f"V{i:03d}" for i in range(1, 198)]
+    + [f"F{i:03d}" for i in range(1, 296)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6482,6 +6482,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v190_v191_findings(comps))
     f.extend(_v192_v193_findings(comps))
     f.extend(_v194_findings(comps))
+    f.extend(_v195_v197_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -20334,6 +20335,255 @@ def _f291_f293_findings(comps) -> list[Finding]:
     return f
 
 
+
+# Measured 2026-12-26 (23:30 session) on the real binaries.
+# Vector 0.64.0, stdin json -> remap (.level = .lvl) -> console
+# sink: encoding.only_fields [message, levle] delivered
+# {"message":"m"} (level silently omitted), [message, level]
+# delivered both. encoding.except_fields [message, levle]
+# delivered level, [message, level] excluded it; validate
+# passes all four. log_to_metric with tags level="{{ levle }}"
+# emitted the counter with no tags at all, "{{ level }}"
+# emitted tags {"level":"error"}; validate passes both. The
+# aggregate transform has no group_by in 0.64.0 (unknown-field
+# load error), so that candidate was rejected. Fluent Bit
+# 5.2.2, dummy input with level=error: modify Add level fatal
+# delivered level=error (Add is a no-op when the key exists,
+# even when an earlier filter set it; Set delivered fatal).
+# nest Operation nest Wildcard levle Nest_under meta delivered
+# the record flat and unchanged, Wildcard level delivered
+# meta={"level":"error"}; --dry-run passes both. nest
+# Operation lower is rejected at startup (nest/lift only).
+OWN_MEASUREMENT_2330B = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                         "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_SINK_ENCODING_2330 = ("https://vector.dev/docs/reference/"
+                             "configuration/sinks/console/")
+VECTOR_LTM_2330 = ("https://vector.dev/docs/reference/"
+                   "configuration/transforms/log_to_metric/")
+FLUENT_MODIFY_2330 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/modify")
+FLUENT_NEST_2330 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/filters/nest")
+
+
+def _v195_v197_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned:
+        return f
+    referenced = set()
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "remap":
+            referenced.update(re.findall(
+                r"\.([A-Za-z_][\w]*)", str(c.get("source") or "")))
+    referenced -= assigned
+
+    def near_miss(field):
+        if not field or _is_placeholder(field) \
+                or field in assigned or field in deleted \
+                or field in referenced:
+            return []
+        return [n for n in _near_assigned(field, assigned)
+                if n not in deleted]
+
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "sink":
+            for prop, rule in (("encoding.only_fields", "V195"),
+                               ("encoding.except_fields", "V196")):
+                fields = _parse_field_list(c.get(prop))
+                if not fields:
+                    continue
+                for raw in fields:
+                    field = raw.strip().lstrip(".").split(".")[0]
+                    near = near_miss(field)
+                    if not near:
+                        continue
+                    if rule == "V195":
+                        title = ("encoding.only_fields の " + field
+                                 + " が上流に無く配送から落ちる")
+                        why = ("only_fields に書いた名前の"
+                               "フィールドは存在しないため、"
+                               + " / ".join(near)
+                               + " は配送イベントから無言で"
+                               "欠落する（0.64.0 実測: "
+                               "only_fields [message, levle] は "
+                               "{\"message\":\"m\"} のみ配送、"
+                               "[message, level] は level も配送、"
+                               "validate は両方通過）")
+                    else:
+                        title = ("encoding.except_fields の " + field
+                                 + " が上流に無く除外が効かない")
+                        why = ("except_fields に書いた名前の"
+                               "フィールドは存在しないため除外"
+                               "されず、" + " / ".join(near)
+                               + " はそのまま配送される"
+                               "（秘匿化のつもりなら素通し）"
+                               "（0.64.0 実測: except_fields "
+                               "[message, levle] は level を配送、"
+                               "[message, level] は除外、"
+                               "validate は両方通過）")
+                    f.append(Finding(
+                        rule, "medium", title,
+                        "上流 remap が代入しているのは ."
+                        + " / .".join(near) + " で、" + field
+                        + " はその近似綴り。" + why
+                        + "。入力ペイロード自体が同名"
+                        "フィールドを持つ場合は誤検知。",
+                        prop + " を上流で代入している"
+                        "フィールド名（" + " / ".join(near)
+                        + "）に正確に合わせる。",
+                        VECTOR_SINK_ENCODING_2330 + "（" + prop
+                        + "）／" + OWN_MEASUREMENT_2330B,
+                        VECTOR_APPLIES, c.label))
+        elif c.kind == "transform" and ctype == "log_to_metric":
+            seen = set()
+            for key, val in c.props.items():
+                if ".tags." not in key \
+                        and not key.startswith("metrics.tags."):
+                    continue
+                tag_name = key.rsplit(".", 1)[-1]
+                for field in re.findall(
+                        r"\{\{\s*\.?([A-Za-z_][\w]*)\s*\}\}",
+                        str(val)):
+                    if (tag_name, field) in seen:
+                        continue
+                    seen.add((tag_name, field))
+                    near = near_miss(field)
+                    if not near:
+                        continue
+                    f.append(Finding(
+                        "V197", "medium",
+                        "log_to_metric tags." + tag_name
+                        + " の {{ " + field + " }} が上流に無く"
+                        "タグが落ちる",
+                        "上流 remap が代入しているのは ."
+                        + " / .".join(near) + " で、" + field
+                        + " はその近似綴り。テンプレート参照先が"
+                        "無いタグは無言で丸ごと落ちるため、"
+                        + " / ".join(near)
+                        + " の値違いの系列がタグ無し系列に"
+                        "合流して区別できなくなる（0.64.0 実測: "
+                        "tags level=\"{{ levle }}\" はタグ無しで"
+                        "counter を配送、\"{{ level }}\" は "
+                        "tags {\"level\":\"error\"} 付きで配送、"
+                        "validate は両方通過）。入力ペイロード"
+                        "自体が同名フィールドを持つ場合は誤検知。",
+                        "tags." + tag_name + " のテンプレートを"
+                        "上流で代入しているフィールド名（"
+                        + " / ".join(near) + "）に正確に合わせる。",
+                        VECTOR_LTM_2330 + "（metrics.tags）／"
+                        + OWN_MEASUREMENT_2330B,
+                        VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f294_f295_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known = []  # (match, key) set by earlier filters
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        known_keys = {k for kmatch, k in known
+                      if _glob_intersects(match, kmatch)}
+        if name == "modify":
+            cond_text = " ".join(
+                str(v) for v in _prop_values(c, "condition"))
+            for raw in _prop_values(c, "add"):
+                parts = str(raw).split()
+                if len(parts) < 2:
+                    continue
+                key = parts[0]
+                if key not in known_keys \
+                        or _is_placeholder(key) or "$" in key \
+                        or key in cond_text.split():
+                    continue
+                f.append(Finding(
+                    "F294", "medium",
+                    "modify Add " + key
+                    + " は前段で設定済みのため静かに不発",
+                    "Add は対象キーが無い場合のみ追加するが、"
+                    + key + " は前段フィルタが既に設定して"
+                    "いるため、この Add は無言で不発になり"
+                    "前段の値のまま配送される（5.2.2 実測: "
+                    "level=error のレコードへの Add level "
+                    "fatal は error のまま配送、Set level "
+                    "fatal は fatal に置換。--dry-run は通過）。"
+                    "同一 modify 内の作成済みキーは F279 が"
+                    "扱う。",
+                    "上書きしたいなら Set に変えるか、前段の"
+                    + key + " 設定を外す。",
+                    FLUENT_MODIFY_2330 + "（Add）／"
+                    + OWN_MEASUREMENT_2330B,
+                    FLUENT_APPLIES, c.label))
+            for raw in _prop_values(c, "remove"):
+                parts = str(raw).split()
+                if parts:
+                    known = [(m, k) for m, k in known
+                             if k != parts[0]]
+            for raw in _prop_values(c, "rename", "hard_rename"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known = [(m, k) for m, k in known
+                             if k != parts[0]]
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "set", "add", "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "record_modifier":
+            for raw in _prop_values(c, "remove_key"):
+                key = str(raw).strip().strip("\"'")
+                known = [(m, k) for m, k in known if k != key]
+            for raw in _prop_values(c, "record"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "nest":
+            op = (c.get("operation") or "").strip() \
+                .strip("\"'").lower()
+            wc = (c.get("wildcard") or "").strip().strip("\"'")
+            if op == "nest" and wc and "*" not in wc \
+                    and not _is_placeholder(wc) and "$" not in wc \
+                    and wc not in known_keys:
+                near = _near_assigned(wc, known_keys)
+                if near:
+                    f.append(Finding(
+                        "F295", "medium",
+                        "nest Wildcard の " + wc
+                        + " が前段の設定キーと一致せず"
+                        "ネストが効かない",
+                        "前段が設定しているのは "
+                        + " / ".join(near) + " で、" + wc
+                        + " はその近似綴り。一致するキーが無い"
+                        "ためネストは無言で不発になり、"
+                        "レコードは平坦なまま配送される"
+                        "（5.2.2 実測: Wildcard levle は "
+                        "level がトップレベルのまま配送、"
+                        "Wildcard level は meta 配下にネスト"
+                        "されて配送。--dry-run は両方通過）。"
+                        "入力レコード自体が同名キーを持つ"
+                        "場合は誤検知。",
+                        "Wildcard を前段で設定しているキー名（"
+                        + " / ".join(near) + "）に正確に"
+                        "合わせるか、意図したパターンなら "
+                        "* を含める。",
+                        FLUENT_NEST_2330 + "（Wildcard）／"
+                        + OWN_MEASUREMENT_2330B,
+                        FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -20402,6 +20652,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f287_f288_findings(comps))
     f.extend(_f289_f290_findings(comps))
     f.extend(_f291_f293_findings(comps))
+    f.extend(_f294_f295_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

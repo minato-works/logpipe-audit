@@ -10,10 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V194 and Fluent Bit rules F114-F293
+- Vector rules V066-V197 and Fluent Bit rules F114-F295
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 487 rules total, 891 tests). The
+  binaries unless noted; 492 rules total, 897 tests). The
   batches below are newest first.
+
+- V195-V197, F294-F295 (492 rules): a sink
+  encoding.only_fields naming a near-miss of an
+  upstream-assigned field silently drops that field from
+  delivery -- V195 medium; encoding.except_fields with a
+  near-miss excludes nothing and the field is delivered
+  as-is -- V196 medium. A log_to_metric tags template
+  referencing a near-miss drops the whole tag and merges
+  series -- V197 medium. A modify Add for a key an earlier
+  filter already set silently does nothing -- F294 medium.
+  A nest Wildcard that is a near-miss of a key an earlier
+  filter sets silently never nests -- F295 medium.
 
 - V194, F291-F293 (487 rules): a dedupe fields.ignore
   naming a near-miss of an upstream-assigned field

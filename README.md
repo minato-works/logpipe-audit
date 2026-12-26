@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（487件＋G001/G002）
+## ルール（492件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -502,7 +502,10 @@ V190 dedupe fields.match が上流代入フィールドの近似綴り・del 済
 V191 throttle key_field のテンプレート内フィールドが上流代入フィールドの近似綴り・del 済みだと空文字に描画され全イベント1バケットになる（medium/low。公式＋実測） /
 V192 exclusive_route 分岐条件が上流代入フィールドの近似綴り・del 済みフィールドだと分岐に1件も流れず全て _unmatched に落ちる（_unmatched 未接続は high、接続済みは medium。公式＋実測） /
 V193 remap del() の対象が代入フィールドの近似綴りだと削除が無言で不発になり、消すつもりのフィールドが配送に残る（medium。公式＋実測） /
-V194 dedupe fields.ignore が代入フィールドの近似綴りだと除外が効かず、値違いだけのイベントが重複判定を素通りする（medium。公式＋実測）
+V194 dedupe fields.ignore が代入フィールドの近似綴りだと除外が効かず、値違いだけのイベントが重複判定を素通りする（medium。公式＋実測） /
+V195 sink encoding.only_fields が代入フィールドの近似綴りだとそのフィールドが配送から無言で落ちる（medium。公式＋実測） /
+V196 sink encoding.except_fields が代入フィールドの近似綴りだと除外が効かずそのまま配送される（medium。公式＋実測） /
+V197 log_to_metric tags のテンプレート参照が代入フィールドの近似綴りだとタグが丸ごと落ちて系列が合流する（medium。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -1021,7 +1024,9 @@ F289 modify Remove / Rename のキーが前段 modify の設定キーの近似�
 F290 lua call の関数名がインライン code の定義に無いと --dry-run は成功するが実起動で初期化失敗し配送が全て止まる（high。公式＋実測） /
 F291 record_modifier Remove_key が前段の設定キーの近似綴りだと除去が無言で不発になり元のキーが残る（medium。公式＋実測） /
 F292 parser Key_Name が前段で rename 済みのキーや近似綴りだとパースが無言で不発になり未パースのまま配送される（medium。公式＋実測） /
-F293 Match の Fluentd 式パターン（{a,b}・空白区切り）はリテラル扱いでどの Tag にも一致しない（OUTPUT は high、FILTER は medium。公式＋実測）
+F293 Match の Fluentd 式パターン（{a,b}・空白区切り）はリテラル扱いでどの Tag にも一致しない（OUTPUT は high、FILTER は medium。公式＋実測） /
+F294 modify Add のキーが前段フィルタで設定済みだと Add が無言で不発になり前段の値のまま配送される（medium。公式＋実測） /
+F295 nest Wildcard が前段の設定キーの近似綴りだとネストが無言で不発になり平坦なまま配送される（medium。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
