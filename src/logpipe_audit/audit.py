@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 184)]
-    + [f"F{i:03d}" for i in range(1, 278)]
+    [f"V{i:03d}" for i in range(1, 186)]
+    + [f"F{i:03d}" for i in range(1, 282)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1559,6 +1559,7 @@ def _parse_fluent_yaml(text: str):
     route_dest_block = False    # inside a block `outputs:` list
     route_entries = {}          # id(comp) -> [route_entry, ...]
     pending_repeat = None       # (key, indent) awaiting block list items
+    block_scalar = None         # [comp, key, parent_indent] for `key: |`
     # 2026-12-26 08:30: YAML structure shapes measured on 5.2.2.
     # Top-level `stream_processor:` is the real YAML stream-task
     # section (delivered 3/3); `streams:` / pipeline `streams:` are
@@ -1591,9 +1592,21 @@ def _parse_fluent_yaml(text: str):
     for raw in text.splitlines():
         line = raw.rstrip()
         stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        # Block scalar body (`code: |`): measured 2026-12-26 that
+        # the lua filter body was invisible (code='|'), so F281
+        # could not see return codes. Capture indented lines.
+        if block_scalar is not None:
+            bcomp, bkey, bindent = block_scalar
+            if not stripped or indent > bindent:
+                if stripped:
+                    prev = bcomp.props.get(bkey, "")
+                    bcomp.props[bkey] = (
+                        prev + "\n" if prev else "") + stripped
+                continue
+            block_scalar = None
         if not stripped or stripped.startswith("#"):
             continue
-        indent = len(line) - len(line.lstrip())
         is_item = stripped.startswith("- ") or stripped == "-"
         body = stripped[2:].strip() if stripped.startswith("- ") else stripped
 
@@ -1821,7 +1834,10 @@ def _parse_fluent_yaml(text: str):
             route_signal = None
             route_entry = None
             pending_repeat = None
-            if value and not (value.startswith("{")
+            if value in ("|", ">", "|-", ">-", "|+", ">+"):
+                current.props[key] = ""
+                block_scalar = [current, key, indent]
+            elif value and not (value.startswith("{")
                               and not value.startswith("{{")):
                 if key in _REPEATABLE_FLUENT_KEYS and \
                         value.startswith("[") and \
@@ -6460,6 +6476,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v177_v178_findings(comps))
     f.extend(_v179_v180_findings(comps))
     f.extend(_v181_v183_findings(comps))
+    f.extend(_v184_v185_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -18543,6 +18560,391 @@ def _f275_f277_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 17:30 session (V184-V185, F278-F281) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2, local only:
+# - V184: filter condition '.level == "error" && .level ==
+#   "info"' and '.level == "error" && .level != "error"' both
+#   pass validate and deliver 0/2 (OR control delivered 2/2).
+#   V061 covers constant false only.
+# - V185: the same contradiction as a route branch condition
+#   passes validate and the branch sink receives 0/1; events
+#   fall to _unmatched (or vanish with reroute_unmatched
+#   false).
+# - F278: modify with Condition Key_exists level plus
+#   Key_does_not_exist level passes --dry-run and the Remove
+#   never fires (debug_payload survived; single-condition
+#   control removed it).
+# - F279: modify Set message unknown then Rename log message
+#   passes --dry-run; rename is silently dead because the
+#   target exists (message="unknown", log kept). Add/Copy
+#   have the same target-must-not-exist semantics.
+# - F280: content_modifier delete user_email then hash
+#   user_email in one chain delivers no user_email at all;
+#   duplicate insert service_name keeps the first value
+#   (checkout, not billing), no warning either way.
+# - F281: lua filter mutating record then `return 0` discards
+#   the edits (no service field; return 2 control kept it);
+#   unconditional `return -1` delivered 0/1. Inline code
+#   only; needs the block-scalar capture above.
+OWN_MEASUREMENT_1730 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_FILTER_1730 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/filter/")
+VECTOR_ROUTE_1730 = ("https://vector.dev/docs/reference/"
+                     "configuration/transforms/route/")
+FLUENT_MODIFY_1730 = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/filters/modify")
+FLUENT_CM_1730 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/processors/content-modifier")
+FLUENT_LUA_1730 = ("https://docs.fluentbit.io/manual/"
+                   "pipeline/filters/lua")
+
+
+def _contradictory_condition(cond):
+    """(path, detail) if a VRL condition is a plain && chain
+    containing .p == a and .p == b (a != b) or .p == a and
+    .p != a. Anything with || or unparsable terms is left
+    alone: only statically certain contradictions."""
+    if not cond or _is_placeholder(cond):
+        return None
+    text = str(cond).strip()
+    if len(text) >= 2 and text[0] == text[-1]             and text[0] in "\"'":
+        text = text[1:-1].strip()
+    if "||" in text:
+        return None
+    eq, ne = {}, {}
+    for term in text.split("&&"):
+        term = term.strip().strip("()").strip()
+        m = re.fullmatch(
+            r"(\.[\w.]+|\.\"[^\"]+\")\s*(==|!=)\s*"
+            r"(\"[^\"]*\"|'[^']*'|-?\d+(?:\.\d+)?|true|false)",
+            term)
+        if not m:
+            m2 = re.fullmatch(
+                r"(\"[^\"]*\"|'[^']*'|-?\d+(?:\.\d+)?|"
+                r"true|false)\s*(==|!=)\s*"
+                r"(\.[\w.]+|\.\"[^\"]+\")", term)
+            if not m2:
+                continue
+            lit, op, path = m2.group(1), m2.group(2), m2.group(3)
+        else:
+            path, op, lit = m.group(1), m.group(2), m.group(3)
+        lit = lit.strip("\"'")
+        if op == "==":
+            if path in eq and eq[path] != lit:
+                return path, (f"{path} == \"{eq[path]}\" と "
+                              f"{path} == \"{lit}\"")
+            if ne.get(path) == lit:
+                return path, (f"{path} == \"{lit}\" と "
+                              f"{path} != \"{lit}\"")
+            eq[path] = lit
+        else:
+            if eq.get(path) == lit:
+                return path, (f"{path} == \"{lit}\" と "
+                              f"{path} != \"{lit}\"")
+            ne[path] = lit
+    return None
+
+
+def _v184_v185_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "filter":
+            cond = c.get("condition.source") or c.get("condition")
+            hit = _contradictory_condition(cond)
+            if hit:
+                f.append(Finding(
+                    "V184", "high",
+                    "filter condition が矛盾しており全イベント破棄"
+                    "（" + hit[1] + "）",
+                    "同一フィールドへの排他的な等値条件を && で"
+                    "つないだ filter は、どんな入力でも条件を"
+                    "満たせず全件破棄する（0.64.0 実測: "
+                    "validate 通過、配送0/2件、|| の対照は"
+                    "2/2件配送）。条件書き換えミスがエラーなく"
+                    "全量喪失になる。",
+                    "どちらか一方の条件に直すか、意図した全量"
+                    "破棄なら blackhole / 削除で明示する。",
+                    VECTOR_FILTER_1730 + "（condition）／"
+                    + OWN_MEASUREMENT_1730,
+                    VECTOR_APPLIES, c.label))
+        elif ctype == "route":
+            reroute = (c.get("reroute_unmatched") or "true") \
+                .strip().strip("\"'").lower()
+            for key, val in c.props.items():
+                if not (key.startswith("route.")
+                        and "." not in key[6:]):
+                    continue
+                hit = _contradictory_condition(val)
+                if not hit:
+                    continue
+                branch = key[6:]
+                f.append(Finding(
+                    "V185",
+                    "high" if reroute == "false" else "medium",
+                    "route 分岐 " + branch + " の条件が矛盾して"
+                    "おり決して一致しない（" + hit[1] + "）",
+                    "同一フィールドへの排他的な等値条件を && で"
+                    "つないだ分岐は決して一致しない（0.64.0 "
+                    "実測: validate 通過、分岐 sink 配送0/1件）。"
+                    + ("reroute_unmatched = false のため対象は"
+                       "そのまま消える。"
+                       if reroute == "false" else
+                       "対象は全て _unmatched へ落ちるため、"
+                       "分岐先のつもりの配送先には届かない。"),
+                    "どちらか一方の条件に直す。分岐が不要なら"
+                    "削除して _unmatched 側を明示する。",
+                    VECTOR_ROUTE_1730 + "（route）／"
+                    + OWN_MEASUREMENT_1730,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _modify_rule_entries(c):
+    """Ordered [(action, tokens)] for modify rule props.
+    Props insertion order follows file order in both parsers;
+    comma-joined and bracketed list values are split."""
+    entries = []
+    for key, val in c.props.items():
+        if key not in ("set", "add", "rename", "copy",
+                       "hard_rename", "hard_copy", "remove"):
+            continue
+        raw = str(val).strip()
+        if raw.startswith("[") and raw.endswith("]"):
+            raw = raw[1:-1]
+        for part in raw.split(","):
+            tokens = [t.strip("\"'") for t in part.split()]
+            if tokens:
+                entries.append((key, tokens))
+    return entries
+
+
+def _f278_f281_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().lower()
+        if c.kind == "filter" and name == "modify":
+            conds = [str(v) for v in _prop_values(c, "condition")]
+            conds += [str(v) for k, v in c.props.items()
+                      if k.startswith("condition.")]
+            exists, not_exists, eq, neq = set(), set(), {}, {}
+            contra = None
+            for cond in conds:
+                parts = cond.strip().split()
+                if len(parts) < 2:
+                    continue
+                kind, key = parts[0].lower(), parts[1]
+                if kind == "key_exists":
+                    exists.add(key)
+                    if key in not_exists:
+                        contra = key
+                elif kind == "key_does_not_exist":
+                    not_exists.add(key)
+                    if key in exists:
+                        contra = key
+                elif kind == "key_value_equals" and len(parts) >= 3:
+                    val = " ".join(parts[2:])
+                    if eq.get(key, val) != val \
+                            or neq.get(key) == val:
+                        contra = key
+                    eq[key] = val
+                elif kind in ("key_value_does_not_equal",
+                              "key_value_not_equals") \
+                        and len(parts) >= 3:
+                    val = " ".join(parts[2:])
+                    if eq.get(key) == val:
+                        contra = key
+                    neq[key] = val
+            if contra:
+                f.append(Finding(
+                    "F278", "medium",
+                    "modify の Condition が矛盾しており全ルールが"
+                    "決して実行されない（" + contra + "）",
+                    "Condition は全て成立して初めて modify の"
+                    "ルールが実行されるが、" + contra
+                    + " への条件が互いに矛盾している（5.2.2 "
+                    "実測: Key_exists と Key_does_not_exist の"
+                    "併記で Remove が不発、--dry-run は通過）。"
+                    "秘匿フィールドの Remove 等が静かに効か"
+                    "ない形になる。",
+                    "矛盾する Condition のどちらかを外す。",
+                    FLUENT_MODIFY_1730 + "（Condition）／"
+                    + OWN_MEASUREMENT_1730,
+                    FLUENT_APPLIES, c.label))
+            created = {}
+            for action, tokens in _modify_rule_entries(c):
+                if action == "remove":
+                    created.pop(tokens[0], None)
+                elif action in ("set", "add"):
+                    if action == "add" and tokens[0] in created:
+                        f.append(Finding(
+                            "F279", "medium",
+                            "modify Add " + tokens[0] + " は既に"
+                            "作成済みのため静かに不発",
+                            "Add は対象キーが無い場合のみ追加"
+                            "するが、同一 modify 内で先に "
+                            + created[tokens[0]] + " が "
+                            + tokens[0] + " を作成している"
+                            "（5.2.2 実測: Set 後の Rename が"
+                            "不発になるのと同型、--dry-run "
+                            "通過）。",
+                            "上書きしたいなら Set / Hard_rename"
+                            " 等に変えるか、先行ルールを外す。",
+                            FLUENT_MODIFY_1730 + "（Add）／"
+                            + OWN_MEASUREMENT_1730,
+                            FLUENT_APPLIES, c.label))
+                    created.setdefault(tokens[0], action)
+                elif action in ("rename", "copy", "hard_rename",
+                                "hard_copy") and len(tokens) >= 2:
+                    src_key, dst = tokens[0], tokens[1]
+                    if action in ("rename", "copy") \
+                            and dst in created:
+                        f.append(Finding(
+                            "F279", "medium",
+                            "modify " + action + " " + src_key
+                            + " " + dst + " は宛先が作成済みの"
+                            "ため静かに不発",
+                            "Rename / Copy は宛先キーが無い場合"
+                            "のみ実行されるが、同一 modify 内で"
+                            "先に " + created[dst] + " が " + dst
+                            + " を作成している（5.2.2 実測: "
+                            "Set message unknown 後の Rename "
+                            "log message は不発で message="
+                            "\"unknown\" のまま log が残った、"
+                            "--dry-run 通過）。実値が宛先に届か"
+                            "ない。",
+                            "上書きしたいなら Hard_rename / "
+                            "Hard_copy に変えるか、先行ルール"
+                            "を外す。",
+                            FLUENT_MODIFY_1730
+                            + "（Rename / Copy）／"
+                            + OWN_MEASUREMENT_1730,
+                            FLUENT_APPLIES, c.label))
+                    created.setdefault(dst, action)
+                    if action in ("rename", "hard_rename"):
+                        created.pop(src_key, None)
+        if c.kind == "filter" and name == "lua":
+            code = c.get("code") or ""
+            if code and code.strip() not in ("|", ">"):
+                body = re.sub(r"--[^\n]*", "", code)
+                returns = re.findall(
+                    r"return\s+(-?\d+)", body)
+                mutates = bool(re.search(
+                    r"record\s*(\[[^\]]+\]|\.\w+)\s*=",
+                    body))
+                if mutates and returns and all(
+                        r == "0" for r in returns):
+                    f.append(Finding(
+                        "F281", "medium",
+                        "lua フィルタが record を書き換えて "
+                        "return 0 しており編集が捨てられる",
+                        "lua フィルタの戻り値 0 は「変更なし」"
+                        "で、record への代入は反映されない"
+                        "（5.2.2 実測: service 追加後に "
+                        "return 0 でフィールドが消え、"
+                        "return 2 の対照では配送された）。"
+                        "秘匿化のつもりなら素通しになる。",
+                        "record を変えたら return 2（timestamp"
+                        " も変えるなら 1）を返す。",
+                        FLUENT_LUA_1730 + "（return code）／"
+                        + OWN_MEASUREMENT_1730,
+                        FLUENT_APPLIES, c.label))
+                elif returns and returns[0] == "-1" \
+                        and "if" not in body.split("return")[0]:
+                    f.append(Finding(
+                        "F281", "high",
+                        "lua フィルタが無条件に return -1 して"
+                        "おり全レコード破棄",
+                        "条件なしの return -1 は対象レコードを"
+                        "全て破棄する（5.2.2 実測: 配送0/1件、"
+                        "--dry-run 通過）。デバッグ用スタブの"
+                        "残留が全量喪失になる。",
+                        "意図した破棄なら grep / null 出力で"
+                        "明示し、そうでなければ条件付きに"
+                        "直す。",
+                        FLUENT_LUA_1730 + "（return code）／"
+                        + OWN_MEASUREMENT_1730,
+                        FLUENT_APPLIES, c.label))
+        # F280: content_modifier chain order within one component.
+        entries = []
+        for entry in (c.props.get("_processors") or "").split(";"):
+            pname, pairs = _proc_pairs(entry)
+            if pname:
+                entries.append((pname, dict(pairs)))
+        deleted, inserted = {}, {}
+        for pname, kv in entries:
+            if pname != "content_modifier":
+                continue
+            ctx = (kv.get("context") or "record").strip() \
+                .strip("\"'").lower()
+            action = (kv.get("action") or "").strip() \
+                .strip("\"'").lower()
+            key = (kv.get("key") or "").strip().strip("\"'")
+            if not key or not action:
+                continue
+            ident = (ctx, key)
+            if action == "delete":
+                if ident in deleted:
+                    f.append(Finding(
+                        "F280", "low",
+                        "content_modifier delete " + key
+                        + " の二重実行は不発",
+                        "同一チェーンで既に delete 済みの "
+                        + key + " を再度 delete している。"
+                        "順序ミスの兆候で、意図した対象が"
+                        "ずれていないか確認が要る。",
+                        "重複した delete を外すか、対象キー"
+                        "を確認する。",
+                        FLUENT_CM_1730 + "（delete）／"
+                        + OWN_MEASUREMENT_1730,
+                        FLUENT_APPLIES, c.label))
+                deleted[ident] = True
+                inserted.pop(ident, None)
+            elif action in ("insert", "upsert", "update"):
+                val = (kv.get("value") or "").strip().strip("\"'")
+                if action == "insert" and ident in inserted \
+                        and inserted[ident] != val:
+                    f.append(Finding(
+                        "F280", "low",
+                        "content_modifier insert " + key
+                        + " の二重実行は後段が静かに不発"
+                        "（先行値が残る）",
+                        "insert はキーが無い場合のみ有効で、"
+                        "同一チェーンの二度目は警告なく無視"
+                        "される（5.2.2 実測: service_name は"
+                        "先行の checkout のままで後段 billing"
+                        " は不発）。",
+                        "上書きしたいなら upsert に変えるか、"
+                        "重複した insert を外す。",
+                        FLUENT_CM_1730 + "（insert）／"
+                        + OWN_MEASUREMENT_1730,
+                        FLUENT_APPLIES, c.label))
+                inserted[ident] = val
+                deleted.pop(ident, None)
+            elif action in ("hash", "convert", "extract",
+                            "rename"):
+                if ident in deleted:
+                    f.append(Finding(
+                        "F280", "medium",
+                        "content_modifier delete 後の " + action
+                        + " " + key + " は対象が無く静かに不発",
+                        "同一チェーンで先に delete した "
+                        + key + " へ " + action + " している"
+                        "（5.2.2 実測: delete 後の hash で"
+                        "フィールド自体が配送されなかった、"
+                        "--dry-run 通過）。ハッシュ化・変換"
+                        "した値が下流に届かない。",
+                        action + " を delete より前に置くか、"
+                        "delete を外す。",
+                        FLUENT_CM_1730 + "（" + action + "）／"
+                        + OWN_MEASUREMENT_1730,
+                        FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -18605,6 +19007,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f271_f272_findings(comps))
     f.extend(_f273_f274_findings(comps))
     f.extend(_f275_f277_findings(comps))
+    f.extend(_f278_f281_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

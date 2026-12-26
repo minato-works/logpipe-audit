@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (460 + G001/G002)
+## Rules (466 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -611,7 +611,9 @@ V179 reduce flush_period_ms=0 passes validate but panics at startup and aborts t
 V180 a merge_strategies key near-miss (mesage etc.) is silently inert and message keeps only the first event (medium/low; official docs + measured)
 V181 a huge reduce max_events / end_every_period_ms makes the cap decorative and a hot group stays forever (medium/low; official docs + measured) /
 V182 an aws_ec2_metadata fields typo (instance_id etc.) is silently inert and no metadata is attached; fields=[] is a no-op (high/medium/low; official docs + measured) /
-V183 a huge delay delay_ms holds events that are lost even on SIGTERM, with no shutdown flush (medium/low; official docs + measured)
+V183 a huge delay delay_ms holds events that are lost even on SIGTERM, with no shutdown flush (medium/low; official docs + measured) /
+V184 a filter condition contradicting itself with exclusive equalities on one field joined by && drops every event (high; official docs + measured) /
+V185 a contradictory route branch condition never matches and everything falls to _unmatched (or vanishes with reroute_unmatched=false) (medium/high; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1202,7 +1204,11 @@ F273 systemd lowercase / strip_underscores combined with journald_otel breaks ex
 F274 Python-style named groups (?P<name>...) in grep / rewrite_tag / content_modifier extract pass --dry-run but fail regex compilation at real startup (medium; official docs + measured) /
 F275 after systemd lowercase / strip_underscores, a downstream grep / rewrite_tag referencing the pre-rename uppercase journal keys (_SYSTEMD_UNIT / MESSAGE etc.) drops everything, never excludes, or never fires (high/medium; official docs + measured) /
 F276 inserting "yes" etc. via content_modifier and converting to boolean right after silently yields false (only "true" is true) (medium; official docs + measured) /
-F277 otel_* attributes set before opentelemetry_envelope are wiped by the envelope initialisation (medium; official docs + measured)
+F277 otel_* attributes set before opentelemetry_envelope are wiped by the envelope initialisation (medium; official docs + measured) /
+F278 contradictory modify Conditions (Key_exists plus Key_does_not_exist etc.) mean no rule ever runs (medium; official docs + measured) /
+F279 a modify Rename / Copy / Add whose target was already created earlier in the same instance silently never fires (medium; official docs + measured) /
+F280 content_modifier hash / convert etc. after delete in one chain is a silent no-op, and a duplicate insert keeps the first value (medium/low; official docs + measured) /
+F281 a lua filter mutating record then returning 0 discards the edits, and an unconditional return -1 drops every record (medium/high; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

@@ -10,10 +10,25 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V183 and Fluent Bit rules F114-F277
+- Vector rules V066-V185 and Fluent Bit rules F114-F281
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 460 rules total, 858 tests). The
+  binaries unless noted; 466 rules total, 865 tests). The
   batches below are newest first.
+
+- V184-V185, F278-F281 (466 rules): a filter condition
+  contradicting itself with exclusive equalities on one
+  field drops every event -- V184 high. The same
+  contradiction in a route branch never matches and
+  everything falls to _unmatched -- V185 medium/high.
+  Contradictory modify Conditions mean no rule ever
+  runs -- F278 medium. A modify Rename / Copy / Add
+  whose target was already created is silently dead
+  -- F279 medium. content_modifier hash after delete
+  in one chain is a no-op and a duplicate insert keeps
+  the first value -- F280 medium/low. A lua filter
+  mutating record then returning 0 discards the edits,
+  and unconditional return -1 drops everything --
+  F281 medium/high.
 
 - V181-V183, F275-F277 (460 rules): a huge reduce
   max_events / end_every_period_ms makes the flush cap
