@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (492 + G001/G002)
+## Rules (499 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -625,7 +625,10 @@ V193 a remap del() naming a near-miss of an assigned field silently does nothing
 V194 a dedupe fields.ignore naming a near-miss of an assigned field excludes nothing, so events differing only in that field pass the duplicate check (medium; official docs + measured) /
 V195 a sink encoding.only_fields naming a near-miss of an assigned field silently drops that field from delivery (medium; official docs + measured) /
 V196 a sink encoding.except_fields naming a near-miss of an assigned field excludes nothing and the field is delivered as-is (medium; official docs + measured) /
-V197 a log_to_metric tags template referencing a near-miss of an assigned field drops the whole tag and merges series (medium; official docs + measured)
+V197 a log_to_metric tags template referencing a near-miss of an assigned field drops the whole tag and merges series (medium; official docs + measured) /
+V198 a route branch condition referencing a near-miss of an assigned field sends nothing to the branch and everything to _unmatched (high when _unmatched is unwired, medium when wired; official docs + measured) /
+V199 a filter condition referencing a near-miss of an assigned field silently discards every event (high; official docs + measured) /
+V200 a reduce group_by naming a near-miss of an assigned field folds every event into one group (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1234,7 +1237,11 @@ F291 a record_modifier Remove_key that is a near-miss of a key an earlier filter
 F292 a parser Key_Name naming a key renamed away upstream, or a near-miss, silently never parses and the record is delivered unparsed (medium; official docs + measured) /
 F293 a Fluentd-style Match pattern ({a,b} or space-separated) is treated as a literal and matches no tag (high for outputs, medium for filters; official docs + measured) /
 F294 a modify Add for a key an earlier filter already set silently does nothing and the earlier value is delivered (medium; official docs + measured) /
-F295 a nest Wildcard that is a near-miss of a key an earlier filter sets silently never nests and the record is delivered flat (medium; official docs + measured)
+F295 a nest Wildcard that is a near-miss of a key an earlier filter sets silently never nests and the record is delivered flat (medium; official docs + measured) /
+F296 a modify Remove_wildcard pattern that is not a literal prefix of a key an earlier filter sets (near-miss or *-suffixed) silently removes nothing (medium; official docs + measured) /
+F297 a grep Exclude key that is a near-miss of a key an earlier filter sets excludes nothing and the records pass through (medium; official docs + measured) /
+F298 a record_modifier Record for an already-set key does not overwrite and the record is delivered with the key twice (medium; official docs + measured) /
+F299 a modify Condition key that is a near-miss of a key an earlier filter sets never matches, so the whole modify silently does nothing (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

@@ -10,10 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V197 and Fluent Bit rules F114-F295
+- Vector rules V066-V200 and Fluent Bit rules F114-F299
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 492 rules total, 897 tests). The
+  binaries unless noted; 499 rules total, 905 tests). The
   batches below are newest first.
+
+- V198-V200, F296-F299 (499 rules): a route branch condition
+  referencing a near-miss of an upstream-assigned field sends
+  nothing to the branch and everything to _unmatched -- V198
+  high when _unmatched is unwired, medium when wired. A filter
+  condition referencing a near-miss silently discards every
+  event -- V199 high. A reduce group_by naming a near-miss
+  folds every event into one group -- V200 medium. A modify
+  Remove_wildcard pattern that is not a literal prefix of a
+  key an earlier filter sets (near-miss or *-suffixed)
+  silently removes nothing -- F296 medium. A grep Exclude key
+  that is a near-miss excludes nothing -- F297 medium. A
+  record_modifier Record for an already-set key delivers the
+  record with the key twice -- F298 medium. A modify Condition
+  key that is a near-miss never matches, so the whole modify
+  does nothing -- F299 medium.
 
 - V195-V197, F294-F295 (492 rules): a sink
   encoding.only_fields naming a near-miss of an

@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 198)]
-    + [f"F{i:03d}" for i in range(1, 296)]
+    [f"V{i:03d}" for i in range(1, 201)]
+    + [f"F{i:03d}" for i in range(1, 300)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6483,6 +6483,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v192_v193_findings(comps))
     f.extend(_v194_findings(comps))
     f.extend(_v195_v197_findings(comps))
+    f.extend(_v198_v200_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -20584,6 +20585,389 @@ def _f294_f295_findings(comps) -> list[Finding]:
     return f
 
 
+
+# Measured 2026-12-27 (00:30 session) on the real binaries.
+# Vector 0.64.0, stdin json -> remap (.level = .lvl): a route
+# branch condition '.levle == "error"' delivered 0 to the branch
+# (the event went to _unmatched), '.level == "error"' delivered
+# 1; validate passes both. The pre-0.4x 'routes:' spelling is
+# rejected at load (Missing required property 'route'). A filter
+# condition '.levle == "error"' delivered 0/1, '.level' 1/1.
+# reduce group_by [levle] folded info+error into one group
+# (1 event out), group_by [level] kept two groups. Fluent Bit
+# 5.2.2, dummy input level=error: modify Remove_wildcard levl
+# removed nothing, leve removed level and level_code (the
+# pattern is a literal key prefix; level* / lev* / l* also
+# removed nothing). grep Exclude levle error delivered the
+# record, Exclude level error dropped it. record_modifier
+# Record level fatal on a record already carrying level=error
+# delivered a record with the level key twice (error and fatal).
+# modify Condition Key_value_equals levle error left the record
+# unchanged (Set never ran), Key_value_equals level error
+# applied the Set. --dry-run passes all of these.
+OWN_MEASUREMENT_0030B = ("自社実測（2026-12-27、Vector 0.64.0 / "
+                         "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_ROUTE_0030 = ("https://vector.dev/docs/reference/"
+                     "configuration/transforms/route/")
+VECTOR_FILTER_0030 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/filter/")
+VECTOR_REDUCE_0030 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/reduce/")
+FLUENT_MODIFY_0030 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/modify")
+FLUENT_GREP_0030 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/filters/grep")
+FLUENT_RM_0030 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/filters/record-modifier")
+
+
+def _v198_v200_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned:
+        return f
+    referenced = set()
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "remap":
+            referenced.update(re.findall(
+                r"\.([A-Za-z_][\w]*)", str(c.get("source") or "")))
+    referenced -= assigned
+
+    def near_miss(ref):
+        if not ref or ref in assigned or ref in deleted \
+                or ref in referenced:
+            return []
+        return [n for n in _near_assigned(ref, assigned)
+                if n not in deleted]
+
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "route":
+            branches = {}
+            for k, v in c.props.items():
+                if not k.startswith("route."):
+                    continue
+                rest = k[len("route."):]
+                branch, _, sub = rest.partition(".")
+                if sub in ("", "source"):
+                    branches[branch] = v
+            cid = _vector_component_id(c)
+            unmatched_wired = any(
+                cid + "._unmatched" in (_vector_inputs(o) or [])
+                for o in comps if o is not c
+                and o.kind in ("transform", "sink"))
+            reroute_off = (c.get("reroute_unmatched") or "") \
+                .strip().strip("\"'").lower() == "false"
+            for branch, cond in sorted(branches.items()):
+                if _is_placeholder(cond):
+                    continue
+                refs = set(re.findall(
+                    r"\.([A-Za-z_][\w]*)", str(cond)))
+                for ref in sorted(refs):
+                    near = near_miss(ref)
+                    if not near:
+                        continue
+                    sev = "medium" if unmatched_wired \
+                        and not reroute_off else "high"
+                    if "||" in str(cond) and sev == "high":
+                        sev = "medium"
+                    f.append(Finding(
+                        "V198", sev,
+                        "route 分岐 " + branch + " の条件 ."
+                        + ref + " が上流に無く全て _unmatched "
+                        "に落ちる",
+                        "上流 remap が代入しているのは ."
+                        + " / .".join(near) + " で、." + ref
+                        + " はその近似綴り。欠落フィールドとの"
+                        "比較は常に不成立になるため、この分岐"
+                        "には（|| の他項が無い限り）1件も流れず、"
+                        "対象イベントは全て _unmatched 側へ回る"
+                        + ("。_unmatched の接続先があるため"
+                           "宛先の取り違えとして残る"
+                           if unmatched_wired and not reroute_off
+                           else "。_unmatched が接続されていない"
+                           "か reroute_unmatched=false のため、"
+                           "そのまま破棄される")
+                        + "（0.64.0 実測: 分岐条件 "
+                        ".levle == \"error\" は validate 通過で"
+                        "分岐0件、正しい .level は分岐1件）。"
+                        "入力ペイロード自体が同名フィールドを"
+                        "持つ場合は誤検知。",
+                        "条件の参照を上流で代入している"
+                        "フィールド名（." + " / .".join(near)
+                        + "）に正確に合わせる。",
+                        VECTOR_ROUTE_0030 + "（route）／"
+                        + OWN_MEASUREMENT_0030B,
+                        VECTOR_APPLIES, c.label))
+        elif ctype == "filter":
+            cond = c.get("condition.source") or c.get("condition")
+            if not cond or _is_placeholder(cond):
+                continue
+            refs = set(re.findall(
+                r"\.([A-Za-z_][\w]*)", str(cond)))
+            for ref in sorted(refs):
+                near = near_miss(ref)
+                if not near:
+                    continue
+                sev = "medium" if "||" in str(cond) else "high"
+                f.append(Finding(
+                    "V199", sev,
+                    "filter 条件 ." + ref
+                    + " が上流に無く全件破棄される",
+                    "上流 remap が代入しているのは ."
+                    + " / .".join(near) + " で、." + ref
+                    + " はその近似綴り。欠落フィールドとの"
+                    "比較は常に不成立になるため、filter は"
+                    "（|| の他項が無い限り）全イベントを"
+                    "無言で破棄する（0.64.0 実測: 条件 "
+                    ".levle == \"error\" は validate 通過で"
+                    "配送0/1、正しい .level は配送1/1）。"
+                    "入力ペイロード自体が同名フィールドを"
+                    "持つ場合は誤検知。",
+                    "条件の参照を上流で代入している"
+                    "フィールド名（." + " / .".join(near)
+                    + "）に正確に合わせる。落とした側も"
+                    "残したい場合は route + _unmatched へ"
+                    "書き換える。",
+                    VECTOR_FILTER_0030 + "（condition）／"
+                    + OWN_MEASUREMENT_0030B,
+                    VECTOR_APPLIES, c.label))
+        elif ctype == "reduce":
+            fields = _parse_field_list(c.get("group_by"))
+            if not fields:
+                continue
+            for raw in fields:
+                field = raw.strip().strip("\"'").lstrip(".") \
+                    .split(".")[0]
+                near = near_miss(field)
+                if not near:
+                    continue
+                f.append(Finding(
+                    "V200", "medium",
+                    "reduce group_by の " + field
+                    + " が上流に無く全件1グループに畳まれる",
+                    "上流 remap が代入しているのは "
+                    + " / ".join(near) + " で、" + field
+                    + " はその近似綴り。存在しないフィールド"
+                    "は全イベントで同値（欠落）として扱われる"
+                    "ため、分類が効かず窓内の全イベントが"
+                    "1グループに畳まれる（0.64.0 実測: "
+                    "group_by [levle] は info+error の2件が"
+                    "1件に合流、[level] は2グループのまま"
+                    "配送。validate は両方通過）。入力"
+                    "ペイロード自体が同名フィールドを持つ"
+                    "場合は誤検知。",
+                    "group_by を上流で代入している"
+                    "フィールド名（" + " / ".join(near)
+                    + "）に正確に合わせる。",
+                    VECTOR_REDUCE_0030 + "（group_by）／"
+                    + OWN_MEASUREMENT_0030B,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f296_f299_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known = []  # (match, key) set by earlier filters
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        known_keys = {k for kmatch, k in known
+                      if _glob_intersects(match, kmatch)}
+        if name == "modify":
+            for raw in _prop_values(c, "condition"):
+                parts = str(raw).split()
+                if len(parts) < 2:
+                    continue
+                form = parts[0].lower()
+                if form not in ("key_value_equals",
+                                "key_value_matches",
+                                "key_exists"):
+                    continue
+                key = parts[1].strip("\"'")
+                if key in known_keys or _is_placeholder(key) \
+                        or "$" in key:
+                    continue
+                near = _near_assigned(key, known_keys)
+                if not near:
+                    continue
+                f.append(Finding(
+                    "F299", "medium",
+                    "modify Condition の " + key
+                    + " が前段の設定キーと一致せず"
+                    "modify 全体が不発",
+                    "前段が設定しているのは "
+                    + " / ".join(near) + " で、" + key
+                    + " はその近似綴り。Condition が常に"
+                    "不成立になるため、この modify の操作は"
+                    "全て無言で不発になりレコードは未加工の"
+                    "まま配送される（5.2.2 実測: Condition "
+                    "Key_value_equals levle error は Set が"
+                    "効かず level=error のまま、level error "
+                    "は Set が効いて fatal に置換。"
+                    "--dry-run は両方通過）。入力レコード"
+                    "自体が同名キーを持つ場合は誤検知。",
+                    "Condition のキーを前段で設定している"
+                    "キー名（" + " / ".join(near)
+                    + "）に正確に合わせる。",
+                    FLUENT_MODIFY_0030 + "（Condition）／"
+                    + OWN_MEASUREMENT_0030B,
+                    FLUENT_APPLIES, c.label))
+            for raw in _prop_values(c, "remove_wildcard"):
+                for pat in str(raw).split(","):
+                    pat = pat.strip().strip("\"'")
+                    cand = pat.rstrip("*")
+                    if not cand or _is_placeholder(cand) \
+                            or "$" in cand or not known_keys:
+                        continue
+                    if "*" not in pat and any(
+                            k.startswith(pat)
+                            for k in known_keys):
+                        continue
+                    near = sorted(
+                        k for k in known_keys
+                        if k == cand or k.startswith(cand)
+                        or k in _near_assigned(cand, known_keys))
+                    if not near:
+                        continue
+                    f.append(Finding(
+                        "F296", "medium",
+                        "modify Remove_wildcard の " + pat
+                        + " が前段の設定キーに一致せず"
+                        "削除が効かない",
+                        "Remove_wildcard のパターンは glob "
+                        "ではなくリテラルなキー前方一致で、"
+                        + pat + " は前段が設定している "
+                        + " / ".join(near)
+                        + " の前方一致になっていないため、"
+                        "削除は無言で不発になりキーは配送"
+                        "レコードに残る（5.2.2 実測: "
+                        "Remove_wildcard levl は level が残り、"
+                        "leve は level と level_code を削除、"
+                        "level* / lev* も何も削除しない。"
+                        "--dry-run は通過）。秘匿化や容量削減"
+                        "が目的だと、残ったキーがそのまま"
+                        "下流へ出る。",
+                        "パターンを削除したいキーの正確な"
+                        "前方一致（* を付けない）に直すか、"
+                        "個別の Remove で消す。",
+                        FLUENT_MODIFY_0030
+                        + "（Remove_wildcard）／"
+                        + OWN_MEASUREMENT_0030B,
+                        FLUENT_APPLIES, c.label))
+                    known = [(m, k) for m, k in known
+                             if not (m == match
+                                     and k.startswith(cand)
+                                     and "*" not in pat)]
+            for raw in _prop_values(c, "remove"):
+                parts = str(raw).split()
+                if parts:
+                    known = [(m, k) for m, k in known
+                             if k != parts[0]]
+            for raw in _prop_values(c, "rename", "hard_rename"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known = [(m, k) for m, k in known
+                             if k != parts[0]]
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "set", "add", "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "grep":
+            for raw in _prop_values(c, "exclude"):
+                parts = str(raw).split()
+                if not parts:
+                    continue
+                key = parts[0].strip("\"'")
+                if key in known_keys or _is_placeholder(key) \
+                        or "$" in key:
+                    continue
+                near = _near_assigned(key, known_keys)
+                if not near:
+                    continue
+                f.append(Finding(
+                    "F297", "medium",
+                    "grep Exclude の " + key
+                    + " が前段の設定キーと一致せず"
+                    "除外が効かない",
+                    "前段が設定しているのは "
+                    + " / ".join(near) + " で、" + key
+                    + " はその近似綴り。Exclude は存在しない"
+                    "キーには一致しないため、除外するつもりの"
+                    "レコードが無言で素通りして配送される"
+                    "（5.2.2 実測: Exclude levle error は "
+                    "level=error のレコードを配送、Exclude "
+                    "level error は破棄。--dry-run は両方"
+                    "通過）。入力レコード自体が同名キーを"
+                    "持つ場合は誤検知。",
+                    "Exclude のキーを前段で設定している"
+                    "キー名（" + " / ".join(near)
+                    + "）に正確に合わせる。",
+                    FLUENT_GREP_0030 + "（Exclude）／"
+                    + OWN_MEASUREMENT_0030B,
+                    FLUENT_APPLIES, c.label))
+        elif name == "record_modifier":
+            for raw in _prop_values(c, "remove_key"):
+                key = str(raw).strip().strip("\"'")
+                known = [(m, k) for m, k in known if k != key]
+                known_keys.discard(key)
+            seen_here = set()
+            for raw in _prop_values(c, "record"):
+                parts = str(raw).split()
+                if not parts:
+                    continue
+                key = parts[0].strip("\"'")
+                if (key in known_keys or key in seen_here) \
+                        and not _is_placeholder(key) \
+                        and "$" not in key:
+                    f.append(Finding(
+                        "F298", "medium",
+                        "record_modifier Record " + key
+                        + " は設定済みキーと重複し"
+                        "キーが二重になる",
+                        key + " は前段フィルタ（または同一 "
+                        "record_modifier の先行 Record）が"
+                        "既に設定している。Record は上書き"
+                        "ではなく追加のため、配送レコードに "
+                        + key + " が二重に現れ、下流の"
+                        "パーサ次第でどちらの値が読まれるか"
+                        "不定になる（5.2.2 実測: level=error "
+                        "のレコードへの Record level fatal は "
+                        "level が error と fatal の二重キーで"
+                        "配送。--dry-run は通過）。",
+                        "上書きしたい場合は modify Set を使うか、"
+                        "前段の " + key + " 設定（または先行 "
+                        "Record）を外す。record_modifier には "
+                        "Remove_key で先に消す形もある。",
+                        FLUENT_RM_0030 + "（Record）／"
+                        + OWN_MEASUREMENT_0030B,
+                        FLUENT_APPLIES, c.label))
+                seen_here.add(key)
+                known.append((match, key))
+        elif name == "nest":
+            op = (c.get("operation") or "").strip() \
+                .strip("\"'").lower()
+            if op == "nest":
+                under = (c.get("nest_under") or "").strip() \
+                    .strip("\"'")
+                if under:
+                    known.append((match, under))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -20653,6 +21037,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f289_f290_findings(comps))
     f.extend(_f291_f293_findings(comps))
     f.extend(_f294_f295_findings(comps))
+    f.extend(_f296_f299_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
