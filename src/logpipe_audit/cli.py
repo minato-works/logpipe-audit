@@ -33,6 +33,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -118,12 +119,16 @@ def main(argv=None) -> int:
             t.error("--rate-mib-per-min と --events-per-sec / "
                     "--avg-event-bytes は併用できない")
         if rate_given:
-            if args.rate_mib_per_min <= 0:
+            if not math.isfinite(args.rate_mib_per_min) \
+                    or args.rate_mib_per_min <= 0:
                 t.error("--rate-mib-per-min は正の値が必要")
             bytes_per_minute = args.rate_mib_per_min * 1024**2
         elif args.events_per_sec is not None \
                 and args.avg_event_bytes is not None:
-            if args.events_per_sec <= 0 or args.avg_event_bytes <= 0:
+            if not (math.isfinite(args.events_per_sec)
+                    and math.isfinite(args.avg_event_bytes)) \
+                    or args.events_per_sec <= 0 \
+                    or args.avg_event_bytes <= 0:
                 t.error("--events-per-sec と --avg-event-bytes は"
                         "正の値が必要")
             bytes_per_minute = args.events_per_sec * args.avg_event_bytes * 60
@@ -168,7 +173,7 @@ def main(argv=None) -> int:
     if config_path is not None:
         try:
             suppressions = parse_suppressions(
-                Path(config_path).read_text(encoding="utf-8"), config_path)
+                Path(config_path).read_text(encoding="utf-8-sig"), config_path)
         except (OSError, SuppressionError) as e:
             print(f"logpipe-audit: 抑制設定エラー: {e}", file=sys.stderr)
             return 2

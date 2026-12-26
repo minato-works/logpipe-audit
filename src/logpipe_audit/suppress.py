@@ -75,6 +75,7 @@ def _scalar(value: str) -> str:
 def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
     """Parse the YAML subset above. Raises SuppressionError on any
     malformed entry; never silently ignores a line it cannot read."""
+    text = text[1:] if text.startswith("\ufeff") else text
     entries: list[dict] = []
     current: dict | None = None
     seen_header = False

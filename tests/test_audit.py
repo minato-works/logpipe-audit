@@ -13662,3 +13662,64 @@ class TestDestinationLess20261227(unittest.TestCase):
             "[OUTPUT]\n    Name http\n    Match app.*\n"
             "    Host example.com\n")
         self.assertNotIn("F011", [r for r, _ in rules])
+
+
+class TestBomAndNonFinite20261227(unittest.TestCase):
+    """UTF-8 BOM must not swallow the first component (2026-12-27).
+
+    A BOM'd Vector source-only config used to report no findings
+    (exit 0) instead of V013 high; a BOM'd Fluent Bit config lost
+    its first INPUT. Non-finite tolerance rates (nan/inf, including
+    1e999 overflowing to inf) were accepted as valid inflow."""
+
+    def test_bom_vector_source_only_still_v013(self):
+        _, findings = audit(
+            "\ufeff[sources.a]\ntype = \"demo_logs\"\n")
+        self.assertIn(("V013", "high"),
+                      [(f.rule, f.severity) for f in findings])
+
+    def test_bom_vector_risky_same_rules_as_plain(self):
+        text = ("[sources.a]\ntype = \"demo_logs\"\n"
+                "[sinks.b]\ntype = \"http\"\ninputs = [\"a\"]\n"
+                "uri = \"http://example.com\"\n")
+        plain = {f.rule for f in audit(text)[1]}
+        bom = {f.rule for f in audit("\ufeff" + text)[1]}
+        self.assertEqual(plain, bom)
+        self.assertIn("V001", bom)
+
+    def test_bom_yaml_source_only_still_v013(self):
+        _, findings = audit(
+            "\ufeffsources:\n  a:\n    type: demo_logs\n")
+        self.assertIn("V013", [f.rule for f in findings])
+
+    def test_bom_fluent_first_input_not_lost(self):
+        _, findings = audit(
+            "\ufeff[INPUT]\n    Name dummy\n"
+            "[OUTPUT]\n    Name http\n    Match *\n"
+            "    Host example.com\n")
+        rules = [f.rule for f in findings]
+        self.assertIn("F002", rules)  # INPUT dummy Mem_Buf_Limit
+        f003 = [f for f in findings if f.rule == "F003"]
+        self.assertTrue(any("dummy" in (f.component or "")
+                            for f in f003))
+
+    def test_bom_files_via_audit_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            vec = td / "vec.toml"
+            vec.write_text("[sources.a]\ntype = \"demo_logs\"\n",
+                           encoding="utf-8-sig")
+            _, findings = audit_files([str(vec)])
+            self.assertIn("V013", [f.rule for f in findings])
+            fb = td / "fb.conf"
+            fb.write_text("[INPUT]\n    Name dummy\n",
+                          encoding="utf-8-sig")
+            _, findings = audit_files([str(fb)])
+            self.assertIn("F011", [f.rule for f in findings])
+
+    def test_tolerance_non_finite_rate_rejected(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                tolerance("[sources.a]\ntype = \"demo_logs\"\n", bad)
+            with self.assertRaises(ValueError):
+                tolerance_files(["whatever.toml"], bad)

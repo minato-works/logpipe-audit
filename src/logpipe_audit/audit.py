@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import glob as _glob
 import json
+import math
 import os
 import difflib
 import re
@@ -760,7 +761,22 @@ def _strip_yaml_comment(value: str) -> str:
     return v
 
 
+
+def _strip_bom(text: str) -> str:
+    """Drop a leading UTF-8 BOM (U+FEFF).
+
+    Windows editors and PowerShell commonly save configs with a BOM.
+    Left in place it glues itself to the first section header, so the
+    first component silently vanished from the audit: measured
+    2026-12-27, a BOM'd Vector source-only config reported no
+    findings (exit 0) instead of V013 high, and a BOM'd Fluent Bit
+    config lost its first INPUT (no F002, unnamed F003). File reads
+    use utf-8-sig; this covers text passed to the API directly."""
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 def detect_kind(text: str) -> str:
+    text = _strip_bom(text)
     if _has(text, r"\[SERVICE\]|\[INPUT\]|\[OUTPUT\]|\[MULTILINE_PARSER\]|\[PARSER\]|fluent-bit|mem_buf_limit|Retry_Limit"):
         return "fluent-bit"
     if _has(text, r"\[sources\.|\[sinks\.|sources:|sinks:|acknowledgements|when_full"):
@@ -7412,6 +7428,7 @@ def _wildcard_relaxed(text: str) -> bool:
 
 
 def audit_vector(text: str) -> list[Finding]:
+    text = _strip_bom(text)
     parsed = _parse_vector(text)
     if parsed:
         comps, global_ack, global_ack_bool = parsed
@@ -25119,6 +25136,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
 
 
 def audit_fluent_bit(text: str) -> list[Finding]:
+    text = _strip_bom(text)
     comps = _parse_fluent(text)
     if any(c.kind in ("input", "output", "parser",
                       "multiline_parser") for c in comps):
@@ -25254,8 +25272,9 @@ def tolerance(text: str, bytes_per_minute: float,
     filesystem buffer without storage.total_limit_size is bounded only by
     the disk, which this tool cannot see.
     """
-    if bytes_per_minute <= 0:
+    if not math.isfinite(bytes_per_minute) or bytes_per_minute <= 0:
         raise ValueError("bytes_per_minute must be positive")
+    text = _strip_bom(text)
     kind = kind or detect_kind(text)
     if kind == "vector":
         parsed = _parse_vector(text)
@@ -25387,6 +25406,7 @@ def _unknown_kind_finding(text: str) -> Finding:
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:
+    text = _strip_bom(text)
     kind = kind or detect_kind(text)
     if kind == "vector":
         return kind, audit_vector(text)
@@ -25531,7 +25551,7 @@ def _collect_fluent_files(roots):
                 problems.append("include 先が大きすぎて読まない: "
                                 + str(path))
                 return
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError as e:
             problems.append("include 先を読めない: " + str(path)
                             + " (" + str(e) + ")")
@@ -25697,7 +25717,7 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
     texts = []
     for path in files:
         try:
-            texts.append(path.read_text(encoding="utf-8",
+            texts.append(path.read_text(encoding="utf-8-sig",
                                         errors="replace"))
         except OSError as e:
             findings.append(_g002("設定ファイルを読めない",
@@ -25786,14 +25806,14 @@ def tolerance_files(paths, bytes_per_minute: float,
     an empty estimate: a capacity number computed from part of the
     configuration is false assurance, the failure this tool exists
     to prevent."""
-    if bytes_per_minute <= 0:
+    if not math.isfinite(bytes_per_minute) or bytes_per_minute <= 0:
         raise ValueError("bytes_per_minute must be positive")
     files, problems = expand_config_paths(paths)
     if problems:
         raise FileNotFoundError("; ".join(problems))
     if not files:
         return kind or "unknown", []
-    texts = [p.read_text(encoding="utf-8", errors="replace")
+    texts = [p.read_text(encoding="utf-8-sig", errors="replace")
              for p in files]
     if kind is None and len(files) > 1:
         groups, _unknown = _classify_files(files, texts)

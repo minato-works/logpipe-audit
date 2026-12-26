@@ -83,6 +83,19 @@ class TestCliContract(unittest.TestCase):
                 ["tolerance", str(EXAMPLES / "vector-safe.toml")] + argv)
             self.assertEqual(code, 2, argv)
 
+    def test_tolerance_non_finite_rates_are_usage_errors(self):
+        for argv in (["--rate-mib-per-min", "nan"],
+                     ["--rate-mib-per-min", "inf"],
+                     ["--rate-mib-per-min", "1e999"],
+                     ["--events-per-sec", "nan",
+                      "--avg-event-bytes", "500"],
+                     ["--events-per-sec", "10",
+                      "--avg-event-bytes", "inf"]):
+            code, _, err = run_cli(
+                ["tolerance", str(EXAMPLES / "vector-safe.toml")] + argv)
+            self.assertEqual(code, 2, argv)
+            self.assertNotIn("Traceback", err)
+
     def test_tolerance_valid_rate_passes(self):
         code, out, _ = run_cli(
             ["tolerance", str(EXAMPLES / "vector-safe.toml"),

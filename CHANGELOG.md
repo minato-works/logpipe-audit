@@ -10,6 +10,16 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- A UTF-8 BOM no longer swallows the first component: configs
+  saved by Windows editors / PowerShell start with a BOM that
+  glued itself to the first section header, so a BOM'd Vector
+  source-only config reported no findings (exit 0) instead of
+  V013 high and a BOM'd Fluent Bit config lost its first INPUT.
+  File reads now use utf-8-sig and the text API strips a
+  leading BOM; the suppression config is read the same way.
+  Non-finite `tolerance` rates (`nan`, `inf`, `1e999`) are now
+  usage errors (exit 2) instead of a meaningless estimate.
+
 - Incomplete audits no longer look clean: an unclassifiable
   file (empty, wrong file, unparseable) is now G001 **high**
   instead of info, so the default `--fail-on high` fails CI
