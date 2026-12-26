@@ -223,5 +223,21 @@ class TestMegaLinterDescriptor(unittest.TestCase):
                 "unrelated file matched a marker: %r" % body[:40])
 
 
+
+class DiscoverabilityDocsTest(unittest.TestCase):
+    """Symptom-first docs and security policy must not regress."""
+
+    def test_symptom_sections_and_security_policy(self):
+        en = (ROOT / "README.en.md").read_text(encoding="utf-8")
+        ja = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Symptoms this checks for", en)
+        self.assertIn("Retry_Limit", en)
+        self.assertIn("## こんな症状を検査する", ja)
+        self.assertIn("actions/workflows/ci.yml/badge.svg", ja)
+        sec = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn("never sends your", sec)
+        self.assertIn("redact", sec.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

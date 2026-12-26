@@ -10,6 +10,14 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- Discoverability and trial path: symptom-based sections in both
+  READMEs (logs missing after restart, `Retry_Limit` /
+  `Mem_Buf_Limit` drops, unmatched routes), `uvx` one-shot trial
+  commands, an English sample-output excerpt, a CI badge on the
+  Japanese README, wider PyPI keywords and a Changelog URL, and
+  SECURITY.md (local-only design, redacted reporting).
+
+
 - Vector rules V066-V208 and Fluent Bit rules F114-F305
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
   binaries unless noted; 513 rules total, 923 tests). The

@@ -46,6 +46,24 @@ itself. logpipe-audit audits the Vector / Fluent Bit configuration you
 already run, locally, with no migration and no config upload — at the
 cost of having no runtime control.
 
+## Symptoms this checks for
+
+If you arrived here from a symptom rather than a tool name, these are
+the failure shapes the rules cover:
+
+- Logs missing after a restart or deploy, with no error in the agent log
+  (memory buffers, acknowledgements off, checkpoints skipped).
+- Fluent Bit dropping logs when the destination is briefly down
+  (`Retry_Limit` defaults to 1), or inputs paused and data lost at
+  `Mem_Buf_Limit`.
+- Vector dropping events when a buffer fills (`drop_newest`), a `route`
+  `_unmatched` output wired nowhere, or a Fluent Bit Tag that matches
+  no OUTPUT `Match`.
+- Logs delivered to the wrong place or with the wrong timestamp
+  (region defaults, `Time_Format` without a timezone).
+- A config that passes `vector validate` / `fluent-bit --dry-run`
+  but loses logs during an outage.
+
 ## Install
 
 ```sh
@@ -57,6 +75,25 @@ pip install logpipe-audit
 ```
 
 Zero dependencies (Python 3.11+ standard library only).
+
+Try it without installing (this runs the PyPI release, which may lag
+`main` as noted above):
+
+```sh
+uvx logpipe-audit audit path/to/vector.toml
+uvx logpipe-audit audit path/to/fluent-bit.conf
+```
+
+Sample output (excerpt from `examples/vector-risky.toml`; finding
+text is currently Japanese, rule IDs and severities are stable):
+
+```text
+logpipe-audit audit: examples/vector-risky.toml (kind=vector)
+  [HIGH] V001 (sinks.out) acknowledgements ...
+  [HIGH] V002 (sinks.out) ... memory buffer ...
+  [HIGH] V006 (sinks.out) ewma_alpha ...
+  [MEDIUM] V003 (sinks.out) when_full = drop_newest
+```
 
 ## Usage
 

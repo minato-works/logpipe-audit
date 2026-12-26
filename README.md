@@ -1,6 +1,6 @@
 # logpipe-audit
 
-[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE) [![CI](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml)
 
 Vector / Fluent Bit のログパイプライン設定を静的解析し、エラーなくログが消える
 「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
@@ -33,6 +33,24 @@ logpipe-audit はその運用セマンティクスをローカルで決定的に
 Cribl / Bindplane はパイプライン自体の置換・管理が本体で、本製品は
 既存の Vector / Fluent Bit 設定の監査専用という位置づけが異なる。
 
+## こんな症状を検査する
+
+ツール名ではなく症状から来た場合向けに、ルールが対象とする
+故障の形を挙げる:
+
+- 再起動・デプロイ後にエラーなくログが欠けている
+  （メモリバッファ、ack無効、チェックポイント読み飛ばし）。
+- 送信先が短時間落ちただけで Fluent Bit がログを捨てる
+  （`Retry_Limit` 既定1回）、`Mem_Buf_Limit` 到達で入力が
+  pause して消失する。
+- バッファ満杯で Vector が捨てる（`drop_newest`）、`route` の
+  `_unmatched` がどこにも接続されていない、Fluent Bit の Tag が
+  どの OUTPUT の `Match` にも一致しない。
+- 別リージョンへ配送される、時刻がずれて保存される
+  （リージョン既定値、タイムゾーンなし `Time_Format`）。
+- `vector validate` / `fluent-bit --dry-run` は通るのに、
+  障害時にログが消える設定。
+
 ## インストール
 
 ```sh
@@ -44,6 +62,14 @@ pip install logpipe-audit
 ```
 
 依存ゼロ（Python 3.11+ 標準ライブラリのみ）。
+
+インストールせず試す場合（PyPI版を実行する。上記の通り `main`
+より古い場合がある）:
+
+```sh
+uvx logpipe-audit audit path/to/vector.toml
+uvx logpipe-audit audit path/to/fluent-bit.conf
+```
 
 リポジトリのサンプルで試す場合（出力は抜粋）:
 

@@ -12,7 +12,8 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Minato Works" }]
 dependencies = []
-keywords = ["vector", "fluent-bit", "logging", "audit", "ci"]
+keywords = ["vector", "fluent-bit", "logging", "log-loss",
+            "silent-loss", "config-audit", "observability", "ci"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -32,6 +33,7 @@ classifiers = [
 Homepage = "https://github.com/minato-works/logpipe-audit"
 Repository = "https://github.com/minato-works/logpipe-audit"
 Issues = "https://github.com/minato-works/logpipe-audit/issues"
+Changelog = "https://github.com/minato-works/logpipe-audit/blob/main/CHANGELOG.md"
 
 [project.scripts]
 logpipe-audit = "logpipe_audit.cli:main"
