@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（446件＋G001/G002）
+## ルール（450件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -484,7 +484,9 @@ V172 tag_cardinality_limit max_tracked_keys=0 で追跡自体が無効化され�
 V173 sample ratio>1（パーセント表記）は validate を通って全量保持、rate=1 / ratio=1 もサンプリング無効（medium/low。公式＋実測） /
 V174 aggregate interval_ms=0 は validate を通るが実起動失敗、15分以上はフラッシュ遅延、1秒未満は集約がほぼ効かない（medium/low。公式＋実測）
 V175 sample key_field のテンプレート表記（{{ level }}）はキー別一貫性を失い、低カーディナリティ項目（level/service 等）はバケット単位の全滅／全通過になる（medium。公式＋実測）
-V176 sample group_by の裸表記は定数レンダリングで全イベント1グループになる（low。公式＋実測）
+V176 sample group_by の裸表記は定数レンダリングで全イベント1グループになる（low。公式＋実測） /
+V177 sample ratio_field/rate_field のテンプレート表記はフィールドが見つからず全イベント静的フォールバックに落ちる（medium。公式＋実測） /
+V178 下流 sample の ratio_field が上流 rate モード sample の sample_rate 注釈（"10" 等）と同名だと範囲外で常時フォールバックする（medium。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -980,7 +982,9 @@ F266 sql processor の query 欠落／セミコロン欠落は --dry-run を通�
 F267 sampling processor の type 欠落／値ミス（head、probabilistc 等。正規は probabilistic / tail のみで既定なし）は --dry-run を通るが実起動で失敗する（medium。公式＋実測） /
 F268 sampling tail conditions の不正形（未知 type、status_codes の HTTP コード表記、latency の threshold_ms 表記、必須キー欠落、match_type 値ミス、範囲逆転）は --dry-run を通るが実起動で失敗し、空配列は決して一致しない（medium。公式＋実測）
 F269 sampling_settings の中身（type 違いのキー、OTel の num_traces、空ブロック、真偽値ミス）は --dry-run を通るが実起動で失敗する（medium。公式＋実測）
-F270 cumulative_to_delta の initial_value 値ミス（auto/keep/drop 以外）・真偽値ミス・負の max_series/max_staleness は --dry-run を通るが実起動で失敗し、initial_value と drop_first の併記は drop_first が無視される（medium/low。公式＋実測）
+F270 cumulative_to_delta の initial_value 値ミス（auto/keep/drop 以外）・真偽値ミス・負の max_series/max_staleness は --dry-run を通るが実起動で失敗し、initial_value と drop_first の併記は drop_first が無視される（medium/low。公式＋実測） /
+F271 信号専用 processor（sampling=traces、cumulative_to_delta/metrics_selector/labels=metrics）を別信号配下に置くと警告なく無効化され全量素通しする（medium。公式＋実測） /
+F272 labels processor の insert/update/upsert は"key value" 単一文字列のみで、リスト・マップ形式・キー単独は --dry-run を通るが実起動で初期化失敗する（medium。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

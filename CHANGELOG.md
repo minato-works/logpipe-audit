@@ -10,10 +10,23 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V176 and Fluent Bit rules F114-F270
+- Vector rules V066-V178 and Fluent Bit rules F114-F272
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 446 rules total, 829 tests). The
+  binaries unless noted; 450 rules total, 838 tests). The
   batches below are newest first.
+
+- F271-F272, V177-V178 (450 rules): signal-specific
+  processors (sampling=traces; cumulative_to_delta /
+  metrics_selector / labels=metrics) placed under another
+  signal are silently inert -- F271 medium. Labels
+  insert/update/upsert take a single "key value" string;
+  list/map forms and a lone key pass --dry-run but fail
+  real startup -- F272 medium. Sample ratio_field /
+  rate_field in template spelling never resolves and
+  every event falls back to the static rate/ratio --
+  V177 medium. A downstream ratio_field named like the
+  upstream rate-mode sample_rate annotation is out of
+  range and always falls back -- V178 medium.
 
 - F269-F270, V175-V176 (446 rules): malformed
   `sampling_settings` contents (keys for the other type,

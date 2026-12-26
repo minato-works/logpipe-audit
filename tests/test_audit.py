@@ -10146,7 +10146,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 448)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 452)  # updated 19:30
 
 
 
@@ -10254,7 +10254,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
 
 
 
@@ -10377,7 +10377,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10565,7 +10565,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11151,7 +11151,7 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
 
 
 class TestSession20261226_0930Rules(unittest.TestCase):
@@ -11266,7 +11266,7 @@ class TestSession20261226_0930Rules(unittest.TestCase):
         for rule in ("F261", "F262", "F263", "F264", "F265",
                      "F266", "F267", "V172"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
 
 
 class TestSession20261226_1030Rules(unittest.TestCase):
@@ -11762,7 +11762,7 @@ class TestSession20261226_1230Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F268", "V173", "V174"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
 
 
 class TestSession20261226_1330Rules(unittest.TestCase):
@@ -11940,4 +11940,163 @@ class TestSession20261226_1330Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F269", "F270", "V175", "V176"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 448)
+        self.assertEqual(len(KNOWN_RULES), 452)
+
+
+class TestSession20261226_1430Rules(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    _FB = ("pipeline:\n"
+           "  inputs:\n"
+           "    - name: dummy\n"
+           "      dummy: '{{\"message\":\"hi\"}}'\n"
+           "      rate: 20\n"
+           "      samples: 3\n"
+           "      processors:\n"
+           "        {signal}:\n"
+           "{body}"
+           "  outputs:\n"
+           "    - name: stdout\n"
+           "      match: '*'\n")
+
+    def test_f271_signal_mismatch(self):
+        cases = (
+            ("logs", "          - name: sampling\n"
+                     "            type: probabilistic\n"
+                     "            sampling_settings:\n"
+                     "              sampling_percentage: 0\n"),
+            ("logs", "          - name: cumulative_to_delta\n"),
+            ("logs", "          - name: metrics_selector\n"
+                     "            metric_name: ['*']\n"
+                     "            action: exclude\n"),
+            ("traces", "          - name: labels\n"
+                       "            insert: \"env prod\"\n"),
+        )
+        for signal, body in cases:
+            _, findings = audit(self._FB.format(
+                signal=signal, body=body))
+            self.assertEqual(self._sev(findings, "F271"),
+                             ["medium"], body)
+
+    def test_f271_correct_signal_silent(self):
+        cases = (
+            ("traces", "          - name: sampling\n"
+                       "            type: probabilistic\n"
+                       "            sampling_settings:\n"
+                       "              sampling_percentage: 50\n"),
+            ("metrics", "          - name: cumulative_to_delta\n"),
+            ("metrics", "          - name: labels\n"
+                        "            insert: \"env prod\"\n"),
+            ("logs", "          - name: content_modifier\n"),
+        )
+        for signal, body in cases:
+            _, findings = audit(self._FB.format(
+                signal=signal, body=body))
+            self.assertEqual(self._sev(findings, "F271"),
+                             [], body)
+
+    def test_f272_labels_bad_forms(self):
+        cases = (
+            "          - name: labels\n"
+            "            insert: ['env prod']\n",
+            "          - name: labels\n"
+            "            update: \"env\"\n",
+            "          - name: labels\n"
+            "            insert:\n"
+            "              - key: env\n"
+            "                value: prod\n",
+        )
+        for body in cases:
+            _, findings = audit(self._FB.format(
+                signal="metrics", body=body))
+            self.assertEqual(self._sev(findings, "F272"),
+                             ["medium"], body)
+
+    def test_f272_labels_valid_silent(self):
+        cases = (
+            "          - name: labels\n"
+            "            insert: \"env prod\"\n",
+            "          - name: labels\n"
+            "            delete: ['env']\n",
+            "          - name: labels\n"
+            "            hash: ['env']\n",
+            "          - name: labels\n",
+        )
+        for body in cases:
+            _, findings = audit(self._FB.format(
+                signal="metrics", body=body))
+            self.assertEqual(self._sev(findings, "F272"),
+                             [], body)
+
+    _VEC = ("[sources.in]\ntype = \"stdin\"\n"
+            "[transforms.t]\ntype = \"sample\"\n"
+            "inputs = [\"in\"]\n{body}"
+            "[sinks.out]\ntype = \"console\"\n"
+            "inputs = [\"t\"]\nencoding.codec = \"json\"\n")
+
+    def test_v177_field_template_spelling(self):
+        cases = (
+            "ratio = 0.01\n"
+            "ratio_field = \"{{ sample_ratio }}\"\n",
+            "rate = 100\nrate_field = \"{{ rf }}\"\n",
+        )
+        for body in cases:
+            _, findings = audit(self._VEC.format(body=body))
+            self.assertEqual(self._sev(findings, "V177"),
+                             ["medium"], body)
+
+    def test_v177_bare_and_dot_silent(self):
+        cases = (
+            "ratio = 0.01\nratio_field = \"sample_ratio\"\n",
+            "ratio = 0.01\nratio_field = \".sample_ratio\"\n",
+            "rate = 100\nrate_field = \"rf\"\n",
+        )
+        for body in cases:
+            _, findings = audit(self._VEC.format(body=body))
+            self.assertEqual(self._sev(findings, "V177"),
+                             [], body)
+
+    _CHAIN = ("[sources.in]\ntype = \"stdin\"\n"
+              "[transforms.a]\ntype = \"sample\"\n"
+              "inputs = [\"in\"]\n{up}"
+              "[transforms.b]\ntype = \"sample\"\n"
+              "inputs = [\"a\"]\n{down}"
+              "[sinks.out]\ntype = \"console\"\n"
+              "inputs = [\"b\"]\n"
+              "encoding.codec = \"json\"\n")
+
+    def test_v178_sample_rate_collision(self):
+        _, findings = audit(self._CHAIN.format(
+            up="rate = 10\n",
+            down="ratio = 0.01\n"
+                 "ratio_field = \"sample_rate\"\n"))
+        self.assertEqual(self._sev(findings, "V178"),
+                         ["medium"])
+
+    def test_v178_no_collision_silent(self):
+        cases = (
+            # upstream in ratio mode writes a valid ratio
+            ("ratio = 0.1\n",
+             "ratio = 0.01\nratio_field = \"sample_rate\"\n"),
+            # annotation disabled upstream
+            ("rate = 10\nsample_rate_key = \"\"\n",
+             "ratio = 0.01\nratio_field = \"sample_rate\"\n"),
+            # renamed annotation
+            ("rate = 10\nsample_rate_key = \"sr\"\n",
+             "ratio = 0.01\nratio_field = \"sample_rate\"\n"),
+            # unrelated field
+            ("rate = 10\n",
+             "ratio = 0.01\nratio_field = \"tenant_ratio\"\n"),
+        )
+        for up, down in cases:
+            _, findings = audit(self._CHAIN.format(
+                up=up, down=down))
+            self.assertEqual(self._sev(findings, "V178"),
+                             [], up + down)
+
+    def test_known_rules_cover_1430(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F271", "F272", "V177", "V178"):
+            self.assertIn(rule, KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 452)

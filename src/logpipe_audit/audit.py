@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 177)]
-    + [f"F{i:03d}" for i in range(1, 271)]
+    [f"V{i:03d}" for i in range(1, 179)]
+    + [f"F{i:03d}" for i in range(1, 273)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6457,6 +6457,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v156_v158_findings(comps))
     f.extend(_v173_v174_findings(comps))
     f.extend(_v175_v176_findings(comps))
+    f.extend(_v177_v178_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -17740,6 +17741,222 @@ def _v175_v176_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 14:30 session (F271-F272, V177-V178) ---
+# Measured on Fluent Bit 5.2.2 / Vector 0.64.0, local only:
+# - F271: signal-specific processors placed under the wrong
+#   signal are silently inert. sampling (traces only) under
+#   logs with sampling_percentage 0 delivered 3/3;
+#   cumulative_to_delta and metrics_selector (metrics only,
+#   action exclude metric_name *) under logs delivered 3/3
+#   and 2/2; labels (metrics) under logs delivered 2/2.
+#   --dry-run passes all of them, no warning.
+# - F272: labels insert/update/upsert take a single
+#   "key value" string. A list (["env prod"]), a map list
+#   (- key: env / value: prod), a block list, or a lone key
+#   ("env") pass --dry-run but real startup fails to
+#   initialise the processor and delivers nothing.
+#   "env prod extra" starts (extra tokens tolerated);
+#   delete/hash accept a list; an empty labels processor
+#   starts as a no-op. The block-list form flattens to no
+#   pairs in our parser, indistinguishable from empty, so
+#   it is not ruled.
+# - V177: sample ratio_field/rate_field are bare field
+#   names (a leading dot path also resolves), not
+#   templates. ratio_field "{{ sample_ratio }}" with
+#   sample_ratio=0.001 and fallback ratio 1.0 delivered
+#   200/200 (sample_rate "1"); the bare name and
+#   ".sample_ratio" delivered 0/200. rate_field
+#   "{{ rf }}" with rf=1000 and fallback rate 1 delivered
+#   200/200; bare delivered 1/200. validate passes all.
+# - V178: an upstream sample in rate mode writes
+#   sample_rate_key (default sample_rate) as the rate
+#   string ("10"). A downstream sample reading it via
+#   ratio_field sees an out-of-range value and silently
+#   falls back to its static ratio for every event
+#   (measured: rate 10 upstream, ratio_field sample_rate
+#   with fallback ratio 1.0 delivered all 20 survivors
+#   with sample_rate rewritten to "1").
+OWN_MEASUREMENT_1430 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+FLUENT_PROCESSORS_1430 = ("https://docs.fluentbit.io/manual/"
+                          "data-pipeline/processors")
+FLUENT_LABELS_1430 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/processors/labels")
+VECTOR_SAMPLE_1430 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/sample/")
+
+_SIGNAL_ONLY_PROCESSORS = {
+    "sampling": "traces",
+    "cumulative_to_delta": "metrics",
+    "metrics_selector": "metrics",
+    "labels": "metrics",
+}
+
+
+def _f271_f272_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        signals = c.props.get("_processor_signals") or ""
+        for entry in signals.split(";"):
+            if ":" not in entry:
+                continue
+            signal, pname = entry.split(":", 1)
+            signal = signal.strip().lower()
+            pname = pname.strip().lower()
+            want = _SIGNAL_ONLY_PROCESSORS.get(pname)
+            if want and signal in ("logs", "metrics",
+                                   "traces") and signal != want:
+                f.append(Finding(
+                    "F271", "medium",
+                    pname + " processor が " + signal
+                    + " 配下にあり無効化される",
+                    pname + " は " + want + " 専用の"
+                    "processor で、" + signal + " 配下に"
+                    "置いても --dry-run は通り警告も出ない"
+                    "が、その信号のデータには一切作用"
+                    "しない（5.2.2 実測: sampling を logs "
+                    "配下で sampling_percentage 0 にしても"
+                    "3件全て配送、cumulative_to_delta / "
+                    "metrics_selector（exclude *）/ labels "
+                    "を logs 配下に置いても全件素通し）。"
+                    "絞ったつもり・変換したつもりのまま"
+                    "全量が流れる。",
+                    "processors: " + want + ": 配下へ移す。"
+                    + signal + " を絞りたい場合はその信号"
+                    "用の filter / processor を使う。",
+                    FLUENT_PROCESSORS_1430 + "／"
+                    + OWN_MEASUREMENT_1430,
+                    FLUENT_APPLIES, c.label))
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            pname, pairs = _proc_pairs(entry)
+            if pname != "labels":
+                continue
+            problems = []
+            keys = [k for k, _ in pairs]
+            for k, v in pairs:
+                if k not in ("insert", "update", "upsert"):
+                    continue
+                val = v.strip().strip("\"'")
+                if _is_placeholder(val):
+                    continue
+                if val.startswith(("[", "{")) or \
+                        len(val.split()) < 2:
+                    problems.append(
+                        k + "=" + v + "（正規は \"" + k
+                        + " key value\" の単一文字列）")
+            if "key" in keys and "value" in keys and not any(
+                    k in ("insert", "update", "upsert",
+                          "delete", "hash") for k in keys):
+                problems.append(
+                    "key/value のマップ形式（正規は "
+                    "\"insert key value\" の単一文字列）")
+            if problems:
+                f.append(Finding(
+                    "F272", "medium",
+                    "labels processor の insert/update/"
+                    "upsert 形式が不正で実起動が失敗する"
+                    "（--dry-run は通る）",
+                    "；".join(problems)
+                    + "。5.2.2 実測ではリスト形式・マップ"
+                    "形式・キー単独はいずれも --dry-run "
+                    "成功のまま実起動で processor 初期化"
+                    "に失敗し（'insert' expects a key and "
+                    "a value）、パイプライン全体が止まった。"
+                    "delete / hash はリスト形式でも起動"
+                    "する。",
+                    "insert: \"env prod\" のように"
+                    "キーと値を空白区切りの単一文字列に"
+                    "する。",
+                    FLUENT_LABELS_1430 + "／"
+                    + OWN_MEASUREMENT_1430,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
+def _v177_v178_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    samples = {}
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "transform" and ctype == "sample":
+            samples[_vector_component_id(c)] = c
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind != "transform" or ctype != "sample":
+            continue
+        for fname in ("ratio_field", "rate_field"):
+            field = (c.get(fname) or "").strip().strip("\"'")
+            helm = "{{ ." in field or "{{." in field
+            if field and "{{" in field and not helm:
+                f.append(Finding(
+                    "V177", "medium",
+                    "sample " + fname + " がテンプレート"
+                    "表記で静的フォールバックに落ちる",
+                    fname + " = " + repr(field) + "。"
+                    + fname + " はテンプレートではなく"
+                    "裸のフィールド名（先頭ドットのパス"
+                    "表記も可）で、テンプレート表記では"
+                    "フィールドが見つからず全イベントが"
+                    "静的な rate/ratio へフォールバック"
+                    "する（0.64.0 実測: ratio_field "
+                    "'{{ sample_ratio }}'・値0.001・"
+                    "フォールバック ratio 1.0 で200件全て"
+                    "配送、裸表記と '.sample_ratio' では"
+                    "0件。rate_field '{{ rf }}' でも同様に"
+                    "200件全て配送、validate 通過・警告"
+                    "なし）。フォールバックが絞る側なら"
+                    "動的制御のつもりが全件その率に落ちる。",
+                    fname + " は裸のフィールド名にする"
+                    "（例: " + fname + ": sample_ratio）。",
+                    VECTOR_SAMPLE_1430 + "（" + fname
+                    + "）／" + OWN_MEASUREMENT_1430,
+                    VECTOR_APPLIES, c.label))
+        ratio_field = (c.get("ratio_field") or "").strip() \
+            .strip("\"'").lstrip(".")
+        if not ratio_field:
+            continue
+        for inp in _vector_inputs(c) or []:
+            upstream = samples.get(inp.split(".")[0])
+            if upstream is None or upstream is c:
+                continue
+            if _to_float(upstream.get("rate")) is None:
+                continue
+            srk = (upstream.get("sample_rate_key") or "") \
+                .strip().strip("\"'")
+            if upstream.get("sample_rate_key") is not None \
+                    and not srk:
+                continue  # annotation disabled upstream
+            key = srk or "sample_rate"
+            if ratio_field == key:
+                f.append(Finding(
+                    "V178", "medium",
+                    "下流 sample の ratio_field が上流 "
+                    "sample の sample_rate 注釈を読んで"
+                    "常時フォールバックする",
+                    "ratio_field = " + repr(ratio_field)
+                    + " は上流 sample（" + inp + "、rate "
+                    "モード）が sample_rate_key として"
+                    "書く注釈と同名。上流は率を \"10\" "
+                    "のような rate 文字列で書くため "
+                    "ratio_field の有効範囲 (0, 1] を外れ、"
+                    "全イベントが静的 ratio へフォール"
+                    "バックする（0.64.0 実測: 上流 rate "
+                    "10、下流 ratio_field sample_rate・"
+                    "フォールバック ratio 1.0 で生存20件"
+                    "全て配送され sample_rate は \"1\" "
+                    "に上書き）。意図した動的率では"
+                    "間引かれない。",
+                    "ratio_field には実データのフィールド"
+                    "を指定するか、上流の sample_rate_key "
+                    "を別名／空文字（無効化）にする。",
+                    VECTOR_SAMPLE_1430
+                    + "（ratio_field / sample_rate_key）／"
+                    + OWN_MEASUREMENT_1430,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -17799,6 +18016,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f266_f267_findings(comps))
     f.extend(_f268_findings(comps))
     f.extend(_f269_f270_findings(comps))
+    f.extend(_f271_f272_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

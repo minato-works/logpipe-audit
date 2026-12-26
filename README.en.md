@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (446 + G001/G002)
+## Rules (450 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -604,7 +604,9 @@ V172 tag_cardinality_limit max_tracked_keys=0 disables tracking entirely so the 
 V173 sample ratio>1 (percent spelling) validates and keeps everything; rate=1 / ratio=1 also disable sampling (medium/low; official docs + measured) /
 V174 aggregate interval_ms=0 validates but fails real startup; 15+ minutes delays flushing; under 1 second barely aggregates (medium/low; official docs + measured)
 V175 sample key_field in template spelling ({{ level }}) loses per-key consistency, and a low-cardinality key_field (level/service) makes buckets all-or-nothing (medium; official docs + measured)
-V176 sample group_by as a bare string renders as a constant, collapsing all events into one group (low; official docs + measured)
+V176 sample group_by as a bare string renders as a constant, collapsing all events into one group (low; official docs + measured) /
+V177 sample ratio_field/rate_field in template spelling never resolves and every event falls back to the static rate/ratio (medium; official docs + measured) /
+V178 a downstream sample ratio_field named like the upstream rate-mode sample_rate annotation ("10" etc.) is out of range and always falls back (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1188,7 +1190,9 @@ F266 a sql processor query that is missing or lacks the terminating semicolon pa
 F267 a sampling processor type that is missing or mistyped (head, probabilistc; only probabilistic / tail are valid, no default) passes --dry-run but fails real startup (medium; official docs + measured) /
 F268 malformed sampling tail conditions (unknown type, HTTP-code status_codes, latency threshold_ms spelling, missing required keys, bad match_type, inverted ranges) pass --dry-run but fail real startup; empty arrays never match (medium; official docs + measured)
 F269 malformed sampling_settings contents (keys for the other type, OTel num_traces, empty block, bad booleans) pass --dry-run but fail real startup (medium; official docs + measured)
-F270 cumulative_to_delta initial_value outside auto/keep/drop, bad booleans, and negative max_series/max_staleness pass --dry-run but fail real startup; initial_value plus drop_first silently ignores drop_first (medium/low; official docs + measured)
+F270 cumulative_to_delta initial_value outside auto/keep/drop, bad booleans, and negative max_series/max_staleness pass --dry-run but fail real startup; initial_value plus drop_first silently ignores drop_first (medium/low; official docs + measured) /
+F271 signal-specific processors (sampling=traces; cumulative_to_delta/metrics_selector/labels=metrics) placed under another signal are silently inert and everything passes through (medium; official docs + measured) /
+F272 labels processor insert/update/upsert take a single "key value" string; list/map forms and a lone key pass --dry-run but fail real startup (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard
