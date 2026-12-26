@@ -10,10 +10,23 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V203 and Fluent Bit rules F114-F301
+- Vector rules V066-V206 and Fluent Bit rules F114-F303
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 504 rules total, 912 tests). The
+  binaries unless noted; 509 rules total, 918 tests). The
   batches below are newest first.
+
+- V204-V206, F302-F303 (509 rules): a remap exists() on a
+  near-miss of an assigned field is fixed false/true, so a
+  default-fill branch can overwrite the real value -- V204
+  medium. A dedupe fields.match naming a near-miss makes the
+  missing key identical for every event, so distinct events
+  collapse as duplicates -- V205 high. A throttle key_field
+  template referencing a near-miss fails to render, so every
+  event shares one bucket -- V206 medium. A rewrite_tag Rule
+  key that is a near-miss never retags, so nothing reaches the
+  new tag's output -- F302 high. A parser Key_Name that is a
+  near-miss never parses, so the string is delivered
+  unparsed -- F303 medium.
 
 - V201-V203, F300-F301 (504 rules): a remap branch condition
   (if / while) referencing a near-miss of an assigned field
