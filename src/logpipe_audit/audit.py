@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 186)]
-    + [f"F{i:03d}" for i in range(1, 282)]
+    [f"V{i:03d}" for i in range(1, 188)]
+    + [f"F{i:03d}" for i in range(1, 285)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -630,7 +630,7 @@ class Component:
 _REPEATABLE_FLUENT_KEYS = frozenset({
     "rule", "whitelist_key", "allowlist_key", "blacklist_key",
     "regex", "exclude", "condition", "decode_field",
-    "decode_field_as"})
+    "decode_field_as", "record"})
 
 
 def _remember_repeated(props, key, value):
@@ -6477,6 +6477,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v179_v180_findings(comps))
     f.extend(_v181_v183_findings(comps))
     f.extend(_v184_v185_findings(comps))
+    f.extend(_v186_v187_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -18945,6 +18946,345 @@ def _f278_f281_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 18:30 session (V186-V187, F282-F284) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2, local only:
+# - V186: log_to_metric increment_by_value with field
+#   bytes_outt (typo of upstream .bytes_out) passes validate
+#   and emits no metric (field_not_found ERROR only); the
+#   correct field emitted counter 123, and a string "123"
+#   value also worked, so only the missing-field form is
+#   ruled, and only against a near-miss upstream assignment.
+# - V187: aws_ec2_metadata fields=["instance-id"] attaches
+#   the field literally as "instance-id" (IMDS identity
+#   document mock). A downstream filter on .instance_id
+#   (underscore) or on .region (not in fields) passes
+#   validate and drops everything; ."instance-id" delivered.
+# - F282: record_modifier Record service svc-${service_name}
+#   expands ${...} as an environment variable, not a record
+#   field: delivered service="svc-" with only an env warning.
+#   Record service $service_name delivered the literal
+#   "$service_name". Uppercase ${VAR} is the documented env
+#   form and is not flagged.
+# - F283: modify rename log message followed by multiline
+#   key_content log passes --dry-run and delivers 3 unmerged
+#   records; key_content message merged the stack frame
+#   (2 records). The default key_content is log, so omitting
+#   it after renaming log away is the same dead form.
+# - F284: content_modifier otel_resource_attributes with no
+#   opentelemetry_envelope in the chain and a stdout output
+#   delivered the record with no service.name anywhere
+#   (--dry-run passes). With an opentelemetry output the
+#   attribute may still be used, so that form is not flagged.
+OWN_MEASUREMENT_1830 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_LTM_1830 = ("https://vector.dev/docs/reference/"
+                   "configuration/transforms/log_to_metric/")
+VECTOR_EC2_1830 = ("https://vector.dev/docs/reference/"
+                   "configuration/transforms/aws_ec2_metadata/")
+FLUENT_RECMOD_1830 = ("https://docs.fluentbit.io/manual/"
+                      "pipeline/filters/record-modifier")
+FLUENT_ML_1830 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/filters/multiline-stacktrace")
+FLUENT_CM_1830 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/processors/content-modifier")
+
+
+def _v186_v187_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned = set()
+    deleted = set()
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "remap":
+            body = str(c.get("source") or "")
+            assigned.update(re.findall(
+                r"\.([A-Za-z_][\w]*)\s*=(?!=)", body))
+            deleted.update(re.findall(
+                r"del\(\.([A-Za-z_][\w]*)\)", body))
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "log_to_metric":
+            blob = str(c.get("metrics") or "")
+            inc = any(_truthy(v) for k, v in c.props.items()
+                      if k.endswith("increment_by_value")) or (
+                      "increment_by_value" in blob
+                      and re.search(
+                          r"increment_by_value[^,}]*"
+                          r"(True|true)", blob))
+            if not inc:
+                continue
+            fields = [str(v).strip().strip("\"'")
+                      for k, v in c.props.items()
+                      if k == "metrics.field"
+                      or (k.startswith("metrics.")
+                          and k.endswith(".field"))]
+            # TOML [[metrics]] arrives as one dict string.
+            if blob:
+                fields += re.findall(
+                    r"field\W+([\w.]+)", blob)
+            for field in fields:
+                if not field or _is_placeholder(field) \
+                        or field in assigned:
+                    continue
+                if field in deleted:
+                    sev, why = "high", (
+                        "上流 remap で del(." + field
+                        + ") されており参照時点で無い")
+                else:
+                    near = [a for a in sorted(assigned)
+                            if a.lower() == field.lower()
+                            or a.replace("_", "")
+                            == field.replace("_", "")
+                            or _edit_distance(a, field) <= 2]
+                    if not near:
+                        continue
+                    sev, why = "medium", (
+                        "上流 remap が代入しているのは ."
+                        + " / .".join(near) + " で、field の "
+                        + field + " はその近似綴り")
+                f.append(Finding(
+                    "V186", sev,
+                    "log_to_metric increment_by_value の field "
+                    + field + " が上流に無くメトリクスが"
+                    "生成されない",
+                    why + "。increment_by_value では field が"
+                    "無いイベントは field_not_found エラーで"
+                    "破棄され、メトリクス系列自体が現れない"
+                    "（0.64.0 実測: bytes_outt では配送0件、"
+                    "正しい bytes_out では counter 123 を配送、"
+                    "validate は両方通過）。ダッシュボードでは"
+                    "「トラフィック無し」に見える。",
+                    "field を上流で代入しているフィールド名に"
+                    "正確に合わせるか、上流 remap で ."
+                    + field + " を代入する。",
+                    VECTOR_LTM_1830 + "（field / "
+                    "increment_by_value）／"
+                    + OWN_MEASUREMENT_1830,
+                    VECTOR_APPLIES, c.label))
+        elif ctype == "aws_ec2_metadata":
+            if (c.get("namespace") or "").strip().strip(
+                    "\"'"):
+                continue
+            raw = c.get("fields")
+            explicit = None
+            if raw is not None and not _is_placeholder(raw):
+                explicit = {x.strip().strip("\"'")
+                            for x in str(raw).split(",")
+                            if x.strip()}
+            for d in comps:
+                if d is c or d.kind not in ("transform",
+                                            "sink"):
+                    continue
+                text = "\n".join(str(v) for v in
+                                  d.props.values())
+                refs = set(re.findall(
+                    r"\.([A-Za-z_][\w]*)", text))
+                for ref in sorted(refs):
+                    if ref in assigned:
+                        continue
+                    hyphen = ref.replace("_", "-")
+                    if hyphen != ref and hyphen in \
+                            _EC2_META_FIELDS and (
+                            explicit is None
+                            or hyphen in explicit):
+                        problem = (
+                            "メタデータは ." + hyphen
+                            + " というハイフン名で付くため、"
+                            "アンダースコア形 ." + ref
+                            + " は常に欠落する")
+                    elif explicit is not None and ref in \
+                            _EC2_META_FIELDS and ref not in \
+                            explicit:
+                        problem = (
+                            "fields が " + "/".join(
+                                sorted(explicit))
+                            + " に制限されており ." + ref
+                            + " は付かない")
+                    else:
+                        continue
+                    dtype = (d.get("type") or "").strip() \
+                        .strip("\"'").lower()
+                    sev = ("high" if dtype in ("filter",
+                                               "route")
+                           else "medium")
+                    f.append(Finding(
+                        "V187", sev,
+                        "aws_ec2_metadata の下流参照 ." + ref
+                        + " が付与されるメタデータと一致しない",
+                        problem + "（0.64.0 実測、IMDS "
+                        "モック: fields=[\"instance-id\"] で "
+                        ".instance_id 条件の filter は配送0件、"
+                        ".region 条件も fields 外のため配送0件、"
+                        ".\"instance-id\" の対照は配送、"
+                        "validate は全て通過）。入力ペイロード"
+                        "自体が同名フィールドを持つ場合は"
+                        "誤検知。",
+                        "参照を .\"instance-id\" のような"
+                        "ハイフン名にするか、必要な項目を "
+                        "fields に追加する。",
+                        VECTOR_EC2_1830 + "（fields）／"
+                        + OWN_MEASUREMENT_1830,
+                        VECTOR_APPLIES, d.label))
+    return f
+
+
+def _f282_f284_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    has_otel_output = any(
+        c.kind == "output" and (c.get("name") or "").strip()
+        .strip("\"'").lower() == "opentelemetry"
+        for c in comps)
+    gone = []  # (match, key, new_key_or_None)
+    for c in comps:
+        name = (c.get("name") or "").strip().strip("\"'") \
+            .lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        if c.kind == "filter" and name == "record_modifier":
+            for raw in _prop_values(c, "record"):
+                if _is_placeholder(raw) and "${" not in \
+                        str(raw):
+                    continue
+                for var in re.findall(
+                        r"\$\{([A-Za-z_][\w]*)\}", str(raw)):
+                    if var.upper() == var:
+                        continue
+                    f.append(Finding(
+                        "F282", "medium",
+                        "record_modifier Record の ${" + var
+                        + "} はレコードフィールドではなく"
+                        "環境変数展開",
+                        "Record の ${...} は環境変数として"
+                        "展開されるため、フィールド " + var
+                        + " の値は入らず、未設定なら空文字に"
+                        "なる（5.2.2 実測: Record service "
+                        "svc-${service_name} は service=\"svc-\""
+                        " で配送、env 警告のみ、--dry-run "
+                        "通過）。小文字の環境変数を意図して"
+                        "いる場合は誤検知。",
+                        "フィールド値を写すなら modify の "
+                        "Copy / Rename や lua / content_"
+                        "modifier を使う。環境変数なら大文字名"
+                        "に揃える。",
+                        FLUENT_RECMOD_1830 + "／"
+                        + OWN_MEASUREMENT_1830,
+                        FLUENT_APPLIES, c.label))
+                for var in re.findall(
+                        r"\$([a-z_][\w]*)", str(raw)):
+                    f.append(Finding(
+                        "F282", "medium",
+                        "record_modifier Record の $" + var
+                        + " は展開されずリテラルのまま入る",
+                        "Record の値はフィールド参照として"
+                        "展開されない（5.2.2 実測: Record "
+                        "service $service_name は service="
+                        "\"$service_name\" のまま配送、警告"
+                        "なし）。grep の $field 記法と混同"
+                        "しやすい形。",
+                        "フィールド値を写すなら modify の "
+                        "Copy / Rename や lua / content_"
+                        "modifier を使う。",
+                        FLUENT_RECMOD_1830 + "／"
+                        + OWN_MEASUREMENT_1830,
+                        FLUENT_APPLIES, c.label))
+        if c.kind == "filter" and name == "modify":
+            for raw in _prop_values(c, "rename",
+                                    "hard_rename"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    gone.append((match, parts[0], parts[1]))
+            for raw in _prop_values(c, "remove"):
+                for key in str(raw).split():
+                    gone.append((match, key, None))
+            for raw in _prop_values(c, "set", "add",
+                                    "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    gone = [g for g in gone
+                            if g[1] != parts[0]]
+            for raw in _prop_values(c, "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    gone = [g for g in gone
+                            if g[1] != parts[1]]
+        if c.kind == "filter" and name == "multiline":
+            key = (c.get("multiline.key_content")
+                   or c.get("key_content") or "log").strip() \
+                .strip("\"'")
+            for gmatch, gkey, new_key in gone:
+                if gkey == key and _glob_intersects(match,
+                                                    gmatch):
+                    f.append(Finding(
+                        "F283", "medium",
+                        "multiline key_content " + key
+                        + " は前段 modify で"
+                        + ("rename 済み" if new_key
+                           else "remove 済み")
+                        + "で結合が効かない",
+                        "前段 modify が " + key + " を"
+                        + (new_key + " に rename" if new_key
+                           else "remove")
+                        + " しているため、multiline は対象"
+                        "キーを読めず全レコードを未結合のまま"
+                        "通す（5.2.2 実測: rename log message "
+                        "後の key_content log は3件未結合、"
+                        "key_content message の対照はスタック"
+                        "フレームを結合して2件、--dry-run は"
+                        "両方通過）。key_content 省略時の既定"
+                        "は log。",
+                        "key_content を rename 後のキー名"
+                        + ("（" + new_key + "）" if new_key
+                           else "")
+                        + "に合わせるか、multiline を modify "
+                        "より前に置く。",
+                        FLUENT_ML_1830 + "（multiline."
+                        "key_content）／"
+                        + OWN_MEASUREMENT_1830,
+                        FLUENT_APPLIES, c.label))
+                    break
+        # F284: otel_* context without envelope / otel output.
+        entries = []
+        for entry in (c.props.get("_processors")
+                      or "").split(";"):
+            pname, pairs = _proc_pairs(entry)
+            if pname:
+                entries.append((pname, dict(pairs)))
+        if entries and not has_otel_output and not any(
+                p == "opentelemetry_envelope"
+                for p, _ in entries):
+            ctxs = sorted({
+                (kv.get("context") or "").strip()
+                .strip("\"'").lower()
+                for pname, kv in entries
+                if pname == "content_modifier"
+                and (kv.get("context") or "").strip()
+                .strip("\"'").lower().startswith("otel_")})
+            if ctxs:
+                f.append(Finding(
+                    "F284", "low",
+                    "opentelemetry_envelope も opentelemetry "
+                    "出力も無い otel_* 属性設定は届かない",
+                    "content_modifier の " + " / ".join(ctxs)
+                    + " を設定しているが、同一チェーンに "
+                    "opentelemetry_envelope が無く、"
+                    "opentelemetry 出力も無いため、属性は"
+                    "レコードにも配送先にも現れない"
+                    "（5.2.2 実測: otel_resource_attributes "
+                    "service.name=checkout ＋ stdout 出力で"
+                    "属性なし配送、--dry-run 通過）。",
+                    "opentelemetry_envelope をチェーン先頭に"
+                    "置いて opentelemetry 出力へ送るか、"
+                    "通常フィールドとして設定する。",
+                    FLUENT_CM_1830 + "（context）／"
+                    + OWN_MEASUREMENT_1830,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -19008,6 +19348,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f273_f274_findings(comps))
     f.extend(_f275_f277_findings(comps))
     f.extend(_f278_f281_findings(comps))
+    f.extend(_f282_f284_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

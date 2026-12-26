@@ -10146,7 +10146,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 468)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 473)  # updated 19:30
 
 
 
@@ -10254,7 +10254,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 
@@ -10377,7 +10377,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10565,7 +10565,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11151,7 +11151,7 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_0930Rules(unittest.TestCase):
@@ -11266,7 +11266,7 @@ class TestSession20261226_0930Rules(unittest.TestCase):
         for rule in ("F261", "F262", "F263", "F264", "F265",
                      "F266", "F267", "V172"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_1030Rules(unittest.TestCase):
@@ -11762,7 +11762,7 @@ class TestSession20261226_1230Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F268", "V173", "V174"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_1330Rules(unittest.TestCase):
@@ -11940,7 +11940,7 @@ class TestSession20261226_1330Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F269", "F270", "V175", "V176"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_1430Rules(unittest.TestCase):
@@ -12099,7 +12099,7 @@ class TestSession20261226_1430Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F271", "F272", "V177", "V178"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_1530Rules(unittest.TestCase):
@@ -12230,7 +12230,7 @@ class TestSession20261226_1530Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F273", "F274", "V179", "V180"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_1630Rules(unittest.TestCase):
@@ -12379,7 +12379,7 @@ class TestSession20261226_1630Rules(unittest.TestCase):
         for rule in ("V181", "V182", "V183",
                      "F275", "F276", "F277"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
 
 
 class TestSession20261226_1730Rules(unittest.TestCase):
@@ -12526,4 +12526,155 @@ class TestSession20261226_1730Rules(unittest.TestCase):
         for rule in ("V184", "V185", "F278", "F279",
                      "F280", "F281"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 468)
+        self.assertEqual(len(KNOWN_RULES), 473)
+
+
+class TestSession1830(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _LTM = ("[sources.in]\ntype = \"stdin\"\n"
+            "[transforms.r]\ntype = \"remap\"\n"
+            "inputs = [\"in\"]\n"
+            "source = '.bytes_out = 1'\n"
+            "[transforms.m]\ntype = \"log_to_metric\"\n"
+            "inputs = [\"r\"]\n"
+            "[[transforms.m.metrics]]\n"
+            "type = \"counter\"\nfield = \"{field}\"\n"
+            "name = \"bytes_total\"\n"
+            "increment_by_value = {inc}\n"
+            "[sinks.out]\ntype = \"console\"\n"
+            "inputs = [\"m\"]\nencoding.codec = \"json\"\n")
+
+    def test_v186_log_to_metric_field_typo(self):
+        _, findings = audit(self._LTM.format(
+            field="bytes_outt", inc="true"))
+        self.assertEqual(self._sev(findings, "V186"),
+                         ["medium"])
+        _, findings = audit(self._LTM.format(
+            field="bytes_out", inc="true"))
+        self.assertEqual(self._sev(findings, "V186"), [])
+        _, findings = audit(self._LTM.format(
+            field="bytes_outt", inc="false"))
+        self.assertEqual(self._sev(findings, "V186"), [])
+        _, findings = audit(self._LTM.format(
+            field="payload_field", inc="true"))
+        self.assertEqual(self._sev(findings, "V186"), [])
+
+    _AWS = ("[sources.in]\ntype = \"stdin\"\n"
+            "[transforms.meta]\n"
+            "type = \"aws_ec2_metadata\"\n"
+            "inputs = [\"in\"]\n{fields}"
+            "[transforms.f]\ntype = \"filter\"\n"
+            "inputs = [\"meta\"]\ncondition = '{cond}'\n"
+            "[sinks.out]\ntype = \"console\"\n"
+            "inputs = [\"f\"]\nencoding.codec = \"json\"\n")
+
+    def test_v187_ec2_downstream_ref(self):
+        fields = 'fields = ["instance-id"]\n'
+        _, findings = audit(self._AWS.format(
+            fields=fields,
+            cond='.instance_id == "i-1"'))
+        self.assertEqual(self._sev(findings, "V187"),
+                         ["high"])
+        _, findings = audit(self._AWS.format(
+            fields=fields, cond='.region == "ap"'))
+        self.assertEqual(self._sev(findings, "V187"),
+                         ["high"])
+        _, findings = audit(self._AWS.format(
+            fields=fields,
+            cond='.\"instance-id\" == "i-1"'))
+        self.assertEqual(self._sev(findings, "V187"), [])
+        _, findings = audit(self._AWS.format(
+            fields="", cond='.region == "ap"'))
+        self.assertEqual(self._sev(findings, "V187"), [])
+        _, findings = audit(self._AWS.format(
+            fields="", cond='.instance_id == "i-1"'))
+        self.assertEqual(self._sev(findings, "V187"),
+                         ["high"])
+
+    _FB = ("pipeline:\n  inputs:\n"
+           "    - name: dummy\n      dummy: 'log=m'\n"
+           "      tag: app.log\n  filters:\n{body}"
+           "  outputs:\n    - name: {out}\n"
+           "      match: '*'\n")
+
+    def test_f282_record_modifier_field_ref(self):
+        body = ("    - name: record_modifier\n"
+                "      match: '*'\n"
+                "      record: 'service svc-${service_name}'\n")
+        _, findings = audit(self._FB.format(body=body,
+                                            out="stdout"))
+        self.assertEqual(self._sev(findings, "F282"),
+                         ["medium"])
+        body = ("    - name: record_modifier\n"
+                "      match: '*'\n"
+                "      record: 'service $service_name'\n")
+        _, findings = audit(self._FB.format(body=body,
+                                            out="stdout"))
+        self.assertEqual(self._sev(findings, "F282"),
+                         ["medium"])
+        body = ("    - name: record_modifier\n"
+                "      match: '*'\n"
+                "      record: 'host ${HOSTNAME}'\n")
+        _, findings = audit(self._FB.format(body=body,
+                                            out="stdout"))
+        self.assertEqual(self._sev(findings, "F282"), [])
+
+    def test_f283_multiline_key_renamed_away(self):
+        body = ("    - name: modify\n      match: '*'\n"
+                "      rename: 'log message'\n"
+                "    - name: multiline\n      match: '*'\n"
+                "      multiline.parser: mlp\n"
+                "      multiline.key_content: log\n")
+        _, findings = audit(self._FB.format(body=body,
+                                            out="stdout"))
+        self.assertEqual(self._sev(findings, "F283"),
+                         ["medium"])
+        body = body.replace("key_content: log",
+                            "key_content: message")
+        _, findings = audit(self._FB.format(body=body,
+                                            out="stdout"))
+        self.assertEqual(self._sev(findings, "F283"), [])
+        body = ("    - name: modify\n      match: '*'\n"
+                "      rename: 'log message'\n"
+                "    - name: multiline\n      match: '*'\n"
+                "      multiline.parser: mlp\n")
+        _, findings = audit(self._FB.format(body=body,
+                                            out="stdout"))
+        self.assertEqual(self._sev(findings, "F283"),
+                         ["medium"])
+
+    def test_f284_otel_without_envelope(self):
+        tmpl = ("pipeline:\n  inputs:\n"
+                "    - name: dummy\n"
+                "      dummy: 'msg=hi'\n"
+                "      tag: app.log\n"
+                "      processors:\n        logs:\n"
+                "{procs}"
+                "  outputs:\n    - name: {out}\n"
+                "      match: '*'\n")
+        procs = ("          - name: content_modifier\n"
+                 "            action: upsert\n"
+                 "            context: "
+                 "otel_resource_attributes\n"
+                 "            key: service.name\n"
+                 "            value: checkout\n")
+        _, findings = audit(tmpl.format(procs=procs,
+                                        out="stdout"))
+        self.assertEqual(self._sev(findings, "F284"),
+                         ["low"])
+        _, findings = audit(tmpl.format(
+            procs=procs, out="opentelemetry"))
+        self.assertEqual(self._sev(findings, "F284"), [])
+        procs_env = ("          - name: "
+                     "opentelemetry_envelope\n" + procs)
+        _, findings = audit(tmpl.format(procs=procs_env,
+                                        out="stdout"))
+        self.assertEqual(self._sev(findings, "F284"), [])
+
+    def test_known_rules_cover_1830(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V186", "V187", "F282", "F283", "F284"):
+            self.assertIn(rule, KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 473)

@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（466件＋G001/G002）
+## ルール（471件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -493,7 +493,9 @@ V181 reduce の max_events / end_every_period_ms が極大だと上限が飾り�
 V182 aws_ec2_metadata fields の綴りミス（instance_id 等）は静かに無効化されメタデータが付かず、fields=[] は何もしない（high/medium/low。公式＋実測） /
 V183 delay delay_ms 極大では滞留分が SIGTERM でもフラッシュされず失われる（medium/low。公式＋実測） /
 V184 filter condition が同一フィールドへの排他的等値の && で矛盾していると全イベント破棄になる（high。公式＋実測） /
-V185 route 分岐条件が矛盾していると決して一致せず全て _unmatched へ落ちる（reroute_unmatched=false では消える）（medium/high。公式＋実測）
+V185 route 分岐条件が矛盾していると決して一致せず全て _unmatched へ落ちる（reroute_unmatched=false では消える）（medium/high。公式＋実測） /
+V186 log_to_metric increment_by_value の field が上流代入フィールドの近似綴りだとメトリクス系列が生成されない（medium。公式＋実測） /
+V187 aws_ec2_metadata の下流参照がアンダースコア形（.instance_id）や fields 外の項目（.region）だと常に欠落する（medium/high。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -1000,7 +1002,10 @@ F277 opentelemetry_envelope より前に設定した otel_* 属性は envelope �
 F278 modify の Condition が矛盾（Key_exists と Key_does_not_exist 等）していると全ルールが決して実行されない（medium。公式＋実測） /
 F279 modify で宛先を作成済みの Rename / Copy / Add は静かに不発になる（medium。公式＋実測） /
 F280 content_modifier で delete 後の hash / convert 等は対象が無く不発、二重 insert は先行値が残る（medium/low。公式＋実測） /
-F281 lua フィルタが record を書き換えて return 0 すると編集が捨てられ、無条件 return -1 は全レコード破棄（medium/high。公式＋実測）
+F281 lua フィルタが record を書き換えて return 0 すると編集が捨てられ、無条件 return -1 は全レコード破棄（medium/high。公式＋実測） /
+F282 record_modifier Record の ${field} は環境変数展開で空になり、$field はリテラルのまま入る（medium。公式＋実測） /
+F283 multiline key_content が前段 modify で rename/remove 済みのキーだと結合が効かず未結合で通る（medium。公式＋実測） /
+F284 opentelemetry_envelope も opentelemetry 出力も無い otel_* 属性設定はどこにも届かない（low。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

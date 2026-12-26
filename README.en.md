@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (466 + G001/G002)
+## Rules (471 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -613,7 +613,9 @@ V181 a huge reduce max_events / end_every_period_ms makes the cap decorative and
 V182 an aws_ec2_metadata fields typo (instance_id etc.) is silently inert and no metadata is attached; fields=[] is a no-op (high/medium/low; official docs + measured) /
 V183 a huge delay delay_ms holds events that are lost even on SIGTERM, with no shutdown flush (medium/low; official docs + measured) /
 V184 a filter condition contradicting itself with exclusive equalities on one field joined by && drops every event (high; official docs + measured) /
-V185 a contradictory route branch condition never matches and everything falls to _unmatched (or vanishes with reroute_unmatched=false) (medium/high; official docs + measured)
+V185 a contradictory route branch condition never matches and everything falls to _unmatched (or vanishes with reroute_unmatched=false) (medium/high; official docs + measured) /
+V186 a log_to_metric increment_by_value field that is a near-miss spelling of the upstream-assigned field means the metric series never exists (medium; official docs + measured) /
+V187 a downstream reference to aws_ec2_metadata in underscore form (.instance_id) or to a field excluded from fields (.region) is always missing (medium/high; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1208,7 +1210,10 @@ F277 otel_* attributes set before opentelemetry_envelope are wiped by the envelo
 F278 contradictory modify Conditions (Key_exists plus Key_does_not_exist etc.) mean no rule ever runs (medium; official docs + measured) /
 F279 a modify Rename / Copy / Add whose target was already created earlier in the same instance silently never fires (medium; official docs + measured) /
 F280 content_modifier hash / convert etc. after delete in one chain is a silent no-op, and a duplicate insert keeps the first value (medium/low; official docs + measured) /
-F281 a lua filter mutating record then returning 0 discards the edits, and an unconditional return -1 drops every record (medium/high; official docs + measured)
+F281 a lua filter mutating record then returning 0 discards the edits, and an unconditional return -1 drops every record (medium/high; official docs + measured) /
+F282 record_modifier Record ${field} is environment expansion and comes out empty, and $field stays literal (medium; official docs + measured) /
+F283 a multiline key_content naming a key an earlier modify renamed or removed away never merges and records pass through unmerged (medium; official docs + measured) /
+F284 otel_* attributes set with neither opentelemetry_envelope nor an opentelemetry output reach nowhere (low; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

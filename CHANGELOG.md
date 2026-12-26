@@ -10,10 +10,24 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V185 and Fluent Bit rules F114-F281
+- Vector rules V066-V187 and Fluent Bit rules F114-F284
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 466 rules total, 865 tests). The
+  binaries unless noted; 471 rules total, 871 tests). The
   batches below are newest first.
+
+- V186-V187, F282-F284 (471 rules): a log_to_metric
+  increment_by_value field that is a near-miss of the
+  upstream-assigned field means the metric series
+  never exists -- V186 medium. A downstream
+  aws_ec2_metadata reference in underscore form
+  (.instance_id) or to a fields-excluded item
+  (.region) is always missing -- V187 medium/high.
+  record_modifier Record ${field} is environment
+  expansion and $field stays literal -- F282 medium.
+  A multiline key_content renamed or removed away by
+  an earlier modify never merges -- F283 medium.
+  otel_* attributes with neither envelope nor an
+  opentelemetry output reach nowhere -- F284 low.
 
 - V184-V185, F278-F281 (466 rules): a filter condition
   contradicting itself with exclusive equalities on one
