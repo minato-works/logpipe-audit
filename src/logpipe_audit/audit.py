@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 179)]
-    + [f"F{i:03d}" for i in range(1, 273)]
+    [f"V{i:03d}" for i in range(1, 181)]
+    + [f"F{i:03d}" for i in range(1, 275)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6458,6 +6458,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v173_v174_findings(comps))
     f.extend(_v175_v176_findings(comps))
     f.extend(_v177_v178_findings(comps))
+    f.extend(_v179_v180_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -17957,6 +17958,245 @@ def _v177_v178_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 15:30 session (F273-F274, V179-V180) ---
+# Measured on Fluent Bit 5.2.2 / Vector 0.64.0, local only:
+# - V179: reduce flush_period_ms=0 passes validate but the
+#   transform panics at startup (expiration_map period zero),
+#   the whole pipeline aborts and nothing is delivered.
+#   flush_period_ms=3600000 with expire_after_ms=1000 held
+#   the group past 3s (flushed only on SIGTERM): expiry is
+#   only checked every flush_period_ms (default 1000).
+#   expire_after_ms=0 and end_every_period_ms=0 both flush
+#   immediately, so reduce folds nothing.
+# - V180: merge_strategies keys are arbitrary field names.
+#   mesage="concat" passes validate and the real message
+#   keeps only the first event (m0 of m0..m4); the correct
+#   key and ".message" both concat. Message (case mismatch)
+#   is likewise inert, but our parser lower-cases keys so
+#   only spelling near-misses are ruled. Unknown strategy
+#   names and max_events=0/negative, expire_after_ms
+#   negative are validate errors, not ruled.
+# - F273: systemd lowercase renames MESSAGE/PRIORITY/
+#   _HOSTNAME/_PID/_SYSTEMD_UNIT to lower case, and
+#   journald_otel matches journal field names exactly.
+#   Measured with journal-shaped dummy records through
+#   journald_otel: original names delivered {"message":
+#   "hi"}, lower-cased names delivered {} (empty body),
+#   strip_underscores names kept the message but lose the
+#   underscore fields. --dry-run passes the combination.
+#   Official systemd/journald_otel docs state the same.
+# - F274: Python-style named groups (?P<name>...) /
+#   (?P=name) pass --dry-run but fail real startup (exit
+#   255, could not compile regex) in grep regex, rewrite_tag
+#   rule and content_modifier extract pattern. Oniguruma
+#   spelling (?<name>...) works. Parser regex is caught by
+#   --dry-run itself, so it is not ruled. Negative checks:
+#   content_modifier extract/convert failures keep the
+#   record (warn only); convert boolean "yes" silently
+#   becomes false but values are not statically known.
+OWN_MEASUREMENT_1530 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_REDUCE_1530 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/reduce/")
+FLUENT_SYSTEMD_1530 = ("https://docs.fluentbit.io/manual/"
+                       "data-pipeline/inputs/systemd")
+FLUENT_JOURNALD_OTEL_1530 = ("https://docs.fluentbit.io/manual/"
+                             "data-pipeline/processors/"
+                             "journald-otel")
+FLUENT_GREP_1530 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/filters/grep")
+
+
+def _edit_distance(a, b):
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                           prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _v179_v180_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind != "transform" or ctype != "reduce":
+            continue
+        flush = _to_float(c.get("flush_period_ms"))
+        expire = _to_float(c.get("expire_after_ms"))
+        end = _to_float(c.get("end_every_period_ms"))
+        if flush is not None and flush == 0:
+            f.append(Finding(
+                "V179", "high",
+                "reduce flush_period_ms=0 で transform が"
+                "panic し全体が止まる",
+                "flush_period_ms=0 は validate を通るが、"
+                "実起動で reduce transform が panic "
+                "（expiration_map の周期ゼロ）して"
+                "パイプライン全体が abort し、配送は"
+                "ゼロになる（0.64.0 実測）。",
+                "flush_period_ms を既定の1000程度に戻すか、"
+                "指定自体を外す。",
+                VECTOR_REDUCE_1530 + "（flush_period_ms）／"
+                + OWN_MEASUREMENT_1530,
+                VECTOR_APPLIES, c.label))
+        elif flush is not None and flush >= 300_000:
+            f.append(Finding(
+                "V179", "medium",
+                "reduce flush_period_ms が極大で期限切れ"
+                "フラッシュがその周期まで遅れる",
+                f"flush_period_ms={int(flush)}。期限切れ"
+                "グループの確認はこの周期でしか行われず"
+                "（既定1000ms）、expire_after_ms を"
+                "過ぎても最大でこの時間滞留する（0.64.0 "
+                "実測: expire 1000ms・flush 3600000ms で"
+                "3秒後も未配送、SIGTERM でのみ出力）。"
+                "滞留分は異常終了で消える。",
+                "flush_period_ms は expire_after_ms より"
+                "十分小さくする（通常は既定のまま）。",
+                VECTOR_REDUCE_1530 + "（flush_period_ms）／"
+                + OWN_MEASUREMENT_1530,
+                VECTOR_APPLIES, c.label))
+        elif flush is not None and flush >= 60_000 and \
+                flush > (expire if expire is not None
+                         else 30_000):
+            f.append(Finding(
+                "V179", "low",
+                "reduce flush_period_ms が expire_after_ms"
+                "より大きくフラッシュが遅れる",
+                f"flush_period_ms={int(flush)} は"
+                "expire_after_ms（既定30000）より大きく、"
+                "期限切れ確認の周期が実効の滞留時間に"
+                "なる（0.64.0 実測）。",
+                "flush_period_ms を expire_after_ms 以下に"
+                "するか指定を外す。",
+                VECTOR_REDUCE_1530 + "（flush_period_ms）／"
+                + OWN_MEASUREMENT_1530,
+                VECTOR_APPLIES, c.label))
+        zero_keys = [k for k, v in
+                     (("expire_after_ms", expire),
+                      ("end_every_period_ms", end))
+                     if v is not None and v == 0]
+        if zero_keys:
+            f.append(Finding(
+                "V179", "low",
+                "reduce の " + " / ".join(zero_keys)
+                + "=0 で即時フラッシュし畳み込みが効かない",
+                "0.64.0 実測では expire_after_ms=0 も "
+                "end_every_period_ms=0 もグループを即時"
+                "出力し、reduce はほぼ素通しになる。"
+                "集約・行結合のつもりなら効いていない。",
+                "意図した窓の長さに設定するか、素通しが"
+                "意図的なら reduce 自体を外す。",
+                VECTOR_REDUCE_1530 + "／"
+                + OWN_MEASUREMENT_1530,
+                VECTOR_APPLIES, c.label))
+        keys = []
+        for k in c.props:
+            if k.startswith("merge_strategies."):
+                keys.append(k[len("merge_strategies."):])
+        inline = c.get("merge_strategies") or ""
+        keys.extend(re.findall(r"([\w.]+)\s*[:=]", inline))
+        for key in keys:
+            bare = key.strip().strip("\"'").lstrip(".").lower()
+            if not bare or bare == "message":
+                continue
+            dist = _edit_distance(bare, "message")
+            if dist > 2 or len(bare) < 5:
+                continue
+            f.append(Finding(
+                "V180", "medium" if dist == 1 else "low",
+                "merge_strategies." + bare + " は message の"
+                "近似ミスで戦略が効いていない可能性",
+                "merge_strategies のキーは任意のフィールド"
+                "名を受けるため、message の綴りミスは "
+                "validate を通って静かに無効化され、実 "
+                "message は既定動作（先頭値のみ保持、"
+                "後続破棄）になる（0.64.0 実測: "
+                "mesage=concat で5件中先頭の message のみ"
+                "残り、正しいキーと .message では連結）。"
+                "スタックトレースの後続行が消える形。",
+                "フィールド名が本当に " + bare + " なら"
+                "抑制し、message のつもりなら綴りを直す。",
+                VECTOR_REDUCE_1530 + "（merge_strategies）／"
+                + OWN_MEASUREMENT_1530,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f273_f274_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        if c.kind == "input" and name == "systemd":
+            lower = _truthy(c.get("lowercase") or "")
+            strip = _truthy(c.get("strip_underscores") or "")
+            procs = [p for p, _ in
+                     (_proc_pairs(e) for e in
+                      (c.props.get("_processors") or "")
+                      .split(";"))]
+            if (lower or strip) and "journald_otel" in procs:
+                opts = " / ".join(
+                    x for x, on in
+                    (("lowercase", lower),
+                     ("strip_underscores", strip)) if on)
+                f.append(Finding(
+                    "F273", "high" if lower else "medium",
+                    "systemd " + opts + " と journald_otel の"
+                    "併用で journal フィールドが認識されない",
+                    "journald_otel は MESSAGE / PRIORITY / "
+                    "_HOSTNAME / _PID / _SYSTEMD_UNIT 等を"
+                    "完全一致で照合するが、systemd 入力の "
+                    + opts + " が先にフィールド名を変える"
+                    "ため何も一致しない（公式明記）。5.2.2 "
+                    "実測では小文字化後のレコードは本文が"
+                    "空 {} になり、strip_underscores でも"
+                    "アンダースコア付きフィールドの"
+                    "マッピングが外れた。--dry-run は通る。",
+                    opts + " を外すか、journald_otel を"
+                    "使わず変換後の名前で後段を組む。",
+                    FLUENT_SYSTEMD_1530 + "／"
+                    + FLUENT_JOURNALD_OTEL_1530 + "／"
+                    + OWN_MEASUREMENT_1530,
+                    FLUENT_APPLIES, c.label))
+        bad = []
+        if c.kind == "filter" and name in ("grep",
+                                           "rewrite_tag"):
+            for key in ("regex", "exclude", "rule"):
+                for val in _prop_values(c, key):
+                    if "(?P<" in str(val) or "(?P=" in str(val):
+                        bad.append(key + ": " + str(val))
+        for entry in (c.props.get("_processors") or "").split(";"):
+            pname, pairs = _proc_pairs(entry)
+            if pname != "content_modifier":
+                continue
+            for k, v in pairs:
+                if k == "pattern" and ("(?P<" in v
+                                       or "(?P=" in v):
+                    bad.append("content_modifier pattern: " + v)
+        if bad:
+            f.append(Finding(
+                "F274", "medium",
+                "Python式名前付きグループ (?P<...>) で実起動が"
+                "失敗する（--dry-run は通る）",
+                "；".join(bad) + "。Fluent Bit の正規表現は"
+                "Oniguruma で、Python/PCRE の (?P<name>...) "
+                "記法はコンパイルできない。5.2.2 実測では "
+                "grep regex / rewrite_tag rule / "
+                "content_modifier extract pattern のいずれも"
+                "--dry-run 成功のまま実起動 exit 255 で"
+                "止まった（(?<name>...) 記法は動作）。"
+                "parser の Regex は --dry-run 自体で弾かれる"
+                "ため対象外。",
+                "(?P<name>...) を (?<name>...) に書き換える。",
+                FLUENT_GREP_1530 + "／"
+                + OWN_MEASUREMENT_1530,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -18017,6 +18257,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f268_findings(comps))
     f.extend(_f269_f270_findings(comps))
     f.extend(_f271_f272_findings(comps))
+    f.extend(_f273_f274_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

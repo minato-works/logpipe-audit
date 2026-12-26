@@ -10,10 +10,24 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V178 and Fluent Bit rules F114-F272
+- Vector rules V066-V180 and Fluent Bit rules F114-F274
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 450 rules total, 838 tests). The
+  binaries unless noted; 454 rules total, 849 tests). The
   batches below are newest first.
+
+- F273-F274, V179-V180 (454 rules): systemd lowercase /
+  strip_underscores combined with journald_otel breaks
+  exact journal field matching and the body comes out
+  empty -- F273 high/medium. Python-style named groups
+  (?P<name>...) in grep / rewrite_tag / content_modifier
+  extract pass --dry-run but fail regex compilation at
+  real startup -- F274 medium. Reduce flush_period_ms=0
+  passes validate but panics and aborts the pipeline; a
+  huge flush_period_ms delays expiry flushing, and zero
+  expire/end periods flush immediately -- V179
+  high/medium/low. A merge_strategies key near-miss
+  (mesage) is silently inert and message keeps only the
+  first event -- V180 medium/low.
 
 - F271-F272, V177-V178 (450 rules): signal-specific
   processors (sampling=traces; cumulative_to_delta /
