@@ -8,6 +8,18 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+### Fixed
+
+- Incomplete audits no longer look clean: an unclassifiable
+  file (empty, wrong file, unparseable) is now G001 **high**
+  instead of info, so the default `--fail-on high` fails CI
+  instead of passing an unaudited config. A known-kind text
+  with no component markers at all (empty file, `[SERVICE]`
+  only) now reports G002 high instead of phantom default
+  findings (V001/V002, F001/F002/F003) about sinks/outputs
+  that do not exist; real fragments keep the whole-text scan.
+  Tests 924 -> 928.
+
 ### Added
 
 - Discoverability and trial path: symptom-based sections in both

@@ -10548,10 +10548,13 @@ class Session20261226_0030RulesTest(unittest.TestCase):
         # G001 had no direct test (2026-12-26 01:30 audit): an
         # unclassifiable config is reported, never silently clean;
         # a Fluent Operator CRD is the stronger G002 instead.
+        # 2026-12-27: G001 raised info -> high. Nothing was
+        # audited, so the default --fail-on high must fail CI;
+        # info let an empty/wrong file pass clean.
         kind, findings = audit("hello world\nnothing here\n")
         self.assertEqual(kind, "unknown")
         self.assertEqual([(f.rule, f.severity) for f in findings],
-                         [("G001", "info")])
+                         [("G001", "high")])
         _, findings = audit(
             "apiVersion: fluentbit.fluent.io/v1alpha2\n"
             "kind: ClusterOutput\n")
@@ -13567,3 +13570,36 @@ class TestSession0330Dec27(unittest.TestCase):
         for rule in ("V207", "V208", "F304", "F305"):
             self.assertIn(rule, KNOWN_RULES)
         self.assertEqual(len(KNOWN_RULES), 515)
+
+
+class TestNoComponentIncomplete(unittest.TestCase):
+    """2026-12-27: a known-kind text with no component markers at
+    all (empty, [SERVICE]-only, broken) is an incomplete audit
+    (G002 high), not phantom default findings about absent
+    sinks/outputs. Real fragments keep the whole-text scan."""
+
+    def _rules(self, text, kind):
+        _, findings = audit(text, kind)
+        return [(f.rule, f.severity) for f in findings]
+
+    def test_vector_no_components_is_g002(self):
+        for text in ("", "hello world\n"):
+            self.assertEqual(self._rules(text, "vector"),
+                             [("G002", "high")])
+
+    def test_vector_fragment_keeps_whole_scan(self):
+        rules = [r for r, _ in self._rules(
+            "buffer:\n  when_full: drop_newest\n", "vector")]
+        self.assertIn("V003", rules)
+        self.assertNotIn("G002", rules)
+
+    def test_fluent_no_components_is_g002(self):
+        for text in ("", "[SERVICE]\n    Flush 1\n"):
+            self.assertEqual(self._rules(text, "fluent-bit"),
+                             [("G002", "high")])
+
+    def test_fluent_fragment_keeps_whole_scan(self):
+        rules = [r for r, _ in self._rules(
+            "Retry_Limit 1\n", "fluent-bit")]
+        self.assertIn("F001", rules)
+        self.assertNotIn("G002", rules)

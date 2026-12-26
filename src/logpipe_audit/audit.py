@@ -7375,6 +7375,19 @@ def audit_vector(text: str) -> list[Finding]:
 
 def _audit_vector_whole(text: str) -> list[Finding]:
     """Fallback for fragments with no sink/transform structure."""
+    if not _has(text, r"sources|transforms|sinks|acknowledgements"
+                      r"|buffer|when_full"):
+        # No component markers at all (empty file, broken syntax,
+        # wrong file): the default-value traps below would be
+        # findings about sinks that do not exist. Report the
+        # audit as incomplete instead (2026-12-27).
+        return [_g002(
+            "Vector コンポーネントが見つからない（未監査）",
+            "sources / transforms / sinks 等の特徴が無く、監査"
+            "できた部分がない。空・構文破損・断片・対象違いの"
+            "可能性がある。",
+            "設定全体（または sink を含む断片）を渡すか、監査"
+            "対象から外す。")]
     f: list[Finding] = []
     ack_bool = _has(text, r"(?m)^\s*(acknowledgements|healthcheck)\s*[:=]\s*(true|false)\s*$")
     if ack_bool:
@@ -25064,6 +25077,21 @@ def audit_fluent_bit(text: str) -> list[Finding]:
 
 def _audit_fluent_whole(text: str) -> list[Finding]:
     """Fallback for fragments with no INPUT/OUTPUT structure."""
+    if not _has(text, r"\[INPUT\]|\[OUTPUT\]|\[FILTER\]"
+                      r"|\[PARSER\]|inputs\s*:|outputs\s*:"
+                      r"|filters\s*:|retry_limit|mem_buf_limit"
+                      r"|storage\."):
+        # No component markers at all (empty file, [SERVICE]
+        # only, broken syntax): F001/F002/F003 would be findings
+        # about inputs/outputs that do not exist. Report the
+        # audit as incomplete instead (2026-12-27).
+        return [_g002(
+            "Fluent Bit コンポーネントが見つからない（未監査）",
+            "INPUT / OUTPUT / FILTER 等の特徴が無く、監査"
+            "できた部分がない。空・構文破損・断片・対象違いの"
+            "可能性がある。",
+            "設定全体（または INPUT/OUTPUT を含む断片）を"
+            "渡すか、監査対象から外す。")]
     f: list[Finding] = []
     filesystem = _has(text, r"storage\.type\s+filesystem|storage\.type\s*[:=]\s*\"?filesystem")
     memrb = _has(text, r"storage\.type\s+memrb|storage\.type\s*[:=]\s*\"?memrb")
@@ -25260,9 +25288,19 @@ def _unknown_kind_finding(text: str) -> Finding:
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
             "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
-    return Finding("G001", "info", "設定種別を判定できない",
-                   "Vector / Fluent Bit の特徴が見つからなかった。",
-                   "--kind vector|fluent-bit で明示する。",
+    # Same false-assurance class as the CRD case above: with no
+    # kind detected, nothing was audited at all, so this must fail
+    # CI by default (it was info until 2026-12-27, which let an
+    # empty / wrong / unparseable file pass clean; unknown files
+    # in mixed inputs were already G002 high). Intentional
+    # non-config targets can be suppressed with a reason.
+    return Finding("G001", "high", "設定種別を判定できない（未監査）",
+                   "Vector / Fluent Bit の特徴が見つからず、この"
+                   "ファイルへの指摘は一切出ていない。空・破損・"
+                   "対象違いの可能性がある。監査済みとして CI を"
+                   "通してはいけない。",
+                   "--kind vector|fluent-bit で明示するか、監査"
+                   "対象から外す。意図的なら理由を記録して抑制する。",
                    "logpipe-audit 本体の判定ロジック", "—")
 
 
