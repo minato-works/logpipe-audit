@@ -5,7 +5,7 @@
 A local-only audit CLI that statically analyses Vector / Fluent Bit log
 pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
-every rule. Config files never leave your machine.
+every rule. Config files never leave your machine. [Japanese](README.md)
 
 > Status: alpha. Rules are grounded in official documentation and in
 > measurements against the real Vector 0.64.0 / Fluent Bit 5.2.2 binaries.
@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (509 + G001/G002)
+## Rules (513 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -634,7 +634,9 @@ V202 a sink template (path etc.) referencing a near-miss of an assigned field fa
 V203 a sample / throttle exclude condition referencing a near-miss of an assigned field never excludes, so the events meant to be protected are thinned too (high for sample rate >= 10, otherwise medium; official docs + measured) /
 V204 a remap exists() referencing a near-miss of an assigned field is fixed false/true, so a default-fill branch can overwrite the real value (medium; official docs + measured) /
 V205 a dedupe fields.match naming a near-miss of an assigned field makes the missing key identical for every event, so distinct events collapse as duplicates (high; official docs + measured) /
-V206 a throttle key_field template referencing a near-miss of an assigned field fails to render, so every event shares one bucket (medium; official docs + measured)
+V206 a throttle key_field template referencing a near-miss of an assigned field fails to render, so every event shares one bucket (medium; official docs + measured) /
+V207 a lua transform event.log reference that is a near-miss of an assigned field is always nil, so an emit guard silently drops every event (medium; official docs + measured) /
+V208 a remap assignment whose right-hand side is a near-miss of an assigned field is always null / the default, so the real value never lands (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1251,7 +1253,9 @@ F299 a modify Condition key that is a near-miss of a key an earlier filter sets 
 F300 a grep Regex key that is a near-miss of a key an earlier filter sets matches nothing and every record is dropped (high; official docs + measured) /
 F301 a modify Condition Key_does_not_exist key that is a near-miss of a key an earlier filter sets always matches, so the operations apply to every record unconditionally (medium; official docs + measured) /
 F302 a rewrite_tag Rule key that is a near-miss of a key an earlier filter sets never retags, so nothing reaches the new tag's output (high; official docs + measured) /
-F303 a parser Key_Name that is a near-miss of a key an earlier filter sets never parses, so the string is delivered unparsed (medium; official docs + measured)
+F303 a parser Key_Name that is a near-miss of a key an earlier filter sets never parses, so the string is delivered unparsed (medium; official docs + measured) /
+F304 a lua filter record reference that is a near-miss of a key an earlier filter sets is always nil, so a guard condition silently drops the records (medium; official docs + measured) /
+F305 a file output dynamic path ($field) that is a near-miss of a key an earlier filter sets fails accessor translation and is never written (high; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

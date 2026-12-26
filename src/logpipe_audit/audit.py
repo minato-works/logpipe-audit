@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 207)]
-    + [f"F{i:03d}" for i in range(1, 304)]
+    [f"V{i:03d}" for i in range(1, 209)]
+    + [f"F{i:03d}" for i in range(1, 306)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6486,6 +6486,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v198_v200_findings(comps))
     f.extend(_v201_v203_findings(comps))
     f.extend(_v204_v206_findings(comps))
+    f.extend(_v207_v208_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -21551,6 +21552,297 @@ def _f302_f303_findings(comps) -> list[Finding]:
     return f
 
 
+# Measured 2026-12-27 (03:30 session) on the real binaries.
+# Vector 0.64.0, stdin json -> remap (.level = .lvl): a lua
+# transform guarding emit on event.log.levle delivered 0/1
+# (the missing field reads as nil), event.log.level 1/1;
+# validate passes both. A remap assignment .severity = .levle
+# delivered severity null, and .severity = .levle ||
+# "unknown" always delivered "unknown", while .level kept
+# "error"; the ?? form on a bare field reference is a compile
+# error (E651), so it is not a silent-loss shape. geoip is not
+# a transform in 0.64 (unknown variant), so no rule there.
+# Fluent Bit 5.2.2, dummy input with an earlier modify Set:
+# a lua filter guarding on record["levle"] dropped the record,
+# record["level"] delivered it. A file output with dynamic
+# File $levle.log wrote no file at all (record accessor
+# translation failed / field missing), $level.log wrote
+# error.log; --dry-run passes both. modify Rename near-miss
+# is already F289. multiline key_content could not be made to
+# join even with the correct key in this environment, so no
+# rule until it is measured.
+OWN_MEASUREMENT_0330 = ("自社実測（2026-12-27、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_LUA_0330 = ("https://vector.dev/docs/reference/"
+                   "configuration/transforms/lua/")
+VECTOR_REMAP_0330 = ("https://vector.dev/docs/reference/"
+                     "configuration/transforms/remap/")
+FLUENT_LUA_0330 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/filters/lua")
+FLUENT_FILE_0330 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/outputs/file")
+
+
+def _v207_v208_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned:
+        return f
+    referenced = set()
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "remap":
+            referenced.update(re.findall(
+                r"\.([A-Za-z_][\w]*)", str(c.get("source") or "")))
+    referenced -= assigned
+
+    def near_miss(ref, ignore_refs=True):
+        if not ref or ref in assigned or ref in deleted:
+            return []
+        if ignore_refs and ref in referenced:
+            return []
+        return [n for n in _near_assigned(ref, assigned)
+                if n not in deleted]
+
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "lua":
+            body = "\n".join(
+                str(c.get(k) or "") for k in
+                ("hooks.process", "hooks.init", "hooks.shutdown",
+                 "hooks.timer", "source"))
+            seen = set()
+            for ref in re.findall(
+                    r"event\.log\.([A-Za-z_][\w]*)", body):
+                if ref in seen:
+                    continue
+                near = near_miss(ref)
+                if not near:
+                    continue
+                seen.add(ref)
+                f.append(Finding(
+                    "V207", "medium",
+                    "lua transform の event.log." + ref
+                    + " が上流に無く常に nil",
+                    "上流 remap が代入しているのは ."
+                    + " / .".join(near) + " で、" + ref
+                    + " はその近似綴り。存在しないフィールドは"
+                    "lua 側で nil として見えるため、emit の"
+                    "ガード条件に使うと全イベントが emit されず"
+                    "無言で消え、代入の右辺に使うと既存値が"
+                    "nil で消える（0.64.0 実測: "
+                    "event.log.levle == \"error\" のガードは"
+                    "配送0/1件、event.log.level は1/1件。"
+                    "validate は両方通過）。入力ペイロード"
+                    "自体が同名フィールドを持つ場合は誤検知。",
+                    "event.log の参照を代入している"
+                    "フィールド名（." + " / .".join(near)
+                    + "）に正確に合わせる。",
+                    VECTOR_LUA_0330 + "（hooks.process / "
+                    "event.log）／" + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+            for ref in re.findall(
+                    r"event\.log\[\"([A-Za-z_][\w]*)\"\]", body):
+                if ref in seen:
+                    continue
+                near = near_miss(ref)
+                if not near:
+                    continue
+                seen.add(ref)
+                f.append(Finding(
+                    "V207", "medium",
+                    "lua transform の event.log[\"" + ref
+                    + "\"] が上流に無く常に nil",
+                    "上流 remap が代入しているのは ."
+                    + " / .".join(near) + " で、" + ref
+                    + " はその近似綴り。存在しないフィールドは"
+                    "lua 側で nil として見えるため、emit の"
+                    "ガード条件に使うと全イベントが emit されず"
+                    "無言で消える（0.64.0 実測: 近似綴りの"
+                    "ガードは配送0/1件、正しい綴りは1/1件。"
+                    "validate は両方通過）。入力ペイロード"
+                    "自体が同名フィールドを持つ場合は誤検知。",
+                    "event.log の参照を代入している"
+                    "フィールド名（." + " / .".join(near)
+                    + "）に正確に合わせる。",
+                    VECTOR_LUA_0330 + "（hooks.process / "
+                    "event.log）／" + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+        elif ctype == "remap":
+            body = str(c.get("source") or "")
+            seen = set()
+            for lhs, ref in re.findall(
+                    r"\.([A-Za-z_][\w]*)\s*=\s*"
+                    r"\.([A-Za-z_][\w]*)\s*(?:\|\||\n|;|$)",
+                    body):
+                if lhs == ref or ref in seen:
+                    continue
+                # Abbreviation normalisation (.level = .lvl)
+                # is intentional, not a near-miss: skip when
+                # the right-hand side is a subsequence of the
+                # left-hand side name.
+                it = iter(lhs)
+                if all(ch in it for ch in ref):
+                    continue
+                near = near_miss(ref, ignore_refs=False)
+                if not near:
+                    continue
+                seen.add(ref)
+                f.append(Finding(
+                    "V208", "medium",
+                    "remap の ." + lhs + " = ." + ref
+                    + " の右辺が上流に無く常に null / 既定値",
+                    "代入しているのは ."
+                    + " / .".join(near) + " で、." + ref
+                    + " はその近似綴り。存在しないフィールドの"
+                    "直接代入は null になり、|| の既定値付き"
+                    "でも常に既定値側へ倒れるため、実値は"
+                    "一度も入らない（0.64.0 実測: "
+                    ".severity = .levle は severity null、"
+                    ".severity = .levle || \"unknown\" は常に"
+                    "unknown、正しい .level は error。"
+                    "validate は通過）。入力ペイロード自体が"
+                    "同名フィールドを持つ場合は誤検知。",
+                    "右辺の参照を代入しているフィールド名"
+                    "（." + " / .".join(near)
+                    + "）に正確に合わせる。",
+                    VECTOR_REMAP_0330 + "（source / VRL 代入）／"
+                    + OWN_MEASUREMENT_0330,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f304_f305_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known = []  # (match, key) set by earlier filters
+    for c in comps:
+        if c.kind == "output":
+            name = (c.get("name") or "").strip().strip("\"'").lower()
+            match = (c.get("match") or "*").strip().strip("\"'") \
+                or "*"
+            known_keys = {k for kmatch, k in known
+                          if _glob_intersects(match, kmatch)}
+            if name == "file":
+                seen = set()
+                for raw in _prop_values(c, "file", "path"):
+                    for ref in re.findall(
+                            r"\$([A-Za-z_][\w]*)", str(raw)):
+                        if ref in seen or ref in known_keys \
+                                or _is_placeholder(ref):
+                            continue
+                        near = _near_assigned(ref, known_keys)
+                        if not near:
+                            continue
+                        seen.add(ref)
+                        f.append(Finding(
+                            "F305", "high",
+                            "file 出力の動的パス $" + ref
+                            + " が前段の設定キーと一致せず"
+                            "書き込まれない",
+                            "前段が設定しているのは "
+                            + " / ".join(near) + " で、" + ref
+                            + " はその近似綴り。レコード"
+                            "アクセサのキーが無いと変換に失敗し、"
+                            "そのレコードはファイルに書かれない"
+                            "（5.2.2 実測: File $levle.log は"
+                            "ファイル自体が作られず、$level.log "
+                            "は error.log へ配送。--dry-run は"
+                            "両方通過）。入力レコード自体が"
+                            "同名キーを持つ場合は誤検知。",
+                            "動的パスのアクセサを前段で設定"
+                            "しているキー名（"
+                            + " / ".join(near)
+                            + "）に正確に合わせ、欠落時の"
+                            "Fallback_File も併せて確認する。",
+                            FLUENT_FILE_0330 + "（File / Path / "
+                            "record accessor）／"
+                            + OWN_MEASUREMENT_0330,
+                            FLUENT_APPLIES, c.label))
+            continue
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        known_keys = {k for kmatch, k in known
+                      if _glob_intersects(match, kmatch)}
+        if name == "lua":
+            body = "\n".join(
+                str(v) for v in _prop_values(c, "code", "script"))
+            seen = set()
+            refs = re.findall(
+                r"record\[\"([A-Za-z_][\w]*)\"\]", body)
+            refs += re.findall(
+                r"record\.([A-Za-z_][\w]*)", body)
+            for ref in refs:
+                if ref in seen or ref in known_keys \
+                        or _is_placeholder(ref):
+                    continue
+                near = _near_assigned(ref, known_keys)
+                if not near:
+                    continue
+                seen.add(ref)
+                f.append(Finding(
+                    "F304", "medium",
+                    "lua フィルタの record 参照 " + ref
+                    + " が前段の設定キーと一致せず常に nil",
+                    "前段が設定しているのは "
+                    + " / ".join(near) + " で、" + ref
+                    + " はその近似綴り。存在しないキーは "
+                    "nil として見えるため、return -1 の"
+                    "ガード条件に使うと対象レコードが無言で"
+                    "破棄され、代入の右辺に使うと既存値が"
+                    "消える（5.2.2 実測: record[\"levle\"] "
+                    "のガードは配送0/1件、record[\"level\"] "
+                    "は1/1件。--dry-run は両方通過）。"
+                    "入力レコード自体が同名キーを持つ場合は"
+                    "誤検知。",
+                    "record の参照を前段で設定している"
+                    "キー名（" + " / ".join(near)
+                    + "）に正確に合わせる。",
+                    FLUENT_LUA_0330 + "（Code / record）／"
+                    + OWN_MEASUREMENT_0330,
+                    FLUENT_APPLIES, c.label))
+        elif name == "modify":
+            for raw in _prop_values(c, "remove"):
+                parts = str(raw).split()
+                if parts:
+                    known = [(m, k) for m, k in known
+                             if k != parts[0]]
+            for raw in _prop_values(c, "rename", "hard_rename"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known = [(m, k) for m, k in known
+                             if k != parts[0]]
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "set", "add", "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "record_modifier":
+            for raw in _prop_values(c, "record"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0].strip("\"'")))
+        elif name == "nest":
+            op = (c.get("operation") or "").strip() \
+                .strip("\"'").lower()
+            if op == "nest":
+                under = (c.get("nest_under") or "").strip() \
+                    .strip("\"'")
+                if under:
+                    known.append((match, under))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -21623,6 +21915,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f296_f299_findings(comps))
     f.extend(_f300_f301_findings(comps))
     f.extend(_f302_f303_findings(comps))
+    f.extend(_f304_f305_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

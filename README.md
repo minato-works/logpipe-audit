@@ -4,7 +4,34 @@
 
 Vector / Fluent Bit のログパイプライン設定を静的解析し、エラーなくログが消える
 「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
-設定ファイルは外部送信せず、ローカルで完結する。
+設定ファイルは外部送信せず、ローカルで完結する。[English](README.en.md)
+
+> 状態: alpha。ルールは公式ドキュメントと実バイナリ（Vector 0.64.0 /
+> Fluent Bit 5.2.2）での実測に基づく。PyPI 版（0.1.0、86ルール）は
+> `main`（513ルール、未リリース）より古い。未リリース分は
+> [CHANGELOG.md](CHANGELOG.md) に一覧がある。
+
+## なぜ必要か
+
+`vector validate` と `fluent-bit --dry-run` は「設定が読み込めるか」の検査で、
+「障害時にログが残るか」までは判定しない。未設定バッファはメモリバッファ、
+未設定 `Retry_Limit` は1回、`storage.type` 未設定は `memory` といった
+既定値の罠や、どこにも届かない route は、検証を通ったまま静かにログを消す。
+logpipe-audit はその運用セマンティクスをローカルで決定的に検査し、
+重大度 high の指摘で CI を失敗させる（終了コード1）。既知のサイレントロス
+パターンの検出であり、「何も消えない」ことの証明ではない。
+
+実測例（2026-12-22、実バイナリ）:
+
+- Fluent Bit: Tag がどの OUTPUT にも一致しない入力はルーティング時点で
+  データが削除される。`--dry-run` は警告なしで終了コード0。
+- Vector: `_unmatched` がどこにも接続されていない `route` は、一致しない
+  イベントを全て捨てる。`vector validate` は警告するが終了コード0で CI を通る。
+- Fluent Bit 5.2: `Retry-After` は既定で無視され、出力ごとの
+  `throttle On` で初めて効く。アップグレードだけでは有効にならない。
+
+Cribl / Bindplane はパイプライン自体の置換・管理が本体で、本製品は
+既存の Vector / Fluent Bit 設定の監査専用という位置づけが異なる。
 
 ## インストール
 
@@ -17,6 +44,20 @@ pip install logpipe-audit
 ```
 
 依存ゼロ（Python 3.11+ 標準ライブラリのみ）。
+
+リポジトリのサンプルで試す場合（出力は抜粋）:
+
+```sh
+git clone https://github.com/minato-works/logpipe-audit
+cd logpipe-audit
+logpipe-audit audit examples/vector-risky.toml
+# logpipe-audit audit: examples/vector-risky.toml (kind=vector)
+#   [HIGH] V001 (sinks.out) acknowledgements が有効でない
+#       ack無効では送信元は受理応答で完了とみなすが、チャネル滞留分が
+#       kill/再起動で無言に消える。...
+#       修正: sink単位で acknowledgements.enabled = true を設定する。...
+#       出典: https://vector.dev/docs/architecture/guarantees/
+```
 
 ## 使い方
 
@@ -145,7 +186,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（509件＋G001/G002）
+## ルール（513件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -514,7 +555,9 @@ V202 sink のテンプレート（path 等）が代入フィールドの近似�
 V203 sample / throttle の exclude 条件が代入フィールドの近似綴りだと除外が効かず守るつもりのイベントも間引かれる（sample rate 10以上は high、それ以外 medium。公式＋実測） /
 V204 remap の exists() が代入フィールドの近似綴りだと判定が常に固定され既定値補完が値を上書きしうる（medium。公式＋実測） /
 V205 dedupe fields.match が代入フィールドの近似綴りだと欠落キーが全件同一になり別イベントが重複として潰れる（high。公式＋実測） /
-V206 throttle key_field テンプレートが代入フィールドの近似綴りだとレンダリング失敗で全件1バケットを共有する（medium。公式＋実測）
+V206 throttle key_field テンプレートが代入フィールドの近似綴りだとレンダリング失敗で全件1バケットを共有する（medium。公式＋実測） /
+V207 lua transform の event.log 参照が代入フィールドの近似綴りだと常に nil で、emit ガードが全イベントを無言で消す（medium。公式＋実測） /
+V208 remap 代入の右辺が代入フィールドの近似綴りだと常に null / 既定値になり実値が入らない（medium。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -1043,7 +1086,9 @@ F299 modify Condition のキーが前段の設定キーの近似綴りだと Con
 F300 grep Regex のキーが前段の設定キーの近似綴りだと一致せず全レコードが破棄される（high。公式＋実測） /
 F301 modify Condition Key_does_not_exist のキーが前段の設定キーの近似綴りだと常時成立し操作が条件なしで全件に適用される（medium。公式＋実測） /
 F302 rewrite_tag Rule のキーが前段の設定キーの近似綴りだと再タグが不発で新タグ側に何も届かない（high。公式＋実測） /
-F303 parser Key_Name が前段の設定キーの近似綴りだと解析が不発で文字列のまま配送される（medium。公式＋実測）
+F303 parser Key_Name が前段の設定キーの近似綴りだと解析が不発で文字列のまま配送される（medium。公式＋実測） /
+F304 lua フィルタの record 参照が前段の設定キーの近似綴りだと常に nil で、ガード条件が対象レコードを無言で破棄する（medium。公式＋実測） /
+F305 file 出力の動的パス（$field）が前段の設定キーの近似綴りだとアクセサ変換に失敗しファイルに書かれない（high。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー

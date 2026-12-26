@@ -10,10 +10,20 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V206 and Fluent Bit rules F114-F303
+- Vector rules V066-V208 and Fluent Bit rules F114-F305
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 509 rules total, 918 tests). The
+  binaries unless noted; 513 rules total, 923 tests). The
   batches below are newest first.
+
+- V207-V208, F304-F305 (513 rules): a lua transform
+  event.log near-miss is always nil so an emit guard
+  drops everything (V207), a remap assignment from a
+  near-miss field is always null / the default (V208),
+  a lua filter record near-miss is always nil (F304),
+  and a file output dynamic path near-miss is never
+  written (F305). Japanese README gained the alpha /
+  PyPI-lag note, a Why section and a sample-output
+  quickstart.
 
 - V204-V206, F302-F303 (509 rules): a remap exists() on a
   near-miss of an assigned field is fixed false/true, so a
