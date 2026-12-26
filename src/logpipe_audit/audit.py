@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 192)]
-    + [f"F{i:03d}" for i in range(1, 289)]
+    [f"V{i:03d}" for i in range(1, 194)]
+    + [f"F{i:03d}" for i in range(1, 291)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6480,6 +6480,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v186_v187_findings(comps))
     f.extend(_v188_v189_findings(comps))
     f.extend(_v190_v191_findings(comps))
+    f.extend(_v192_v193_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -19859,6 +19860,248 @@ def _f287_f288_findings(comps) -> list[Finding]:
     return f
 
 
+
+# Measured 2026-12-26 (21:30 session).
+# Vector 0.64.0, stdin json -> remap (.level = "error") ->
+# exclusive_route branch condition '.levle == "error"': validate
+# passes and the event goes to _unmatched (branch 0, unmatched 1;
+# correct spelling branch 1, unmatched 0). remap
+# '.level = "error"; del(.levle)' also validates and delivers the
+# event with level still present (del(.level) removes it).
+# sample group_by '{{ levle }}' vs '{{ level }}' was measured too
+# and showed no difference (10/20 both, identical selection), so
+# no sample group_by near-miss rule is added.
+# Fluent Bit 5.2.2, dummy input: modify Set level error, then a
+# second modify Remove levle delivered the record with level
+# still present (Remove level removed it); Rename levle lvl
+# likewise left level in place with no lvl (Rename level lvl
+# renamed). lua filter with inline code defining cb and
+# call: cb_typo passes --dry-run ("configuration test is
+# successful") but at startup exits 255 with "function cb_typo
+# is not found" and delivers nothing; call: cb delivered with
+# the alert field set. The same held for an external script.
+OWN_MEASUREMENT_2130 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_EXCL_2130 = ("https://vector.dev/docs/reference/"
+                    "configuration/transforms/exclusive_route/")
+VECTOR_REMAP_2130 = ("https://vector.dev/docs/reference/"
+                     "configuration/transforms/remap/")
+FLUENT_MODIFY_2130 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/modify")
+FLUENT_LUA_2130 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/filters/lua")
+
+
+def _v192_v193_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned and not deleted:
+        return f
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "exclusive_route":
+            conds = []
+            raw = c.get("routes.conditions")
+            if raw:
+                conds = raw.split("\x1f")
+            elif c.get("routes"):
+                conds = re.findall(
+                    r"'condition':\s*'([^']*)'", c.props["routes"])
+            names = (c.props.get("routes.names", "").split(",")
+                     if c.get("routes.names") else [])
+            cid = _vector_component_id(c)
+            unmatched_wired = any(
+                cid + "._unmatched" in (_vector_inputs(o) or [])
+                for o in comps if o is not c
+                and o.kind in ("transform", "sink"))
+            for i, cond in enumerate(conds):
+                if _is_placeholder(cond):
+                    continue
+                branch = names[i] if i < len(names) and names[i] \
+                    else str(i)
+                refs = set(re.findall(
+                    r"\.([A-Za-z_][\w]*)", cond))
+                for ref in sorted(refs):
+                    if ref in deleted:
+                        problem = ("上流 remap で del(." + ref
+                                   + ") されており参照時点で無い")
+                        near = []
+                    elif ref in assigned:
+                        continue
+                    else:
+                        near = _near_assigned(ref, assigned)
+                        if not near:
+                            continue
+                        problem = ("上流 remap が代入しているのは ."
+                                   + " / .".join(near) + " で、."
+                                   + ref + " はその近似綴り")
+                    sev = "medium" if unmatched_wired else "high"
+                    if "||" in cond and sev == "high":
+                        sev = "medium"
+                    f.append(Finding(
+                        "V192", sev,
+                        "exclusive_route 分岐 " + branch
+                        + " の条件 ." + ref
+                        + " が上流に無く全て _unmatched に落ちる",
+                        problem + "。欠落フィールドとの比較は"
+                        "常に不成立になるため、この分岐には"
+                        "（|| の他項が無い限り）1件も流れず、"
+                        "対象イベントは全て _unmatched 側へ回る"
+                        + ("。_unmatched の接続先があるため"
+                           "宛先の取り違えとして残る"
+                           if unmatched_wired else
+                           "。_unmatched がどこにも接続されて"
+                           "いないため、そのまま破棄される")
+                        + "（0.64.0 実測: 分岐条件 "
+                        ".levle == \"error\" は validate 通過で"
+                        "分岐0件・_unmatched 1件、正しい "
+                        ".level は分岐1件・_unmatched 0件）。"
+                        "入力ペイロード自体が同名フィールドを"
+                        "持つ場合は誤検知。",
+                        "条件の参照を上流で代入している"
+                        "フィールド名"
+                        + ("（." + " / .".join(near) + "）"
+                           if near else "")
+                        + "に正確に合わせる。",
+                        VECTOR_EXCL_2130 + "（routes.condition）／"
+                        + OWN_MEASUREMENT_2130,
+                        VECTOR_APPLIES, c.label))
+        elif ctype == "remap":
+            body = str(c.get("source") or "")
+            for target in sorted(set(re.findall(
+                    r"del\(\.([A-Za-z_][\w]*)\)", body))):
+                if target in assigned:
+                    continue
+                near = _near_assigned(target, assigned)
+                if not near:
+                    continue
+                f.append(Finding(
+                    "V193", "medium",
+                    "remap del(." + target + ") が上流代入"
+                    "フィールドの近似綴りで削除が効かない",
+                    "代入されているのは ." + " / .".join(near)
+                    + " で、del(." + target + ") はその近似"
+                    "綴り。存在しないフィールドの del は"
+                    "無言で素通りするため、消すつもりの ."
+                    + " / .".join(near) + " は配送イベントに"
+                    "残り続ける（0.64.0 実測: .level 代入後の"
+                    " del(.levle) は validate 通過で level が"
+                    "残ったまま配送、del(.level) の対照は"
+                    "level 無しで配送）。個人情報や内部項目の"
+                    "除去が目的だと、漏れがそのまま下流へ"
+                    "出る。入力ペイロード自体が同名"
+                    "フィールドを持つ場合は誤検知。",
+                    "del の対象を代入しているフィールド名"
+                    "（." + " / .".join(near) + "）に正確に"
+                    "合わせる。",
+                    VECTOR_REMAP_2130 + "（source / del）／"
+                    + OWN_MEASUREMENT_2130,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f289_f290_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known = []  # (match, key) set by earlier filters
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        known_keys = {k for kmatch, k in known
+                      if _glob_intersects(match, kmatch)}
+        if name == "modify":
+            for kind_key in ("remove", "rename", "hard_rename"):
+                for raw in _prop_values(c, kind_key):
+                    parts = str(raw).split()
+                    if not parts:
+                        continue
+                    key = parts[0]
+                    if key in known_keys or _is_placeholder(key) \
+                            or "$" in key or "[" in key:
+                        continue
+                    near = _near_assigned(key, known_keys)
+                    if not near:
+                        continue
+                    action = ("除去" if kind_key == "remove"
+                              else "rename")
+                    f.append(Finding(
+                        "F289", "medium",
+                        "modify " + kind_key.capitalize()
+                        + " のキー " + key
+                        + " が前段 modify の設定キーと"
+                        "一致しない",
+                        "前段 modify が設定しているのは "
+                        + " / ".join(near) + " で、" + key
+                        + " はその近似綴り。存在しないキーへの"
+                        + action + "は無言で不発になるため、"
+                        + " / ".join(near) + " は元の名前のまま"
+                        "下流へ配送される（5.2.2 実測: Set "
+                        "level error 後の Remove levle は level "
+                        "が残ったまま配送、Remove level は除去。"
+                        "Rename levle lvl は level が残り lvl は"
+                        "付かず、Rename level lvl は rename "
+                        "された。--dry-run は全て通過）。入力"
+                        "レコード自体が同名キーを持つ場合は"
+                        "誤検知。",
+                        kind_key.capitalize() + " のキーを"
+                        "前段で設定しているキー名（"
+                        + " / ".join(near) + "）に正確に"
+                        "合わせる。",
+                        FLUENT_MODIFY_2130 + "（Remove / "
+                        "Rename）／" + OWN_MEASUREMENT_2130,
+                        FLUENT_APPLIES, c.label))
+            for raw in _prop_values(c, "rename", "hard_rename",
+                                    "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "set", "add", "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "record_modifier":
+            for raw in _prop_values(c, "record"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "lua":
+            call = (c.get("call") or "").strip().strip("\"'")
+            code = c.get("code") or ""
+            if not call or not code or c.get("script"):
+                continue
+            defined = set(re.findall(
+                r"function\s+([A-Za-z_]\w*)\s*\(", code))
+            defined.update(re.findall(
+                r"([A-Za-z_]\w*)\s*=\s*function\s*\(", code))
+            if defined and call not in defined:
+                f.append(Finding(
+                    "F290", "high",
+                    "lua call の " + call
+                    + " がインライン code に定義されていない",
+                    "code が定義している関数は "
+                    + " / ".join(sorted(defined)) + " で、call "
+                    "の " + call + " はそのどれでもない。"
+                    "--dry-run はこの不一致を検出せず成功する"
+                    "が、実起動では filter 初期化に失敗して"
+                    "プロセスが終了し、配送は全て止まる"
+                    "（5.2.2 実測: code で cb を定義し "
+                    "call cb_typo は --dry-run 成功・実起動 "
+                    "exit 255 で \"function cb_typo is not "
+                    "found\"、call cb の対照は配送された。"
+                    "外部 script でも同じ）。",
+                    "call を code で定義している関数名（"
+                    + " / ".join(sorted(defined)) + "）に"
+                    "合わせるか、関数名を call に合わせる。",
+                    FLUENT_LUA_2130 + "（call / code）／"
+                    + OWN_MEASUREMENT_2130,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -19925,6 +20168,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f282_f284_findings(comps))
     f.extend(_f285_f286_findings(comps))
     f.extend(_f287_f288_findings(comps))
+    f.extend(_f289_f290_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

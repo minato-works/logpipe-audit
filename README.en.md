@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (479 + G001/G002)
+## Rules (483 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -619,7 +619,9 @@ V187 a downstream reference to aws_ec2_metadata in underscore form (.instance_id
 V188 a filter / route / window condition referencing a near-miss spelling of an upstream remap-assigned field, or a del()eted field, never holds (high/medium; official docs + measured) /
 V189 a reduce group_by that is a near-miss of the upstream-assigned field collapses every group into one merged event (medium; official docs + measured) /
 V190 a dedupe fields.match naming a near-miss of an upstream-assigned field, or a del()eted field, treats distinct events as duplicates and drops them (high/medium; official docs + measured) /
-V191 a throttle key_field template referencing a near-miss of an upstream-assigned field, or a del()eted field, renders empty and collapses every event into one bucket (medium/low; official docs + measured)
+V191 a throttle key_field template referencing a near-miss of an upstream-assigned field, or a del()eted field, renders empty and collapses every event into one bucket (medium/low; official docs + measured) /
+V192 an exclusive_route branch condition referencing a near-miss of an upstream-assigned field, or a del()eted field, sends nothing to the branch and everything to _unmatched (high when _unmatched is unwired, medium when wired; official docs + measured) /
+V193 a remap del() naming a near-miss of an assigned field silently does nothing, so the field meant to be removed stays in delivered events (medium; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1221,7 +1223,9 @@ F284 otel_* attributes set with neither opentelemetry_envelope nor an openteleme
 F285 a modify Condition naming a key an earlier modify renamed or removed away never holds, so every rule in that filter is dead (medium; official docs + measured) /
 F286 a grep Regex / Exclude key that is a near-miss of a key an earlier modify sets drops everything (Regex) or excludes nothing (high/medium; official docs + measured) /
 F287 a modify Condition key that is a near-miss of a key an earlier modify sets never holds, so every rule in that filter is dead (medium; official docs + measured) /
-F288 a record_modifier whitelist_key that is a near-miss of a key an earlier modify sets removes the intended key, and alone drops the whole record (high/medium; official docs + measured)
+F288 a record_modifier whitelist_key that is a near-miss of a key an earlier modify sets removes the intended key, and alone drops the whole record (high/medium; official docs + measured) /
+F289 a modify Remove / Rename key that is a near-miss of a key an earlier modify sets silently does nothing, leaving the original key in delivered records (medium; official docs + measured) /
+F290 a lua call naming a function the inline code does not define passes --dry-run but fails filter initialization at startup and stops all delivery (high; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

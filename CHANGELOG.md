@@ -10,10 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V191 and Fluent Bit rules F114-F288
+- Vector rules V066-V193 and Fluent Bit rules F114-F290
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 479 rules total, 881 tests). The
+  binaries unless noted; 483 rules total, 886 tests). The
   batches below are newest first.
+
+- V192-V193, F289-F290 (483 rules): an exclusive_route
+  branch condition referencing a near-miss of an
+  upstream-assigned field, or a del()eted field, sends
+  everything to _unmatched -- V192 high/medium. A remap
+  del() naming a near-miss of an assigned field
+  silently does nothing and the field stays delivered
+  -- V193 medium. A modify Remove / Rename key that is
+  a near-miss of a key an earlier modify sets silently
+  does nothing -- F289 medium. A lua call naming a
+  function the inline code does not define passes
+  --dry-run but fails at startup -- F290 high.
 
 - V190-V191, F287-F288 (479 rules): a dedupe fields.match
   naming a near-miss of an upstream-assigned field, or a
