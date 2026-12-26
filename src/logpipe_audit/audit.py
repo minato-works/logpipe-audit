@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 175)]
-    + [f"F{i:03d}" for i in range(1, 269)]
+    [f"V{i:03d}" for i in range(1, 177)]
+    + [f"F{i:03d}" for i in range(1, 271)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6456,6 +6456,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v154_v155_findings(comps))
     f.extend(_v156_v158_findings(comps))
     f.extend(_v173_v174_findings(comps))
+    f.extend(_v175_v176_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -17448,6 +17449,297 @@ def _v173_v174_findings(comps) -> list[Finding]:
                     VECTOR_APPLIES, c.label))
     return f
 
+
+# --- 2026-12-26 13:30 session (F269-F270, V175-V176) ---
+# Measured on Fluent Bit 5.2.2 / Vector 0.64.0, local only:
+# - F269: sampling_settings is a variant property whose inner
+#   keys --dry-run does not validate. probabilistic accepts
+#   only sampling_percentage; tail accepts only decision_wait /
+#   max_traces / legacy_reconcile. Any other key inside
+#   sampling_settings (decision_wait under probabilistic,
+#   sampling_percentage under tail, OTel num_traces, typos)
+#   passes --dry-run but real startup exits 255. An empty
+#   sampling_settings block fails the same way ("rules must
+#   be a map"), as do non-boolean debug / legacy_reconcile.
+#   Flat sampling_percentage / decision_wait directly under
+#   the processor IS caught by --dry-run, so it is not ruled.
+#   max_traces 0/-5 and decision_wait 0s/abc start cleanly.
+# - F270: cumulative_to_delta initial_value accepts only
+#   auto / keep / drop (case-insensitive); kept / preserve /
+#   kepp pass --dry-run but startup exits 255. Non-boolean
+#   drop_first / drop_on_reset and negative max_series /
+#   max_staleness fail the same way (defaults max_series
+#   65536, max_staleness 3600 from the error message).
+#   drop_first is used only when initial_value is unset, so
+#   setting both silently ignores drop_first. Unknown keys
+#   are caught by --dry-run and are not ruled.
+# - V175: sample key_field is a bare field name, not a
+#   template (group_by is the template). key_field
+#   "{{ level }}" validates and samples independently per
+#   event (10/100 proportional), silently losing the
+#   per-key consistency. A low-cardinality key_field makes
+#   the rate apply to buckets all-or-nothing: ratio 0.1
+#   key_field level delivered 0/100, ratio 0.5 key_field
+#   service (one bucket) delivered 100/100.
+# - V176: sample group_by is a template; a bare
+#   group_by: service renders as the constant "service"
+#   for every event, silently collapsing all groups into
+#   one (validate passes).
+OWN_MEASUREMENT_1330 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+FLUENT_SAMPLING_1330 = ("https://docs.fluentbit.io/manual/"
+                        "data-pipeline/processors/sampling")
+FLUENT_CTD_1330 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/processors/cumulative-to-delta")
+VECTOR_SAMPLE_1330 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/sample/")
+
+_FB_BOOL = frozenset(("true", "false", "on", "off", "yes",
+                      "no", "1", "0"))
+
+
+def _proc_pairs(entry):
+    parts = [x for x in entry.split("|") if x]
+    if not parts:
+        return "", []
+    pairs = []
+    for part in parts[1:]:
+        if "=" in part:
+            k, v = part.split("=", 1)
+            pairs.append((k.strip().lower(), v.strip()))
+    return parts[0].strip().lower(), pairs
+
+
+def _f269_f270_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            pname, pairs = _proc_pairs(entry)
+            if not pname:
+                continue
+            kv = {}
+            for k, v in pairs:
+                kv.setdefault(k, v)
+            if pname == "sampling":
+                stype = kv.get("type", "").strip() \
+                    .strip("\"'").lower()
+                if stype not in ("probabilistic", "tail"):
+                    continue  # F267 covers missing/unknown type
+                allowed = (("sampling_percentage",)
+                           if stype == "probabilistic" else
+                           ("decision_wait", "max_traces",
+                            "legacy_reconcile"))
+                problems = []
+                in_settings = False
+                saw_settings = False
+                settings_keys = []
+                for k, v in pairs:
+                    if k == "sampling_settings":
+                        in_settings = True
+                        saw_settings = True
+                        continue
+                    if k == "conditions":
+                        in_settings = False
+                        continue
+                    if in_settings:
+                        settings_keys.append(k)
+                        if k not in allowed and \
+                                not _is_placeholder(v):
+                            problems.append(
+                                "sampling_settings 内の "
+                                + k + "（" + stype
+                                + " で有効なのは "
+                                + " / ".join(allowed)
+                                + " のみ。OTel Collector の "
+                                "num_traces 等も使えない）")
+                if saw_settings and not settings_keys:
+                    problems.append(
+                        "sampling_settings が空（rules must "
+                        "be a map）")
+                for bkey in ("debug", "legacy_reconcile"):
+                    bval = kv.get(bkey)
+                    if bval is not None and \
+                            bval.strip().strip("\"'").lower() \
+                            not in _FB_BOOL and \
+                            not _is_placeholder(bval):
+                        problems.append(
+                            bkey + "=" + bval
+                            + " は真偽値でない（invalid "
+                            "value for boolean property）")
+                if problems:
+                    f.append(Finding(
+                        "F269", "medium",
+                        "sampling_settings の中身が不正で実起動が"
+                        "失敗する（--dry-run は通る）",
+                        "；".join(problems)
+                        + "。5.2.2 実測ではこれらは "
+                        "--dry-run 成功のまま実起動が終了"
+                        "コード255となりパイプライン全体が"
+                        "止まった。sampling_settings は "
+                        "variant property で --dry-run では"
+                        "中身が検証されない（直下に書いた "
+                        "sampling_percentage / decision_wait "
+                        "は --dry-run で弾かれる）。",
+                        "sampling_settings の中を " + stype
+                        + " 用の正規キー（"
+                        + " / ".join(allowed)
+                        + "）だけにする。空の "
+                        "sampling_settings は削除する。",
+                        FLUENT_SAMPLING_1330
+                        + "（sampling_settings）／"
+                        + OWN_MEASUREMENT_1330,
+                        FLUENT_APPLIES, c.label))
+            if pname == "cumulative_to_delta":
+                problems = []
+                iv = kv.get("initial_value")
+                if iv is not None and \
+                        iv.strip().strip("\"'").lower() \
+                        not in ("auto", "keep", "drop") and \
+                        not _is_placeholder(iv):
+                    problems.append(
+                        "initial_value=" + iv
+                        + "（正規は auto / keep / drop のみ、"
+                        "大文字小文字不問。invalid "
+                        "'initial_value' option）")
+                for bkey in ("drop_first", "drop_on_reset"):
+                    bval = kv.get(bkey)
+                    if bval is not None and \
+                            bval.strip().strip("\"'").lower() \
+                            not in _FB_BOOL and \
+                            not _is_placeholder(bval):
+                        problems.append(
+                            bkey + "=" + bval
+                            + " は真偽値でない（invalid "
+                            "value for boolean property）")
+                for nkey in ("max_series", "max_staleness"):
+                    nval = _to_float(kv.get(nkey))
+                    if nval is not None and nval < 0:
+                        problems.append(
+                            nkey + "=" + kv[nkey]
+                            + " が負（invalid limits。既定は "
+                            "max_series 65536 / "
+                            "max_staleness 3600）")
+                if problems:
+                    f.append(Finding(
+                        "F270", "medium",
+                        "cumulative_to_delta の値ミスで実起動が"
+                        "失敗する（--dry-run は通る）",
+                        "；".join(problems)
+                        + "。5.2.2 実測ではこれらは "
+                        "--dry-run 成功のまま実起動が終了"
+                        "コード255となりパイプライン全体が"
+                        "止まった。未知キー自体は "
+                        "--dry-run で弾かれるが、値の中身は"
+                        "検証されない。",
+                        "initial_value は auto / keep / drop、"
+                        "drop_first / drop_on_reset は真偽値、"
+                        "max_series / max_staleness は 0 以上"
+                        "に直す。初回サンプルを残すなら "
+                        "initial_value: keep（累積総量が一発"
+                        "delta として出る点に注意）。",
+                        FLUENT_CTD_1330 + "／"
+                        + OWN_MEASUREMENT_1330,
+                        FLUENT_APPLIES, c.label))
+                elif iv is not None and \
+                        kv.get("drop_first") is not None:
+                    f.append(Finding(
+                        "F270", "low",
+                        "cumulative_to_delta で initial_value と "
+                        "drop_first を両方指定し drop_first が"
+                        "無視される",
+                        "drop_first は initial_value 未設定時"
+                        "の互換オプションで、両方書くと "
+                        "drop_first は使われない（5.2.2 "
+                        "ヘルプ明記・実起動確認）。初回"
+                        "サンプルの扱いが意図と逆でも警告は"
+                        "出ない。",
+                        "initial_value に一本化し drop_first "
+                        "を削除する。",
+                        FLUENT_CTD_1330 + "／"
+                        + OWN_MEASUREMENT_1330,
+                        FLUENT_APPLIES, c.label))
+    return f
+
+
+def _v175_v176_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind != "transform" or ctype != "sample":
+            continue
+        ratio = _to_float(c.get("ratio"))
+        rate = _to_float(c.get("rate"))
+        keep_all = (ratio is not None and ratio >= 1) or rate == 1
+        key_field = (c.get("key_field") or "").strip() \
+            .strip("\"'")
+        helm = "{{ ." in key_field or "{{." in key_field
+        if key_field and not helm and \
+                "${" not in key_field:
+            if "{{" in key_field or "${" in key_field:
+                f.append(Finding(
+                    "V175", "medium",
+                    "sample key_field がテンプレート表記で"
+                    "キー別一貫性が失われる",
+                    f"key_field = {key_field!r}。key_field "
+                    "はテンプレートではなく裸のフィールド名"
+                    "で（group_by がテンプレート）、この表記"
+                    "では同名フィールドが見つからずイベント"
+                    "単位の独立サンプリングにフォールバック"
+                    "する（0.64.0 実測: key_field "
+                    "'{{ level }}' ratio 0.1 で100件中10件が"
+                    "比例配分で配送、validate 通過）。"
+                    "同一トランザクションを揃えて残す／落とす"
+                    "一貫性だけが静かに失われる。",
+                    "key_field は裸のフィールド名にする"
+                    "（例: key_field: transaction_id）。",
+                    VECTOR_SAMPLE_1330 + "（key_field）／"
+                    + OWN_MEASUREMENT_1330,
+                    VECTOR_APPLIES, c.label))
+            elif not keep_all and key_field.lower() \
+                    .rsplit(".", 1)[-1] in _LOW_CARDINALITY:
+                f.append(Finding(
+                    "V175", "medium",
+                    "sample key_field が低カーディナリティ項目で"
+                    "バケット単位の全滅／全通過になる",
+                    f"key_field = {key_field!r}。率はバケット"
+                    "（キーの相異なる値）単位に適用されるため、"
+                    "level / service 等の分類項目では保持率が"
+                    "比例にならず、バケットごとに全滅か全通過"
+                    "かが決定的に決まる（0.64.0 実測: ratio "
+                    "0.1 key_field level で100件中0件、ratio "
+                    "0.5 key_field service で100件全て配送、"
+                    "いずれも validate 通過・警告なし）。",
+                    "key_field には transaction_id / "
+                    "request_id 等の高カーディナリティ項目を"
+                    "使う。分類項目ごとに公平に間引きたい"
+                    "場合は group_by テンプレートを使う。",
+                    VECTOR_SAMPLE_1330 + "（key_field）／"
+                    + OWN_MEASUREMENT_1330,
+                    VECTOR_APPLIES, c.label))
+        group_by = (c.get("group_by") or "").strip().strip("\"'")
+        if group_by and "{{" not in group_by and \
+                not _is_placeholder(group_by):
+            f.append(Finding(
+                "V176", "low",
+                "sample group_by が裸の文字列で全イベント"
+                "1グループになる",
+                f"group_by = {group_by!r}。group_by は"
+                "テンプレートで、裸の文字列は全イベントで"
+                "定数としてレンダリングされ、グループ別の"
+                "公平な間引きが静かに無効化される"
+                "（0.64.0 実測: group_by service は "
+                "validate 通過で単一グループとして配送）。"
+                "key_field（裸のフィールド名）との非対称が"
+                "事故源。",
+                "group_by はテンプレート表記にする"
+                "（例: group_by: '{{ service }}'）。",
+                VECTOR_SAMPLE_1330 + "（group_by）／"
+                + OWN_MEASUREMENT_1330,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -17506,6 +17798,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f264_f265_findings(comps))
     f.extend(_f266_f267_findings(comps))
     f.extend(_f268_findings(comps))
+    f.extend(_f269_f270_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

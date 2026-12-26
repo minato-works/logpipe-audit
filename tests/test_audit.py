@@ -10146,7 +10146,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 444)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 448)  # updated 19:30
 
 
 
@@ -10254,7 +10254,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 444)
+        self.assertEqual(len(KNOWN_RULES), 448)
 
 
 
@@ -10377,7 +10377,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 444)
+        self.assertEqual(len(KNOWN_RULES), 448)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10565,7 +10565,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 444)
+        self.assertEqual(len(KNOWN_RULES), 448)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11151,7 +11151,7 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 444)
+        self.assertEqual(len(KNOWN_RULES), 448)
 
 
 class TestSession20261226_0930Rules(unittest.TestCase):
@@ -11266,7 +11266,7 @@ class TestSession20261226_0930Rules(unittest.TestCase):
         for rule in ("F261", "F262", "F263", "F264", "F265",
                      "F266", "F267", "V172"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 444)
+        self.assertEqual(len(KNOWN_RULES), 448)
 
 
 class TestSession20261226_1030Rules(unittest.TestCase):
@@ -11762,4 +11762,182 @@ class TestSession20261226_1230Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F268", "V173", "V174"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 444)
+        self.assertEqual(len(KNOWN_RULES), 448)
+
+
+class TestSession20261226_1330Rules(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    _FB = ("pipeline:\n"
+           "  inputs:\n"
+           "    - name: dummy\n"
+           "      dummy: '{{\"message\":\"hi\"}}'\n"
+           "      rate: 20\n"
+           "      samples: 3\n"
+           "  outputs:\n"
+           "    - name: stdout\n"
+           "      match: '*'\n"
+           "      processors:\n"
+           "        {signal}:\n"
+           "{body}")
+
+    def _sampling(self, body):
+        return self._FB.format(signal="logs", body=body)
+
+    def test_f269_wrong_type_keys(self):
+        cases = (
+            "          - name: sampling\n"
+            "            type: probabilistic\n"
+            "            sampling_settings:\n"
+            "              decision_wait: 1s\n",
+            "          - name: sampling\n"
+            "            type: tail\n"
+            "            sampling_settings:\n"
+            "              sampling_percentage: 50\n"
+            "            conditions:\n"
+            "              - type: status_code\n"
+            "                status_codes: [ERROR]\n",
+            "          - name: sampling\n"
+            "            type: tail\n"
+            "            sampling_settings:\n"
+            "              num_traces: 100\n"
+            "            conditions:\n"
+            "              - type: status_code\n"
+            "                status_codes: [ERROR]\n",
+        )
+        for cfg in cases:
+            _, findings = audit(self._sampling(cfg))
+            self.assertEqual(self._sev(findings, "F269"),
+                             ["medium"], cfg)
+
+    def test_f269_empty_settings_and_bad_bool(self):
+        cases = (
+            "          - name: sampling\n"
+            "            type: probabilistic\n"
+            "            sampling_settings:\n",
+            "          - name: sampling\n"
+            "            type: probabilistic\n"
+            "            debug: maybe\n"
+            "            sampling_settings:\n"
+            "              sampling_percentage: 50\n",
+            "          - name: sampling\n"
+            "            type: tail\n"
+            "            sampling_settings:\n"
+            "              legacy_reconcile: maybe\n"
+            "            conditions:\n"
+            "              - type: status_code\n"
+            "                status_codes: [ERROR]\n",
+        )
+        for cfg in cases:
+            _, findings = audit(self._sampling(cfg))
+            self.assertEqual(self._sev(findings, "F269"),
+                             ["medium"], cfg)
+
+    def test_f269_valid_silent(self):
+        cases = (
+            "          - name: sampling\n"
+            "            type: probabilistic\n"
+            "            sampling_settings:\n"
+            "              sampling_percentage: 50\n",
+            "          - name: sampling\n"
+            "            type: tail\n"
+            "            sampling_settings:\n"
+            "              decision_wait: 2s\n"
+            "              max_traces: 1000\n"
+            "              legacy_reconcile: true\n"
+            "            conditions:\n"
+            "              - type: status_code\n"
+            "                status_codes: [ERROR]\n",
+            "          - name: sampling\n"
+            "            type: probabilistic\n",
+        )
+        for cfg in cases:
+            _, findings = audit(self._sampling(cfg))
+            self.assertEqual(self._sev(findings, "F269"),
+                             [], cfg)
+
+    def _ctd(self, body):
+        return self._FB.format(
+            signal="metrics",
+            body="          - name: cumulative_to_delta\n"
+            + body)
+
+    def test_f270_invalid_values(self):
+        cases = (
+            "            initial_value: kept\n",
+            "            initial_value: preserve\n",
+            "            drop_first: maybe\n",
+            "            drop_on_reset: maybe\n",
+            "            max_series: -1\n",
+            "            max_staleness: -5\n",
+        )
+        for body in cases:
+            _, findings = audit(self._ctd(body))
+            self.assertEqual(self._sev(findings, "F270"),
+                             ["medium"], body)
+
+    def test_f270_both_initial_and_drop_first_low(self):
+        _, findings = audit(self._ctd(
+            "            initial_value: keep\n"
+            "            drop_first: true\n"))
+        self.assertEqual(self._sev(findings, "F270"), ["low"])
+
+    def test_f270_valid_silent(self):
+        cases = (
+            "",
+            "            initial_value: auto\n",
+            "            initial_value: Keep\n",
+            "            initial_value: drop\n"
+            "            drop_on_reset: off\n"
+            "            max_series: 1000\n"
+            "            max_staleness: 3600\n",
+            "            drop_first: false\n",
+        )
+        for body in cases:
+            _, findings = audit(self._ctd(body))
+            self.assertEqual(self._sev(findings, "F270"),
+                             [], body)
+
+    _VEC = ("[sources.in]\ntype = \"stdin\"\n"
+            "[transforms.t]\ntype = \"sample\"\n"
+            "inputs = [\"in\"]\n{body}"
+            "[sinks.out]\ntype = \"console\"\n"
+            "inputs = [\"t\"]\nencoding.codec = \"json\"\n")
+
+    def test_v175_key_field_template_and_low_card(self):
+        cases = (
+            "ratio = 0.1\nkey_field = \"{{ level }}\"\n",
+            "ratio = 0.1\nkey_field = \"level\"\n",
+            "rate = 10\nkey_field = \"service\"\n",
+        )
+        for body in cases:
+            _, findings = audit(self._VEC.format(body=body))
+            self.assertEqual(self._sev(findings, "V175"),
+                             ["medium"], body)
+
+    def test_v175_valid_silent(self):
+        cases = (
+            "ratio = 0.1\nkey_field = \"transaction_id\"\n",
+            "ratio = 0.1\n",
+            "ratio = 1.0\nkey_field = \"level\"\n",
+        )
+        for body in cases:
+            _, findings = audit(self._VEC.format(body=body))
+            self.assertEqual(self._sev(findings, "V175"),
+                             [], body)
+
+    def test_v176_group_by_bare_low(self):
+        _, findings = audit(self._VEC.format(
+            body="ratio = 0.1\ngroup_by = \"service\"\n"))
+        self.assertEqual(self._sev(findings, "V176"), ["low"])
+        _, findings = audit(self._VEC.format(
+            body="ratio = 0.1\n"
+                 "group_by = \"{{ service }}\"\n"))
+        self.assertEqual(self._sev(findings, "V176"), [])
+
+    def test_known_rules_cover_1330(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F269", "F270", "V175", "V176"):
+            self.assertIn(rule, KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 448)

@@ -10,10 +10,25 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V174 and Fluent Bit rules F114-F268
+- Vector rules V066-V176 and Fluent Bit rules F114-F270
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 442 rules total, 819 tests). The
+  binaries unless noted; 446 rules total, 829 tests). The
   batches below are newest first.
+
+- F269-F270, V175-V176 (446 rules): malformed
+  `sampling_settings` contents (keys for the other type,
+  OTel `num_traces`, empty block, bad booleans) pass
+  --dry-run but fail real startup -- F269 medium.
+  `cumulative_to_delta` `initial_value` outside
+  auto/keep/drop, bad booleans, and negative
+  `max_series`/`max_staleness` pass --dry-run but fail
+  real startup; `initial_value` plus `drop_first`
+  silently ignores `drop_first` -- F270 medium/low.
+  Sample `key_field` in template spelling loses per-key
+  consistency and a low-cardinality `key_field` makes
+  buckets all-or-nothing (measured 0/100 and 100/100)
+  -- V175 medium; bare `group_by` renders as a constant
+  and collapses all groups -- V176 low.
 
 - F268, V173-V174 (442 rules): malformed sampling tail
   `conditions` (unknown type, HTTP-code `status_codes`,
