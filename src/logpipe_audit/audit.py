@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 190)]
-    + [f"F{i:03d}" for i in range(1, 287)]
+    [f"V{i:03d}" for i in range(1, 192)]
+    + [f"F{i:03d}" for i in range(1, 289)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6479,6 +6479,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v184_v185_findings(comps))
     f.extend(_v186_v187_findings(comps))
     f.extend(_v188_v189_findings(comps))
+    f.extend(_v190_v191_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -19605,6 +19606,259 @@ def _f285_f286_findings(comps) -> list[Finding]:
     return f
 
 
+
+# Measured 2026-12-26 (20:30 session).
+# Vector 0.64.0, stdin json -> remap (.service = .svc) -> dedupe
+# fields.match [servcie]: validate passes, 1/3 distinct events
+# delivered; match [service] delivered 3/3. throttle threshold
+# 1/60s with key_field '{{ levle }}' (.level assigned upstream)
+# delivered 1/3 across three levels; '{{ level }}' delivered 3/3.
+# Fluent Bit 5.2.2, dummy input: modify Set level error, then a
+# second modify with Condition Key_value_equals levle error never
+# fired (no alert field; levle -> level fired). modify Set level
+# error then record_modifier whitelist_key levle delivered 0/1;
+# whitelist_key level delivered level only, and levle + message
+# delivered message only (level silently removed). --dry-run
+# passes all.
+OWN_MEASUREMENT_2030 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_DEDUPE_2030 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/dedupe/")
+VECTOR_THROTTLE_2030 = ("https://vector.dev/docs/reference/"
+                        "configuration/transforms/throttle/")
+FLUENT_MODIFY_2030 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/modify")
+FLUENT_RECMOD_2030 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/record-modifier")
+
+
+def _v190_v191_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned and not deleted:
+        return f
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "dedupe":
+            fields = _parse_field_list(c.get("fields.match"))
+            if not fields:
+                continue
+            cleaned = [x.strip().lstrip(".") for x in fields
+                       if x.strip() and not _is_placeholder(x)]
+            valid = [x for x in cleaned
+                     if x in assigned and x not in deleted]
+            for field in cleaned:
+                if field in deleted:
+                    problem = ("上流 remap で del(." + field
+                               + ") されており参照時点で無い")
+                    near = []
+                elif field in assigned:
+                    continue
+                else:
+                    near = _near_assigned(field, assigned)
+                    if not near:
+                        continue
+                    problem = ("上流 remap が代入しているのは ."
+                               + " / .".join(near) + " で、"
+                               + field + " はその近似綴り")
+                sev = "medium" if valid else "high"
+                f.append(Finding(
+                    "V190", sev,
+                    "dedupe fields.match の " + field
+                    + " が上流に無く別イベントが重複扱いになる",
+                    problem + "。match キーが全イベントで欠落"
+                    "すると「欠落同士＝一致」で重複判定になり、"
+                    + ("残りの match フィールドだけで判定が"
+                       "粗くなる（" if valid else
+                       "キャッシュに残る間、後続はほぼ全て"
+                       "破棄される（")
+                    + "0.64.0 実測: match [servcie] は異なる"
+                    "3件中1件のみ配送、[service] の対照は3件"
+                    "配送、validate は両方通過）。入力ペイロード"
+                    "自体が同名フィールドを持つ場合は誤検知。",
+                    "fields.match を上流で代入している"
+                    "フィールド名"
+                    + ("（" + " / ".join(near) + "）"
+                       if near else "")
+                    + "に正確に合わせる。",
+                    VECTOR_DEDUPE_2030 + "（fields.match）／"
+                    + OWN_MEASUREMENT_2030,
+                    VECTOR_APPLIES, c.label))
+        elif ctype == "throttle":
+            key_field = c.get("key_field")
+            if not key_field or "${" in key_field \
+                    or "{{-" in key_field or "{{ ." in key_field:
+                continue
+            refs = [x.split(".")[0] for x in re.findall(
+                r"\{\{\s*\.?([\w.]+)", key_field)]
+            if not refs:
+                continue
+            valid = [x for x in refs
+                     if x in assigned and x not in deleted]
+            for ref in sorted(set(refs)):
+                if ref in deleted:
+                    problem = ("上流 remap で del(." + ref
+                               + ") されており参照時点で無い")
+                    near = []
+                elif ref in assigned:
+                    continue
+                else:
+                    near = _near_assigned(ref, assigned)
+                    if not near:
+                        continue
+                    problem = ("上流 remap が代入しているのは ."
+                               + " / .".join(near) + " で、"
+                               + ref + " はその近似綴り")
+                sev = "low" if valid else "medium"
+                f.append(Finding(
+                    "V191", sev,
+                    "throttle key_field の {{ " + ref
+                    + " }} が上流に無く全イベント1バケットになる",
+                    problem + "。欠落フィールドのテンプレートは"
+                    "空文字に描画されるため、キー別に分けた"
+                    "つもりでも全体で1バケットの制限になり、"
+                    "超過分は破棄される（0.64.0 実測: "
+                    "threshold 1/60秒・level 3値の3件で "
+                    "key_field '{{ levle }}' は1件のみ配送、"
+                    "'{{ level }}' は3件配送、validate は"
+                    "両方通過）。入力ペイロード自体が同名"
+                    "フィールドを持つ場合は誤検知。",
+                    "key_field のフィールド名を上流で代入して"
+                    "いる名前"
+                    + ("（{{ " + " }} / {{ ".join(near)
+                       + " }}）" if near else "")
+                    + "に正確に合わせる。",
+                    VECTOR_THROTTLE_2030 + "（key_field）／"
+                    + OWN_MEASUREMENT_2030,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f287_f288_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known = []  # (match, key) set by earlier filters
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        known_keys = {k for kmatch, k in known
+                      if _glob_intersects(match, kmatch)}
+        if name == "modify":
+            # Condition runs before this filter's own rules
+            # (measured 19:30), so only earlier filters' keys
+            # count as known here.
+            for raw in _prop_values(c, "condition"):
+                parts = str(raw).split()
+                if len(parts) < 2:
+                    continue
+                cond_name, key = parts[0].lower(), parts[1]
+                if cond_name not in (
+                        "key_exists", "key_value_equals",
+                        "key_value_does_not_equal",
+                        "key_value_matches",
+                        "key_value_does_not_match"):
+                    continue
+                if key in known_keys or _is_placeholder(key) \
+                        or "$" in key or "[" in key:
+                    continue
+                near = _near_assigned(key, known_keys)
+                if not near:
+                    continue
+                f.append(Finding(
+                    "F287", "medium",
+                    "modify Condition の " + key
+                    + " が前段 modify の設定キーと一致しない",
+                    "前段 modify が設定しているのは "
+                    + " / ".join(near) + " で、" + key
+                    + " はその近似綴り。欠落キーへの Condition "
+                    + parts[0] + " は成立しないため、この "
+                    "modify のルールは全て不発になる（5.2.2 "
+                    "実測: Set level error 後の別フィルタで "
+                    "Condition Key_value_equals levle error は"
+                    "alert が付かず、level の対照は付いた。"
+                    "--dry-run は両方通過）。入力レコード自体が"
+                    "同名キーを持つ場合は誤検知。",
+                    "Condition のキーを前段で設定している"
+                    "キー名（" + " / ".join(near)
+                    + "）に正確に合わせる。",
+                    FLUENT_MODIFY_2030 + "（Condition）／"
+                    + OWN_MEASUREMENT_2030,
+                    FLUENT_APPLIES, c.label))
+            for raw in _prop_values(c, "rename", "hard_rename",
+                                    "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "set", "add", "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "record_modifier":
+            effective = []
+            for raw in _prop_values(c, "allowlist_key",
+                                    "whitelist_key"):
+                if _is_placeholder(raw):
+                    continue
+                value = str(raw).strip()
+                if value.startswith("[") \
+                        and value.endswith("]"):
+                    tokens = [k.strip().strip("\"'")
+                              for k in value[1:-1].split(",")]
+                elif "," in value:
+                    continue  # F069 covers the comma form
+                else:
+                    tokens = value.split()
+                for token in tokens:
+                    if token and "*" not in token \
+                            and "|" not in token \
+                            and not token.startswith("^") \
+                            and not token.endswith("$"):
+                        effective.append(token)
+            rescued = bool(_prop_values(c, "record")
+                           or _prop_values(c, "uuid_key"))
+            for key in effective:
+                if key in known_keys or _is_placeholder(key):
+                    continue
+                near = _near_assigned(key, known_keys)
+                if not near:
+                    continue
+                only = len(effective) == 1 and not rescued
+                f.append(Finding(
+                    "F288", "high" if only else "medium",
+                    "record_modifier whitelist_key の " + key
+                    + " が前段 modify の設定キーと一致しない",
+                    "前段 modify が設定しているのは "
+                    + " / ".join(near) + " で、" + key
+                    + " はその近似綴り。whitelist は完全一致の"
+                    "キーだけを残すため、残すつもりの "
+                    + " / ".join(near) + " は除去される"
+                    + ("。有効な whitelist_key がこれだけ"
+                       "なのでレコードは空になって破棄される"
+                       if only else "")
+                    + "（5.2.2 実測: Set level error 後の "
+                    "whitelist_key levle は配送0件、"
+                    "whitelist_key level は level のみ配送、"
+                    "levle と message の併記では message "
+                    "のみ配送で level は消えた。--dry-run は"
+                    "全て通過）。入力レコード自体が同名キーを"
+                    "持つ場合は誤検知。",
+                    "whitelist_key を前段で設定している"
+                    "キー名（" + " / ".join(near)
+                    + "）に正確に合わせる。",
+                    FLUENT_RECMOD_2030 + "（whitelist_key）／"
+                    + OWN_MEASUREMENT_2030,
+                    FLUENT_APPLIES, c.label))
+            for raw in _prop_values(c, "record"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -19670,6 +19924,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f278_f281_findings(comps))
     f.extend(_f282_f284_findings(comps))
     f.extend(_f285_f286_findings(comps))
+    f.extend(_f287_f288_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

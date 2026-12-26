@@ -10146,7 +10146,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 477)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 481)  # updated 19:30
 
 
 
@@ -10254,7 +10254,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 
@@ -10377,7 +10377,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10565,7 +10565,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11151,7 +11151,7 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_0930Rules(unittest.TestCase):
@@ -11266,7 +11266,7 @@ class TestSession20261226_0930Rules(unittest.TestCase):
         for rule in ("F261", "F262", "F263", "F264", "F265",
                      "F266", "F267", "V172"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_1030Rules(unittest.TestCase):
@@ -11762,7 +11762,7 @@ class TestSession20261226_1230Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F268", "V173", "V174"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_1330Rules(unittest.TestCase):
@@ -11940,7 +11940,7 @@ class TestSession20261226_1330Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F269", "F270", "V175", "V176"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_1430Rules(unittest.TestCase):
@@ -12099,7 +12099,7 @@ class TestSession20261226_1430Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F271", "F272", "V177", "V178"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_1530Rules(unittest.TestCase):
@@ -12230,7 +12230,7 @@ class TestSession20261226_1530Rules(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F273", "F274", "V179", "V180"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_1630Rules(unittest.TestCase):
@@ -12379,7 +12379,7 @@ class TestSession20261226_1630Rules(unittest.TestCase):
         for rule in ("V181", "V182", "V183",
                      "F275", "F276", "F277"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession20261226_1730Rules(unittest.TestCase):
@@ -12526,7 +12526,7 @@ class TestSession20261226_1730Rules(unittest.TestCase):
         for rule in ("V184", "V185", "F278", "F279",
                      "F280", "F281"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession1830(unittest.TestCase):
@@ -12677,7 +12677,7 @@ class TestSession1830(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V186", "V187", "F282", "F283", "F284"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
 
 
 class TestSession1930(unittest.TestCase):
@@ -12791,4 +12791,96 @@ class TestSession1930(unittest.TestCase):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("V188", "V189", "F285", "F286"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 477)
+        self.assertEqual(len(KNOWN_RULES), 481)
+
+
+class TestSession2030(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [x.severity for x in findings if x.rule == rule]
+
+    _VEC = ("sources:\n  in:\n    type: stdin\n"
+            "    decoding:\n      codec: json\n"
+            "transforms:\n  tag:\n    type: remap\n"
+            "    inputs: [in]\n"
+            "    source: |\n"
+            "      .level = \"error\"\n"
+            "      .service = .svc{extra}\n"
+            "{body}"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [{sink_in}]\n"
+            "    encoding:\n      codec: json\n")
+
+    def test_v190_dedupe_match_near_miss(self):
+        body = ("  dd:\n    type: dedupe\n"
+                "    inputs: [tag]\n"
+                "    fields:\n"
+                "      match: [servcie]\n")
+        _, findings = audit(self._VEC.format(
+            extra="", body=body, sink_in="dd"))
+        self.assertEqual(self._sev(findings, "V190"), ["high"])
+        _, findings = audit(self._VEC.format(
+            extra="", body=body.replace("servcie", "service"),
+            sink_in="dd"))
+        self.assertEqual(self._sev(findings, "V190"), [])
+        body = body.replace("[servcie]", "[service, servcie]")
+        _, findings = audit(self._VEC.format(
+            extra="", body=body, sink_in="dd"))
+        self.assertEqual(self._sev(findings, "V190"),
+                         ["medium"])
+
+    def test_v191_throttle_key_field_near_miss(self):
+        body = ("  th:\n    type: throttle\n"
+                "    inputs: [tag]\n"
+                "    threshold: 1\n"
+                "    window_secs: 60\n"
+                "    key_field: '{{ levle }}'\n")
+        _, findings = audit(self._VEC.format(
+            extra="", body=body, sink_in="th"))
+        self.assertEqual(self._sev(findings, "V191"),
+                         ["medium"])
+        _, findings = audit(self._VEC.format(
+            extra="", body=body.replace("levle", "level"),
+            sink_in="th"))
+        self.assertEqual(self._sev(findings, "V191"), [])
+
+    _FB = ("pipeline:\n  inputs:\n"
+           "    - name: dummy\n      dummy: 'log=m'\n"
+           "      tag: app.log\n  filters:\n{body}"
+           "  outputs:\n    - name: stdout\n"
+           "      match: '*'\n")
+
+    def test_f287_condition_near_miss(self):
+        body = ("    - name: modify\n      match: '*'\n"
+                "      set: 'level error'\n"
+                "    - name: modify\n      match: '*'\n"
+                "      condition: "
+                "'Key_value_equals levle error'\n"
+                "      set: 'alert yes'\n")
+        _, findings = audit(self._FB.format(body=body))
+        self.assertEqual(self._sev(findings, "F287"),
+                         ["medium"])
+        _, findings = audit(self._FB.format(
+            body=body.replace("equals levle", "equals level")))
+        self.assertEqual(self._sev(findings, "F287"), [])
+
+    def test_f288_whitelist_near_miss(self):
+        body = ("    - name: modify\n      match: '*'\n"
+                "      set: 'level error'\n"
+                "    - name: record_modifier\n"
+                "      match: '*'\n"
+                "      whitelist_key: levle\n")
+        _, findings = audit(self._FB.format(body=body))
+        self.assertEqual(self._sev(findings, "F288"), ["high"])
+        _, findings = audit(self._FB.format(
+            body=body.replace("levle", "level")))
+        self.assertEqual(self._sev(findings, "F288"), [])
+        body += "      whitelist_key: message\n"
+        _, findings = audit(self._FB.format(body=body))
+        self.assertEqual(self._sev(findings, "F288"),
+                         ["medium"])
+
+    def test_known_rules_cover_2030(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("V190", "V191", "F287", "F288"):
+            self.assertIn(rule, KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 481)

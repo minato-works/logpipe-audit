@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (475 + G001/G002)
+## Rules (479 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -617,7 +617,9 @@ V185 a contradictory route branch condition never matches and everything falls t
 V186 a log_to_metric increment_by_value field that is a near-miss spelling of the upstream-assigned field means the metric series never exists (medium; official docs + measured) /
 V187 a downstream reference to aws_ec2_metadata in underscore form (.instance_id) or to a field excluded from fields (.region) is always missing (medium/high; official docs + measured) /
 V188 a filter / route / window condition referencing a near-miss spelling of an upstream remap-assigned field, or a del()eted field, never holds (high/medium; official docs + measured) /
-V189 a reduce group_by that is a near-miss of the upstream-assigned field collapses every group into one merged event (medium; official docs + measured)
+V189 a reduce group_by that is a near-miss of the upstream-assigned field collapses every group into one merged event (medium; official docs + measured) /
+V190 a dedupe fields.match naming a near-miss of an upstream-assigned field, or a del()eted field, treats distinct events as duplicates and drops them (high/medium; official docs + measured) /
+V191 a throttle key_field template referencing a near-miss of an upstream-assigned field, or a del()eted field, renders empty and collapses every event into one bucket (medium/low; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1217,7 +1219,9 @@ F282 record_modifier Record ${field} is environment expansion and comes out empt
 F283 a multiline key_content naming a key an earlier modify renamed or removed away never merges and records pass through unmerged (medium; official docs + measured) /
 F284 otel_* attributes set with neither opentelemetry_envelope nor an opentelemetry output reach nowhere (low; official docs + measured) /
 F285 a modify Condition naming a key an earlier modify renamed or removed away never holds, so every rule in that filter is dead (medium; official docs + measured) /
-F286 a grep Regex / Exclude key that is a near-miss of a key an earlier modify sets drops everything (Regex) or excludes nothing (high/medium; official docs + measured)
+F286 a grep Regex / Exclude key that is a near-miss of a key an earlier modify sets drops everything (Regex) or excludes nothing (high/medium; official docs + measured) /
+F287 a modify Condition key that is a near-miss of a key an earlier modify sets never holds, so every rule in that filter is dead (medium; official docs + measured) /
+F288 a record_modifier whitelist_key that is a near-miss of a key an earlier modify sets removes the intended key, and alone drops the whole record (high/medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

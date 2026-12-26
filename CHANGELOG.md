@@ -10,10 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V189 and Fluent Bit rules F114-F286
+- Vector rules V066-V191 and Fluent Bit rules F114-F288
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 475 rules total, 876 tests). The
+  binaries unless noted; 479 rules total, 881 tests). The
   batches below are newest first.
+
+- V190-V191, F287-F288 (479 rules): a dedupe fields.match
+  naming a near-miss of an upstream-assigned field, or a
+  del()eted field, treats distinct events as duplicates
+  and drops them -- V190 high/medium. A throttle
+  key_field template referencing such a field renders
+  empty and collapses every event into one bucket --
+  V191 medium/low. A modify Condition key that is a
+  near-miss of a key an earlier modify sets never holds
+  -- F287 medium. A record_modifier whitelist_key that
+  is such a near-miss removes the intended key, and
+  alone drops the whole record -- F288 high/medium.
 
 - V188-V189, F285-F286 (475 rules): a filter / route /
   window condition referencing a near-miss spelling of an
