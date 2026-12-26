@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 173)]
-    + [f"F{i:03d}" for i in range(1, 268)]
+    [f"V{i:03d}" for i in range(1, 175)]
+    + [f"F{i:03d}" for i in range(1, 269)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1915,6 +1915,13 @@ def _parse_fluent_yaml(text: str):
                 current.props["_processor_signals"] = (
                     prev_sig + ";" if prev_sig else "") \
                     + proc_signal + ":" + value
+            elif proc_entry is not None and not value and key in (
+                    "conditions", "sampling_settings"):
+                # Block-form nested keys carry no scalar value;
+                # record a marker so F268 can group the condition
+                # items that follow (2026-12-26 12:30 session).
+                current.props["_processors"] += (
+                    f"|{key}=__block__")
             elif proc_entry is not None and value:
                 if proc_entry[0].lower() == "sql" \
                         and key == "query":
@@ -6448,6 +6455,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v150_v153_findings(comps))
     f.extend(_v154_v155_findings(comps))
     f.extend(_v156_v158_findings(comps))
+    f.extend(_v173_v174_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -17127,6 +17135,319 @@ def _f266_f267_findings(comps) -> list[Finding]:
     return f
 
 
+
+# --- 2026-12-26 12:30 session (F268, V173-V174) ---
+# Measured on Fluent Bit 5.2.2 / Vector 0.64.0, local only:
+# - F268: sampling tail conditions are a flat list of 7 types
+#   (status_code / latency / string_attribute /
+#   numeric_attribute / boolean_attribute / span_count /
+#   trace_state). Unknown or missing condition type, missing
+#   required keys (status_codes, threshold_ms_low/high, key,
+#   values, min/max_value, boolean value, min/max_spans),
+#   invalid enum values (status code other than UNSET/OK/
+#   ERROR, match_type other than strict/exists/regex),
+#   scalar status_codes, numeric status code values, and
+#   inverted min/max ranges all pass --dry-run but real
+#   startup exits 255. latency has no threshold_ms key
+#   (OTel spelling): threshold_ms alone leaves low/high
+#   unset and fails the same way. Empty status_codes /
+#   values arrays start cleanly but can never match.
+#   numeric min==max and match_type strict/exists are valid.
+# - V173: sample ratio=13.0 (percent spelling) validates and
+#   delivered 20/20; rate=1 / ratio=1.0 also keep everything.
+#   rate=0 / ratio=0 / both / neither are validate errors.
+# - V174: aggregate interval_ms=0 validates but runtime
+#   exits 78 (must be greater than 0); 10 and 3600000 both
+#   validate (seconds-spelling and hour-long flush delay).
+OWN_MEASUREMENT_1230 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_SAMPLE_1230 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/sample/")
+VECTOR_AGGREGATE_1230 = ("https://vector.dev/docs/reference/"
+                         "configuration/transforms/aggregate/")
+FLUENT_SAMPLING_1230 = ("https://docs.fluentbit.io/manual/"
+                        "data-pipeline/processors/sampling")
+
+_TAIL_COND_TYPES = ("status_code", "latency", "string_attribute",
+                    "numeric_attribute", "boolean_attribute",
+                    "span_count", "trace_state")
+
+
+def _tail_condition_problems(cond):
+    """cond: dict of flattened keys for one tail condition."""
+    ctype = (cond.get("type") or "").strip().strip("\"'").lower()
+    if not ctype:
+        return ["type のない条件（condition must have a "
+                "'type' key）"]
+    if ctype not in _TAIL_COND_TYPES:
+        return [f"未知の条件 type={ctype}（unknown condition "
+                "type。正規は " + " / ".join(_TAIL_COND_TYPES)
+                + " のみで、OTel の rate_limiting / composite "
+                "等は使えない）"]
+    probs = []
+    mt = (cond.get("match_type") or "").strip().strip("\"'").lower()
+    if mt and mt not in ("strict", "exists", "regex"):
+        probs.append(f"{ctype} の match_type={mt}（正規は "
+                     "strict / exists / regex のみ。exact / "
+                     "contains / gt 等は invalid match_type）")
+    if ctype == "status_code":
+        raw = (cond.get("status_codes") or "").strip()
+        if not raw:
+            probs.append("status_code に status_codes がない"
+                         "（missing 'status_codes'）")
+        elif not (raw.startswith("[") and raw.endswith("]")):
+            probs.append("status_codes が配列でない"
+                         "（status_codes must be an array）")
+        else:
+            vals = [x.strip().strip("\"'")
+                    for x in raw[1:-1].split(",") if x.strip()]
+            if not vals:
+                probs.append("status_codes が空配列で決して"
+                             "一致しない")
+            bad = [v for v in vals
+                   if v.lower() not in ("unset", "ok", "error")]
+            if bad:
+                probs.append(
+                    "status_codes の値 " + ", ".join(bad)
+                    + "（正規は UNSET / OK / ERROR のみで、"
+                    "500 や \"500\" のような HTTP ステータス"
+                    "コードは invalid status code）")
+    elif ctype == "latency":
+        low = _to_float(cond.get("threshold_ms_low"))
+        high = _to_float(cond.get("threshold_ms_high"))
+        if not ((low or 0) > 0 or (high or 0) > 0):
+            extra = ("threshold_ms は存在しないキーで無視"
+                     "される。" if cond.get("threshold_ms")
+                     else "")
+            probs.append(
+                "latency に threshold_ms_low / "
+                "threshold_ms_high のどちらも正の値で"
+                "設定されていない（either threshold_ms_low "
+                "or threshold_ms_high must be set）。" + extra)
+    elif ctype == "string_attribute":
+        if not (cond.get("key") or "").strip():
+            probs.append("string_attribute に key がない"
+                         "（missing 'key'）")
+        raw = (cond.get("values") or "").strip()
+        if mt != "exists" and not raw:
+            probs.append("string_attribute に values がない"
+                         "（missing 'values'）")
+        elif raw in ("[]", "[ ]"):
+            probs.append("string_attribute の values が空配列"
+                         "で決して一致しない")
+    elif ctype == "numeric_attribute":
+        if not (cond.get("key") or "").strip():
+            probs.append("numeric_attribute に key がない")
+        mn = _to_float(cond.get("min_value"))
+        mx = _to_float(cond.get("max_value"))
+        if cond.get("min_value") is None:
+            probs.append("numeric_attribute に min_value が"
+                         "ない（match_type: exists でも両方"
+                         "必須）")
+        if cond.get("max_value") is None:
+            probs.append("numeric_attribute に max_value が"
+                         "ない（match_type: exists でも両方"
+                         "必須）")
+        if mn is not None and mx is not None and mn > mx:
+            probs.append("numeric_attribute の min_value > "
+                         "max_value（'min_value' must be less "
+                         "than 'max_value'）")
+    elif ctype == "boolean_attribute":
+        if not (cond.get("key") or "").strip():
+            probs.append("boolean_attribute に key がない")
+        if cond.get("value") is None:
+            probs.append("boolean_attribute に value がない"
+                         "（missing boolean 'value'）")
+    elif ctype == "span_count":
+        mn = _to_float(cond.get("min_spans"))
+        mx = _to_float(cond.get("max_spans"))
+        if cond.get("min_spans") is None:
+            probs.append("span_count に min_spans がない")
+        if cond.get("max_spans") is None:
+            probs.append("span_count に max_spans がない"
+                         "（missing 'max_spans'）")
+        if mn is not None and mx is not None and mn > mx:
+            probs.append("span_count の min_spans > max_spans")
+    elif ctype == "trace_state":
+        raw = (cond.get("values") or "").strip()
+        if not raw:
+            probs.append("trace_state に values がない"
+                         "（missing 'values'。値は "
+                         "\"vendor=sampled\" 形式の文字列配列）")
+        elif raw in ("[]", "[ ]"):
+            probs.append("trace_state の values が空配列で"
+                         "決して一致しない")
+    return probs
+
+
+def _f268_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            parts = [x for x in entry.split("|") if x]
+            if not parts or parts[0].strip().lower() != "sampling":
+                continue
+            pairs = []
+            for part in parts[1:]:
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    pairs.append((k.strip().lower(), v.strip()))
+            stype = ""
+            for k, v in pairs:
+                if k == "type":
+                    stype = v.strip().strip("\"'").lower()
+                    break
+            if stype != "tail":
+                continue
+            # Group condition items after the conditions marker.
+            conds = []
+            cur = None
+            in_conds = False
+            for k, v in pairs:
+                if k == "conditions":
+                    in_conds = True
+                    continue
+                if not in_conds:
+                    continue
+                if k == "type":
+                    cur = {"type": v}
+                    conds.append(cur)
+                elif cur is None:
+                    cur = {k: v}
+                    conds.append(cur)
+                else:
+                    cur.setdefault(k, v)
+            problems = []
+            for cond in conds:
+                if any(_is_placeholder(str(x))
+                       for x in cond.values()):
+                    continue
+                problems.extend(_tail_condition_problems(cond))
+            if problems:
+                f.append(Finding(
+                    "F268", "medium",
+                    "sampling tail conditions の不正形で実起動が"
+                    "失敗する／決して一致しない"
+                    "（--dry-run は通る）",
+                    "；".join(problems)
+                    + "。5.2.2 実測ではこれらは --dry-run "
+                    "成功のまま実起動が終了コード255となり"
+                    "パイプライン全体が止まった（空配列のみ"
+                    "起動は通るが条件が決して一致しない）。"
+                    "conditions は variant property で "
+                    "--dry-run では中身が検証されない。",
+                    "条件を正規形に直す（status_codes は "
+                    "[ERROR] 形式、latency は "
+                    "threshold_ms_low/high、match_type は "
+                    "strict/exists/regex）。デプロイ前の "
+                    "--dry-run だけでは検出できないため、"
+                    "起動ログの failed to create conditions "
+                    "も監視する。",
+                    FLUENT_SAMPLING_1230 + "（conditions）／"
+                    + OWN_MEASUREMENT_1230,
+                    FLUENT_APPLIES, c.label))
+    return f
+
+
+def _v173_v174_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if c.kind == "transform" and ctype == "sample":
+            ratio = _to_float(c.get("ratio"))
+            rate = _to_float(c.get("rate"))
+            if ratio is not None and ratio > 1:
+                f.append(Finding(
+                    "V173", "medium",
+                    "sample ratio が1を超え全量保持になる"
+                    "（パーセント表記の取り違え）",
+                    f"ratio={c.get('ratio')}。ratio は保持率"
+                    "そのもの（0.13 で13%）で、13 のような"
+                    "パーセント表記は validate を通過し"
+                    "全量保持になる（0.64.0 実測: ratio=13.0 "
+                    "で20件全て配送、警告なし）。13% の"
+                    "つもりなら意図と逆に全量が下流へ流れ、"
+                    "コストと負荷が跳ねる。",
+                    "ratio を 0〜1 の保持率に直すか、rate"
+                    "（N件に1件保持）で書き直す。",
+                    VECTOR_SAMPLE_1230 + "（ratio / rate）／"
+                    + OWN_MEASUREMENT_1230,
+                    VECTOR_APPLIES, c.label))
+            elif rate == 1 or ratio == 1:
+                field = "rate" if rate == 1 else "ratio"
+                f.append(Finding(
+                    "V173", "low",
+                    "sample " + field + "=1 でサンプリングが"
+                    "無効（全量保持）",
+                    field + "=1 は保持率100%で、sample を"
+                    "置いても何も落ちない（0.64.0 実測: "
+                    "20件全て配送）。1% のつもりなら "
+                    "rate=100 / ratio=0.01 が正しく、"
+                    "全量通過に気づけない。",
+                    "意図した保持率か確認する。全量保持が"
+                    "意図通りなら sample 自体を外すか、"
+                    "抑制設定に理由を残す。",
+                    VECTOR_SAMPLE_1230 + "（ratio / rate）／"
+                    + OWN_MEASUREMENT_1230,
+                    VECTOR_APPLIES, c.label))
+        if c.kind == "transform" and ctype == "aggregate":
+            iv = _to_float(c.get("interval_ms"))
+            if iv is not None and iv == 0:
+                sev, title, detail = (
+                    "medium",
+                    "aggregate interval_ms=0 は validate を"
+                    "通るが実起動で失敗する",
+                    "interval_ms=0。validate は通過するが"
+                    "実起動は interval_ms must be greater "
+                    "than 0 で終了コード78となる"
+                    "（0.64.0 実測）。")
+            elif iv is not None and iv >= 900000:
+                sev, title, detail = (
+                    "medium",
+                    "aggregate interval_ms が15分以上で"
+                    "フラッシュが大きく遅れる",
+                    f"interval_ms={c.get('interval_ms')}"
+                    f"（約{iv / 60000:g}分）。フラッシュは "
+                    "interval_ms が唯一の契機で、その間"
+                    "メトリクスは見えず、異常終了時は"
+                    "未フラッシュ分が失われる。秒や分の"
+                    "つもりで桁を誤るとこの形になる"
+                    "（3600000=1時間も validate 通過を実測）。")
+            elif iv is not None and 300000 <= iv < 900000:
+                sev, title, detail = (
+                    "low",
+                    "aggregate interval_ms が5分以上で"
+                    "フラッシュが遅れる",
+                    f"interval_ms={c.get('interval_ms')}"
+                    f"（約{iv / 60000:g}分）。その間"
+                    "メトリクスは見えず、異常終了時は"
+                    "未フラッシュ分が失われる。")
+            elif iv is not None and 0 < iv < 1000:
+                sev, title, detail = (
+                    "low",
+                    "aggregate interval_ms が1秒未満で集約が"
+                    "ほぼ効かない",
+                    f"interval_ms={c.get('interval_ms')}。"
+                    "ミリ秒単位のため、10秒のつもりの 10 は "
+                    "10ms ごとのフラッシュになり集約が"
+                    "ほぼ効かず下流へ細切れメトリクスが"
+                    "流れる（interval_ms=10 も validate "
+                    "通過を実測）。")
+            else:
+                sev = None
+            if sev:
+                f.append(Finding(
+                    "V174", sev, title, detail,
+                    "集計窓に合わせて interval_ms を"
+                    "ミリ秒で明示する（既定10000）。"
+                    "意図通りなら抑制設定に理由を残す。",
+                    VECTOR_AGGREGATE_1230
+                    + "（interval_ms）／"
+                    + OWN_MEASUREMENT_1230,
+                    VECTOR_APPLIES, c.label))
+    return f
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -17184,6 +17505,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f261_f263_findings(comps))
     f.extend(_f264_f265_findings(comps))
     f.extend(_f266_f267_findings(comps))
+    f.extend(_f268_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

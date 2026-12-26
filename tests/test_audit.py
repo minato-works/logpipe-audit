@@ -10146,7 +10146,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 441)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 444)  # updated 19:30
 
 
 
@@ -10254,7 +10254,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 441)
+        self.assertEqual(len(KNOWN_RULES), 444)
 
 
 
@@ -10377,7 +10377,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 441)
+        self.assertEqual(len(KNOWN_RULES), 444)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10565,7 +10565,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 441)
+        self.assertEqual(len(KNOWN_RULES), 444)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11151,7 +11151,7 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 441)
+        self.assertEqual(len(KNOWN_RULES), 444)
 
 
 class TestSession20261226_0930Rules(unittest.TestCase):
@@ -11266,7 +11266,7 @@ class TestSession20261226_0930Rules(unittest.TestCase):
         for rule in ("F261", "F262", "F263", "F264", "F265",
                      "F266", "F267", "V172"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 441)
+        self.assertEqual(len(KNOWN_RULES), 444)
 
 
 class TestSession20261226_1030Rules(unittest.TestCase):
@@ -11618,3 +11618,148 @@ class TestSession20261226_1130Rules(unittest.TestCase):
             "    per_tag_limits:\n      host:\n"
             "        mode: excluded\n")))
         self.assertEqual(self._sev(findings, "V038"), [])
+
+class TestSession20261226_1230Rules(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _TAIL = ("pipeline:\n  inputs:\n    - name: dummy\n"
+             "      tag: app\n      processors:\n"
+             "        logs:\n          - name: sampling\n"
+             "            type: tail\n{body}"
+             "  outputs:\n    - name: stdout\n"
+             "      match: app\n")
+
+    def _tail(self, cond):
+        return self._TAIL.format(body=(
+            "            conditions:\n" + cond))
+
+    def test_f268_unknown_and_missing_type(self):
+        for cond in ("              - type: rate_limiting\n"
+                     "                spans_per_second: 1\n",
+                     "              - status_codes: [ERROR]\n"):
+            _, findings = audit(self._tail(cond))
+            self.assertEqual(self._sev(findings, "F268"),
+                             ["medium"], cond)
+
+    def test_f268_status_code_shapes(self):
+        for codes in ("[500]", '["500"]', "500", "[]",
+                      "[STATUS_CODE_ERROR]"):
+            _, findings = audit(self._tail(
+                "              - type: status_code\n"
+                f"                status_codes: {codes}\n"))
+            self.assertEqual(self._sev(findings, "F268"),
+                             ["medium"], codes)
+        _, findings = audit(self._tail(
+            "              - type: status_code\n"))
+        self.assertEqual(self._sev(findings, "F268"), ["medium"])
+
+    def test_f268_latency_threshold_ms_spelling(self):
+        _, findings = audit(self._tail(
+            "              - type: latency\n"
+            "                threshold_ms: 1000\n"))
+        self.assertEqual(self._sev(findings, "F268"), ["medium"])
+
+    def test_f268_attribute_shapes(self):
+        bad = (
+            "              - type: string_attribute\n"
+            "                key: level\n"
+            "                values: [error]\n"
+            "                match_type: exact\n",
+            "              - type: string_attribute\n"
+            "                values: [error]\n",
+            "              - type: numeric_attribute\n"
+            "                key: status\n"
+            "                match_type: exists\n",
+            "              - type: numeric_attribute\n"
+            "                key: status\n"
+            "                min_value: 599\n"
+            "                max_value: 400\n",
+            "              - type: boolean_attribute\n"
+            "                key: flag\n",
+            "              - type: span_count\n"
+            "                min_spans: 1\n",
+            "              - type: trace_state\n",
+        )
+        for cond in bad:
+            _, findings = audit(self._tail(cond))
+            self.assertEqual(self._sev(findings, "F268"),
+                             ["medium"], cond)
+
+    def test_f268_valid_conditions_silent(self):
+        cond = (
+            "              - type: status_code\n"
+            "                status_codes: [ERROR, ok]\n"
+            "              - type: latency\n"
+            "                threshold_ms_high: 1000\n"
+            "              - type: string_attribute\n"
+            "                key: level\n"
+            "                values: [err.*]\n"
+            "                match_type: regex\n"
+            "              - type: numeric_attribute\n"
+            "                key: status\n"
+            "                min_value: 500\n"
+            "                max_value: 500\n"
+            "                match_type: strict\n"
+            "              - type: boolean_attribute\n"
+            "                key: flag\n"
+            "                value: true\n"
+            "              - type: span_count\n"
+            "                min_spans: 1\n"
+            "                max_spans: 10\n"
+            "              - type: trace_state\n"
+            "                values: [\"vendor=sampled\"]\n")
+        _, findings = audit(self._tail(cond))
+        self.assertEqual(self._sev(findings, "F268"), [])
+
+    def test_f268_probabilistic_silent(self):
+        cfg = self._TAIL.format(body=(
+            "            sampling_settings:\n"
+            "              sampling_percentage: 10\n"))
+        cfg = cfg.replace("type: tail", "type: probabilistic")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F268"), [])
+
+    _VEC = ("[sources.in]\ntype = \"stdin\"\n"
+            "[transforms.t]\ntype = \"{ttype}\"\n"
+            "inputs = [\"in\"]\n{body}"
+            "[sinks.out]\ntype = \"console\"\n"
+            "inputs = [\"t\"]\nencoding.codec = \"json\"\n")
+
+    def test_v173_ratio_percent_medium(self):
+        _, findings = audit(self._VEC.format(
+            ttype="sample", body="ratio = 13.0\n"))
+        self.assertEqual(self._sev(findings, "V173"), ["medium"])
+
+    def test_v173_rate_or_ratio_one_low(self):
+        for body in ("rate = 1\n", "ratio = 1.0\n"):
+            _, findings = audit(self._VEC.format(
+                ttype="sample", body=body))
+            self.assertEqual(self._sev(findings, "V173"),
+                             ["low"], body)
+
+    def test_v173_normal_silent(self):
+        for body in ("rate = 100\n", "ratio = 0.13\n"):
+            _, findings = audit(self._VEC.format(
+                ttype="sample", body=body))
+            self.assertEqual(self._sev(findings, "V173"),
+                             [], body)
+
+    def test_v174_interval_extremes(self):
+        cases = (("interval_ms = 0\n", ["medium"]),
+                 ("interval_ms = 3600000\n", ["medium"]),
+                 ("interval_ms = 600000\n", ["low"]),
+                 ("interval_ms = 10\n", ["low"]),
+                 ("interval_ms = 10000\n", []),
+                 ("interval_ms = 60000\n", []))
+        for body, sev in cases:
+            _, findings = audit(self._VEC.format(
+                ttype="aggregate", body=body))
+            self.assertEqual(self._sev(findings, "V174"),
+                             sev, body)
+
+    def test_known_rules_cover_1230(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F268", "V173", "V174"):
+            self.assertIn(rule, KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 444)

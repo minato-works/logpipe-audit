@@ -10,10 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V172 and Fluent Bit rules F114-F267
+- Vector rules V066-V174 and Fluent Bit rules F114-F268
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 439 rules total, 808 tests). The
+  binaries unless noted; 442 rules total, 819 tests). The
   batches below are newest first.
+
+- F268, V173-V174 (442 rules): malformed sampling tail
+  `conditions` (unknown type, HTTP-code `status_codes`,
+  latency `threshold_ms` spelling, missing required keys,
+  bad `match_type`, inverted ranges) pass --dry-run but
+  fail real startup, and empty arrays never match -- F268
+  medium. Sample `ratio>1` (percent spelling) validates
+  and keeps everything; `rate=1` / `ratio=1` also disable
+  sampling -- V173 medium/low. Aggregate `interval_ms=0`
+  validates but fails real startup; 15+ minutes delays
+  flushing; under 1 second barely aggregates -- V174
+  medium/low.
 
 - F266-F267, V172 + F251/F056/V038 fixes (439 rules): a
   sql processor `query` that is missing or lacks the
