@@ -38,7 +38,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 from . import __version__
-from .audit import audit_files, tolerance_files
+from .audit import audit_files, expand_config_paths, tolerance_files
 from .sarif import to_sarif
 from .suppress import (SuppressionError, apply_suppressions,
                        parse_suppressions)
@@ -188,6 +188,19 @@ def main(argv=None) -> int:
     with contextlib.redirect_stdout(report):
         _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt)
     if args.output:
+        # Refuse to overwrite an input config or the suppression
+        # config with the report: that destroys the audited file
+        # (and the next run audits the report instead).
+        out_resolved = Path(args.output).resolve()
+        protected = [p.resolve() for p in
+                     expand_config_paths(args.config)[0]]
+        if config_path is not None:
+            protected.append(Path(config_path).resolve())
+        if out_resolved in protected:
+            print(f"logpipe-audit: 出力エラー: --output が監査対象または"
+                  "抑制設定と同じパスを指しているため上書きしない: "
+                  f"{args.output}", file=sys.stderr)
+            return 2
         try:
             Path(args.output).write_text(report.getvalue(),
                                          encoding="utf-8")

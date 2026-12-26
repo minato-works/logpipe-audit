@@ -10,6 +10,22 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Merged-config false passes fixed: the same Vector component
+  name defined in two files now reports G002 high (measured:
+  Vector 0.64.0 `validate` rejects duplicate sink/source/
+  transform ids and same-name-across-kinds, exit 78), where each
+  file alone could look clean. A source-only file in a multi-file
+  audit (split `sources.toml` + `sinks.toml`) now contributes its
+  sources to the merged topology and duplicate detection instead
+  of being dropped. A hidden config file in an audited directory
+  (`.hidden.toml`, which Vector `--config-dir` does load —
+  measured) is now audited when its content is recognisably a
+  Vector / Fluent Bit config, while hidden non-configs
+  (`.github/`, `.pre-commit-config.yaml`) stay skipped.
+  `--output` now refuses (exit 2) to overwrite an input config
+  or the suppression config instead of replacing it with the
+  report.
+
 - A UTF-8 BOM no longer swallows the first component: configs
   saved by Windows editors / PowerShell start with a BOM that
   glued itself to the first section header, so a BOM'd Vector

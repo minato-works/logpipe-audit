@@ -845,7 +845,8 @@ def _flatten(obj, prefix="") -> dict:
     return props
 
 
-def _vector_components_from_mapping(data: dict):
+def _vector_components_from_mapping(data: dict,
+                                    allow_source_only: bool = False):
     """Shared by TOML / JSON. Returns (components, global_ack) or None."""
     if not isinstance(data, dict):
         return None
@@ -858,7 +859,8 @@ def _vector_components_from_mapping(data: dict):
             for name, body in table.items():
                 comps.append(Component(kind, f"{section}.{name}",
                                        _flatten(body if isinstance(body, dict) else {})))
-    if not any(c.kind in ("sink", "transform") for c in comps):
+    if not comps or (not allow_source_only and not any(
+            c.kind in ("sink", "transform") for c in comps)):
         return None
     api = data.get("api")
     if isinstance(api, dict):
@@ -921,7 +923,8 @@ def _parse_flow_buffer_list(value: str):
     return stages or None
 
 
-def _vector_components_fallback(text: str):
+def _vector_components_fallback(text: str,
+                                allow_source_only: bool = False):
     """Section-split TOML-ish / YAML-ish Vector config when tomllib cannot
     be used (invalid TOML, placeholders, YAML). Returns (comps, global_ack)
     or None."""
@@ -1385,7 +1388,8 @@ def _vector_components_fallback(text: str):
             target = f"{base}.{rel}" if base else rel
             comp.props.setdefault(target, v)  # explicit keys win
     result = list(comps.values())
-    if not any(c.kind in ("sink", "transform") for c in result):
+    if not result or (not allow_source_only and not any(
+            c.kind in ("sink", "transform") for c in result)):
         return None
     return result, global_ack, global_ack_bool
 
@@ -1409,27 +1413,30 @@ def _dedented_variants(text: str):
         yield "\n".join(lines)
 
 
-def _parse_vector(text: str):
+def _parse_vector(text: str, allow_source_only: bool = False):
     stripped = text.lstrip()
     if stripped.startswith("{"):
         try:
-            parsed = _vector_components_from_mapping(json.loads(text))
+            parsed = _vector_components_from_mapping(
+                json.loads(text), allow_source_only)
             if parsed:
                 return parsed
         except (ValueError, TypeError):
             pass
     if tomllib is not None:
         try:
-            parsed = _vector_components_from_mapping(tomllib.loads(text))
+            parsed = _vector_components_from_mapping(
+                tomllib.loads(text), allow_source_only)
             if parsed:
                 return parsed
         except Exception:
             pass  # YAML or placeholder-laden TOML: use the fallback parser
-    parsed = _vector_components_fallback(text)
+    parsed = _vector_components_fallback(text, allow_source_only)
     if parsed:
         return parsed
     for variant in _dedented_variants(text):
-        parsed = _vector_components_fallback(variant)
+        parsed = _vector_components_fallback(variant,
+                                             allow_source_only)
         if parsed:
             return parsed
     return None
@@ -25600,10 +25607,11 @@ def _vector_globals(text: str):
     return ack, ack_bool
 
 
-def _parse_vector_file(path: Path, text: str):
+def _parse_vector_file(path: Path, text: str,
+                       allow_source_only: bool = False):
     """Parse one Vector file, including --config-dir namespaced files
     (sinks/<id>.yaml whose body is the component itself)."""
-    parsed = _parse_vector(text)
+    parsed = _parse_vector(text, allow_source_only)
     if parsed:
         return parsed
     section = path.parent.name
@@ -25618,7 +25626,8 @@ def _parse_vector_file(path: Path, text: str):
             body = json.loads(text)
         except ValueError:
             return None
-        return _vector_components_from_mapping({section: {name: body}})
+        return _vector_components_from_mapping(
+            {section: {name: body}}, allow_source_only)
     indented = "\n".join("    " + ln if ln.strip() else ln
                            for ln in text.splitlines())
     return _parse_vector(f"{section}:\n  {name}:\n" + indented)
@@ -25647,7 +25656,19 @@ def expand_config_paths(paths):
                     rel_parts = p.parts
                 if any(part.startswith(".") and part not in (".", "..")
                        for part in rel_parts):
-                    continue
+                    # Hidden entries are skipped in a repo scan
+                    # (.github/, suppression config), but Vector
+                    # --config-dir does load .hidden.toml
+                    # (measured 2026-12-27, 0.64.0), so a hidden
+                    # file that is recognisably a Vector / Fluent
+                    # Bit config must not pass unaudited.
+                    try:
+                        hidden_text = p.read_text(
+                            encoding="utf-8-sig", errors="replace")
+                    except OSError:
+                        continue
+                    if detect_kind(hidden_text) == "unknown":
+                        continue
                 found.append(p)
             if not found:
                 problems.append("ディレクトリに設定ファイルがない: "
@@ -25765,13 +25786,45 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
     if kind == "vector":
         multi = len(files) > 1
         comps, global_ack, global_ack_bool = [], False, False
+        seen_components = {}
         for path, text in zip(files, texts):
             parsed = _parse_vector_file(path, text)
+            if not parsed and multi:
+                # A source-only file (split sources.toml +
+                # sinks.toml) parses to None on its own; in a
+                # merged audit its sources still belong to the
+                # topology and to duplicate-id detection.
+                parsed = _parse_vector_file(
+                    path, text, allow_source_only=True)
             if parsed:
                 file_comps, ack, ack_bool = parsed
                 global_ack = global_ack or ack
                 global_ack_bool = global_ack_bool or ack_bool
                 for c in file_comps:
+                    # Same component name defined in two files:
+                    # Vector refuses the merged config (measured
+                    # 2026-12-27, 0.64.0 validate exit 78:
+                    # duplicate sink/source/transform id, and
+                    # same name across kinds). Each file alone
+                    # can look clean, so without this the audit
+                    # passes a config that does not start.
+                    comp_name = c.label.split(".", 1)[-1]
+                    if c.kind in ("source", "transform", "sink"):
+                        prev = seen_components.get(comp_name)
+                        if prev is not None and prev[0] != str(path):
+                            findings.append(_g002(
+                                "コンポーネント名がファイル跨ぎで重複"
+                                "（Vector が読み込み拒否）",
+                                comp_name + " が " + prev[1] + " と "
+                                + path.name + " の両方に定義されて"
+                                "いる。Vector 0.64.0 の validate は"
+                                " duplicate id として読み込みを拒否"
+                                "する（実測、終了コード78）ため、"
+                                "この設定はそのままでは起動しない。",
+                                "重複した定義を1つに統合するか、"
+                                "名前を分けてから再監査する。",
+                                c.label))
+                        seen_components.setdefault(comp_name, (str(path), path.name))
                     if multi:
                         c.label = path.name + ": " + c.label
                     comps.append(c)

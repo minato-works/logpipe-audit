@@ -5,6 +5,7 @@ is what CI integration depends on, so it is pinned here separately
 from the rule tests in test_audit.py.
 """
 import contextlib
+import pathlib
 import io
 import subprocess
 import sys
@@ -250,6 +251,92 @@ class DiscoverabilityDocsTest(unittest.TestCase):
         sec = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
         self.assertIn("never sends your", sec)
         self.assertIn("redact", sec.lower())
+
+
+
+class TestMergedConfigIntegrity(unittest.TestCase):
+    """2026-12-27: merged-config false passes measured against
+    Vector 0.64.0 (duplicate id validate exit 78; --config-dir loads
+    .hidden.toml) and the --output overwrite of an input file."""
+
+    SAFE_SINK = ('[sinks.out]\ntype = "http"\ninputs = ["in"]\n'
+                 'uri = "https://example.com"\n'
+                 'encoding.codec = "json"\n'
+                 'acknowledgements.enabled = true\n'
+                 'buffer.type = "disk"\nbuffer.max_size = 268435488\n')
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, name, body):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        return str(path)
+
+    def test_duplicate_sink_across_files_is_g002(self):
+        a = self.write("a.toml", '[sources.in]\ntype = "stdin"\n'
+                       + self.SAFE_SINK)
+        b = self.write("b.toml", self.SAFE_SINK)
+        code, out, _ = run_cli(["audit", a, b, "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("G002", out)
+
+    def test_duplicate_source_only_file_is_g002(self):
+        src = self.write("sources.toml", '[sources.in]\ntype = "stdin"\n')
+        sink = self.write("sinks.toml", self.SAFE_SINK)
+        dup = self.write("dup.toml", '[sources.in]\ntype = "stdin"\n')
+        code, out, _ = run_cli(["audit", src, sink, dup, "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("G002", out)
+
+    def test_split_source_and_sink_files_no_g002(self):
+        src = self.write("sources.toml", '[sources.in]\ntype = "stdin"\n')
+        sink = self.write("sinks.toml", self.SAFE_SINK)
+        code, out, _ = run_cli(["audit", src, sink, "--no-config"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("G002", out)
+
+    def test_hidden_config_in_directory_is_audited(self):
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self.write(".hidden.toml",
+                   '[sinks.x]\ntype = "http"\ninputs = ["in"]\n'
+                   'uri = "https://example.com"\n'
+                   'encoding.codec = "json"\n')
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("sinks.x", out)
+
+    def test_hidden_non_config_in_directory_still_skipped(self):
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self.write(".pre-commit-config.yaml",
+                   "repos:\n  - repo: https://example.com\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("G002", out)
+
+    def test_output_refuses_to_overwrite_input_or_suppression(self):
+        cfg = self.write("cfg.toml", '[sources.in]\ntype = "stdin"\n'
+                         + self.SAFE_SINK)
+        before = pathlib.Path(cfg).read_text(encoding="utf-8")
+        code, _, err = run_cli(
+            ["audit", cfg, "--no-config", "--output", cfg])
+        self.assertEqual(code, 2)
+        self.assertEqual(pathlib.Path(cfg).read_text(encoding="utf-8"),
+                         before)
+        sup = self.write("sup.yaml", "suppressions: []\n")
+        code, _, err = run_cli(
+            ["audit", cfg, "--config", sup, "--output", sup])
+        self.assertEqual(code, 2)
+        self.assertEqual(pathlib.Path(sup).read_text(encoding="utf-8"),
+                         "suppressions: []\n")
 
 
 if __name__ == "__main__":
