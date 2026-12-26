@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 188)]
-    + [f"F{i:03d}" for i in range(1, 285)]
+    [f"V{i:03d}" for i in range(1, 190)]
+    + [f"F{i:03d}" for i in range(1, 287)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6478,6 +6478,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v181_v183_findings(comps))
     f.extend(_v184_v185_findings(comps))
     f.extend(_v186_v187_findings(comps))
+    f.extend(_v188_v189_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -19285,6 +19286,325 @@ def _f282_f284_findings(comps) -> list[Finding]:
     return f
 
 
+# Measured 2026-12-26 (19:30 session).
+# Vector 0.64.0, stdin json -> remap (.level = "error") -> filter
+# condition '.levle == "error"': validate passes, delivered 0/1;
+# the correct spelling delivered 1/1. The same typo in a route
+# branch sent the event to _unmatched (branch sink 0, unmatched 1;
+# correct spelling branch 1, unmatched 0), and in a window
+# flush_when delivered 0/1 (correct spelling 1/1). A filter
+# condition on a field the upstream remap del()eted also delivered
+# 0/1. reduce group_by [servcie] with .service assigned upstream
+# merged two services into one event (message "m1 m2",
+# service=a); group_by [service] delivered two separate events.
+# Fluent Bit 5.2.2, dummy input: modify Rename level lvl in one
+# filter, then a second modify filter with Condition
+# Key_value_equals level error never fired (no alert field;
+# Key_value_equals lvl fired). Within a single modify filter the
+# Condition is evaluated before the rules, so Rename + Condition
+# on the old key in the same filter DID fire -- F285 therefore
+# only fires across filters. modify Set level error followed by
+# grep Regex levle error delivered 0/1 (Regex level: 1/1), and
+# grep Exclude levle error let the error record through (1/1)
+# where Exclude level dropped it (0/1). --dry-run passes all.
+OWN_MEASUREMENT_1930 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_FILTER_1930 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/filter/")
+VECTOR_ROUTE_1930 = ("https://vector.dev/docs/reference/"
+                     "configuration/transforms/route/")
+VECTOR_WINDOW_1930 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/window/")
+VECTOR_REDUCE_1930 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/reduce/")
+FLUENT_MODIFY_1930 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/modify")
+FLUENT_GREP_1930 = ("https://docs.fluentbit.io/manual/"
+                    "data-pipeline/filters/grep")
+
+
+def _near_assigned(field, assigned):
+    return [a for a in sorted(assigned)
+            if a != field and (a.lower() == field.lower()
+                               or a.replace("_", "")
+                               == field.replace("_", "")
+                               or _edit_distance(a, field) <= 2)]
+
+
+def _remap_assigned_deleted(comps):
+    assigned, deleted = set(), set()
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype != "remap":
+            continue
+        body = str(c.get("source") or "")
+        assigned.update(re.findall(
+            r"\.([A-Za-z_][\w]*)\s*=(?!=)", body))
+        deleted.update(re.findall(
+            r"del\(\.([A-Za-z_][\w]*)\)", body))
+    return assigned, deleted
+
+
+def _v188_v189_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned and not deleted:
+        return f
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        # (where, condition text, severity, source url)
+        conds = []
+        if ctype == "filter":
+            cond = c.get("condition.source") or c.get("condition")
+            if cond:
+                conds.append(("filter condition", str(cond),
+                              "high", VECTOR_FILTER_1930))
+        elif ctype == "route":
+            reroute = (c.get("reroute_unmatched") or "true") \
+                .strip().strip("\"'").lower()
+            for key, val in c.props.items():
+                if key.startswith("route.") and \
+                        "." not in key[6:]:
+                    conds.append(
+                        ("route 分岐 " + key[6:] + " の条件",
+                         str(val),
+                         "high" if reroute == "false"
+                         else "medium", VECTOR_ROUTE_1930))
+        elif ctype == "window":
+            for key in ("flush_when", "forward_when"):
+                val = c.get(key) or c.get(key + ".source")
+                if val:
+                    conds.append(("window " + key, str(val),
+                                  "high" if key == "flush_when"
+                                  else "medium",
+                                  VECTOR_WINDOW_1930))
+        for where, cond, sev, url in conds:
+            if _is_placeholder(cond):
+                continue
+            refs = set(re.findall(
+                r"\.([A-Za-z_][\w]*)", cond))
+            for ref in sorted(refs):
+                if ref in deleted:
+                    problem = ("上流 remap で del(." + ref
+                               + ") されており参照時点で無い")
+                    near = []
+                elif ref in assigned:
+                    continue
+                else:
+                    near = _near_assigned(ref, assigned)
+                    if not near:
+                        continue
+                    problem = ("上流 remap が代入しているのは ."
+                               + " / .".join(near) + " で、."
+                               + ref + " はその近似綴り")
+                use_sev = sev
+                if "||" in cond and sev == "high":
+                    use_sev = "medium"
+                f.append(Finding(
+                    "V188", use_sev,
+                    where + " の ." + ref
+                    + " が上流に無く条件が成立しない",
+                    problem + "。欠落フィールドとの比較は"
+                    "常に不成立になるため、この条件は"
+                    "（|| の他項が無い限り）決して真に"
+                    "ならない（0.64.0 実測: filter "
+                    ".levle == \"error\" は validate 通過で"
+                    "配送0件、正しい .level は配送。route "
+                    "分岐の同じ誤りは全て _unmatched 落ち、"
+                    "window flush_when の同じ誤りは保持分が"
+                    "一切出ない。del 済みフィールド参照も"
+                    "配送0件）。入力ペイロード自体が同名"
+                    "フィールドを持つ場合は誤検知。",
+                    "参照を上流で代入しているフィールド名"
+                    + ("（." + " / .".join(near) + "）"
+                       if near else "")
+                    + "に正確に合わせる。",
+                    url + "（condition）／"
+                    + OWN_MEASUREMENT_1930,
+                    VECTOR_APPLIES, c.label))
+        if ctype == "reduce":
+            fields = _parse_field_list(c.get("group_by"))
+            if not fields:
+                continue
+            for raw in fields:
+                field = raw.strip().lstrip(".")
+                if not field or _is_placeholder(field):
+                    continue
+                if field in deleted:
+                    problem = ("上流 remap で del(." + field
+                               + ") されており参照時点で無い")
+                    near = []
+                elif field in assigned:
+                    continue
+                else:
+                    near = _near_assigned(field, assigned)
+                    if not near:
+                        continue
+                    problem = ("上流 remap が代入しているのは ."
+                               + " / .".join(near) + " で、"
+                               + field + " はその近似綴り")
+                f.append(Finding(
+                    "V189", "medium",
+                    "reduce group_by の " + field
+                    + " が上流に無く全グループが1つに潰れる",
+                    problem + "。group_by キーが全イベントで"
+                    "欠落すると「欠落同士＝同一グループ」と"
+                    "なり、別サービス・別テナントのイベント"
+                    "が1件にマージされる（0.64.0 実測: "
+                    "group_by [servcie] は2サービス分を"
+                    "message=\"m1 m2\" の1件に統合、"
+                    "[service] の対照は2件別々に配送、"
+                    "validate は両方通過）。件数は減るが"
+                    "エラーは出ないため、集計の崩壊に"
+                    "気づきにくい。入力ペイロード自体が"
+                    "同名フィールドを持つ場合は誤検知。",
+                    "group_by を上流で代入している"
+                    "フィールド名"
+                    + ("（" + " / ".join(near) + "）"
+                       if near else "")
+                    + "に正確に合わせる。",
+                    VECTOR_REDUCE_1930 + "（group_by）／"
+                    + OWN_MEASUREMENT_1930,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f285_f286_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    gone = []   # (match, key, new_key_or_None) from earlier filters
+    known = []  # (match, key) set by earlier modify filters
+    for c in comps:
+        if c.kind != "filter":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        if name == "modify":
+            # Condition is evaluated before this filter's own
+            # rules (measured), so only earlier filters' renames
+            # can kill it.
+            for raw in _prop_values(c, "condition"):
+                parts = str(raw).split()
+                if len(parts) < 2:
+                    continue
+                cond_name, key = parts[0].lower(), parts[1]
+                if cond_name not in (
+                        "key_exists", "key_value_equals",
+                        "key_value_does_not_equal",
+                        "key_value_matches",
+                        "key_value_does_not_match"):
+                    continue
+                for gmatch, gkey, new_key in gone:
+                    if gkey == key and _glob_intersects(
+                            match, gmatch):
+                        f.append(Finding(
+                            "F285", "medium",
+                            "modify Condition の " + key
+                            + " は前段 modify で"
+                            + ("rename 済み" if new_key
+                               else "remove 済み")
+                            + "で条件が成立しない",
+                            "前段 modify が " + key + " を"
+                            + (new_key + " に rename"
+                               if new_key else "remove")
+                            + " しているため、Condition "
+                            + parts[0] + " " + key
+                            + " は決して成立せず、この "
+                            "modify のルールは全て不発になる"
+                            "（5.2.2 実測: Rename level lvl "
+                            "後の別フィルタで Condition "
+                            "Key_value_equals level error は"
+                            "alert が付かず、lvl の対照は"
+                            "付いた。--dry-run は両方通過。"
+                            "同一フィルタ内では Condition が"
+                            "ルールより先に評価されるため"
+                            "この形は対象外）。",
+                            "Condition のキーを rename 後の"
+                            "キー名"
+                            + ("（" + new_key + "）"
+                               if new_key else "")
+                            + "に合わせるか、条件付き "
+                            "modify を rename より前に置く。",
+                            FLUENT_MODIFY_1930
+                            + "（Condition）／"
+                            + OWN_MEASUREMENT_1930,
+                            FLUENT_APPLIES, c.label))
+                        break
+            for raw in _prop_values(c, "rename",
+                                    "hard_rename"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    gone.append((match, parts[0], parts[1]))
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "remove"):
+                for key in str(raw).split():
+                    gone.append((match, key, None))
+            for raw in _prop_values(c, "set", "add",
+                                    "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+                    gone = [g for g in gone
+                            if g[1] != parts[0]]
+            for raw in _prop_values(c, "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+                    gone = [g for g in gone
+                            if g[1] != parts[1]]
+        elif name == "grep":
+            known_keys = {k for kmatch, k in known
+                          if _glob_intersects(match, kmatch)}
+            if not known_keys:
+                continue
+            for kind_key, sev, effect in (
+                    ("regex", "high",
+                     "Regex は欠落キーでは不一致となり"
+                     "全レコードが破棄される"),
+                    ("exclude", "medium",
+                     "Exclude は欠落キーでは不一致となり"
+                     "除外が効かず全レコードが素通しする")):
+                for raw in _prop_values(c, kind_key):
+                    parts = str(raw).split(None, 1)
+                    if not parts:
+                        continue
+                    key = parts[0]
+                    if key in known_keys or \
+                            _is_placeholder(key) or \
+                            "$" in key or "[" in key:
+                        continue
+                    near = _near_assigned(key, known_keys)
+                    if not near:
+                        continue
+                    f.append(Finding(
+                        "F286", sev,
+                        "grep " + kind_key.capitalize()
+                        + " のキー " + key
+                        + " が前段 modify の設定キーと"
+                        "一致しない",
+                        "前段 modify が設定しているのは "
+                        + " / ".join(near) + " で、" + key
+                        + " はその近似綴り。" + effect
+                        + "（5.2.2 実測: Set level error "
+                        "後の Regex levle error は配送0件、"
+                        "Regex level は配送。Exclude levle "
+                        "error は error レコードが素通しし、"
+                        "Exclude level は破棄。--dry-run は"
+                        "全て通過）。入力レコード自体が"
+                        "同名キーを持つ場合は誤検知。",
+                        "grep のキーを前段で設定している"
+                        "キー名（" + " / ".join(near)
+                        + "）に正確に合わせる。",
+                        FLUENT_GREP_1930 + "（Regex / "
+                        "Exclude）／" + OWN_MEASUREMENT_1930,
+                        FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -19349,6 +19669,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f275_f277_findings(comps))
     f.extend(_f278_f281_findings(comps))
     f.extend(_f282_f284_findings(comps))
+    f.extend(_f285_f286_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

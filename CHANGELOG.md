@@ -10,10 +10,21 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V187 and Fluent Bit rules F114-F284
+- Vector rules V066-V189 and Fluent Bit rules F114-F286
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 471 rules total, 871 tests). The
+  binaries unless noted; 475 rules total, 876 tests). The
   batches below are newest first.
+
+- V188-V189, F285-F286 (475 rules): a filter / route /
+  window condition referencing a near-miss spelling of an
+  upstream remap-assigned field, or a del()eted field,
+  never holds -- V188 high/medium. A reduce group_by
+  near-miss collapses every group into one merged event
+  -- V189 medium. A modify Condition naming a key an
+  earlier modify renamed or removed away never holds
+  -- F285 medium. A grep Regex / Exclude key that is a
+  near-miss of a key an earlier modify sets drops
+  everything or excludes nothing -- F286 high/medium.
 
 - V186-V187, F282-F284 (471 rules): a log_to_metric
   increment_by_value field that is a near-miss of the
