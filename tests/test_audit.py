@@ -10144,7 +10144,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 433)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 436)  # updated 19:30
 
 
 
@@ -10252,7 +10252,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 433)
+        self.assertEqual(len(KNOWN_RULES), 436)
 
 
 
@@ -10375,7 +10375,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 433)
+        self.assertEqual(len(KNOWN_RULES), 436)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10563,7 +10563,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 433)
+        self.assertEqual(len(KNOWN_RULES), 436)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11149,4 +11149,118 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 433)
+        self.assertEqual(len(KNOWN_RULES), 436)
+
+
+class TestSession20261226_0930Rules(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _PIPE = ("pipeline:\n"
+             "  inputs:\n    - name: dummy\n      tag: app\n{inp}"
+             "  outputs:\n    - name: stdout\n"
+             "      match: '*'\n")
+
+    def test_f261_unreferenced_defaults_anchor_high(self):
+        cfg = ("service:\n  flush: 1\n"
+               "defaults:\n  durable: &durable\n"
+               "    storage.type: filesystem\n"
+               + self._PIPE.format(inp=""))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F261"), ["high"])
+
+    def test_f261_referenced_defaults_anchor_silent(self):
+        cfg = ("service:\n  flush: 1\n  storage.path: /tmp/s\n"
+               "defaults:\n  durable: &durable\n"
+               "    storage.type: filesystem\n"
+               "pipeline:\n"
+               "  inputs:\n    - name: dummy\n"
+               "      <<: *durable\n      tag: app\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: '*'\n")
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F261"), [])
+
+    def test_f261_scalar_anchor_medium(self):
+        cfg = ("defaults:\n  limit: &limit 10M\n"
+               + self._PIPE.format(inp=""))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F261"), ["medium"])
+
+    def test_f261_generic_anchor_medium(self):
+        cfg = ("defaults:\n  common: &common\n"
+               "    mem_buf_limit: 10M\n"
+               + self._PIPE.format(inp=""))
+        _, findings = audit(cfg)
+        self.assertEqual(self._sev(findings, "F261"), ["medium"])
+
+    _MS = ("pipeline:\n"
+           "  inputs:\n    - name: node_exporter_metrics\n"
+           "      tag: metrics\n"
+           "      processors:\n        metrics:\n"
+           "          - name: metrics_selector\n"
+           "            action: {action}\n"
+           "{extra}"
+           "            metric_name: /^node_cpu.*/\n"
+           "  outputs:\n    - name: stdout\n"
+           "      match: metrics\n")
+
+    def test_f262_action_typo_high(self):
+        _, findings = audit(self._MS.format(action="includ", extra=""))
+        self.assertEqual(self._sev(findings, "F262"), ["high"])
+
+    def test_f262_operation_type_typo_high(self):
+        _, findings = audit(self._MS.format(
+            action="include",
+            extra="            operation_type: regex_match\n"))
+        self.assertEqual(self._sev(findings, "F262"), ["high"])
+
+    def test_f262_valid_values_silent(self):
+        for action, extra in (
+                ("include", ""),
+                ("Exclude", ""),
+                ("INCLUDE",
+                 "            operation_type: prefix_match\n"),
+                ("exclude",
+                 "            operation_type: SubString\n")):
+            _, findings = audit(self._MS.format(
+                action=action, extra=extra))
+            self.assertEqual(self._sev(findings, "F262"), [],
+                             (action, extra))
+
+    def test_f262_placeholder_silent(self):
+        _, findings = audit(self._MS.format(
+            action="${ACTION}", extra=""))
+        self.assertEqual(self._sev(findings, "F262"), [])
+
+    _MEMRB = ("pipeline:\n"
+              "  inputs:\n    - name: dummy\n      tag: app\n"
+              "      storage.type: memrb\n{inp}"
+              "  outputs:\n    - name: http\n"
+              "      match: {match}\n"
+              "      host: example.com\n"
+              "      retry_limit: {retry}\n")
+
+    def test_f263_memrb_unlimited_retry_high(self):
+        _, findings = audit(self._MEMRB.format(
+            inp="", match="app", retry="false"))
+        self.assertEqual(self._sev(findings, "F263"), ["high"])
+        # memrb has its own ring size: no F002 pause wording.
+        self.assertEqual(self._sev(findings, "F002"), [])
+
+    def test_f263_finite_retry_silent(self):
+        _, findings = audit(self._MEMRB.format(
+            inp="      mem_buf_limit: 10M\n",
+            match="app", retry="5"))
+        self.assertEqual(self._sev(findings, "F263"), [])
+
+    def test_f263_unrouted_output_silent(self):
+        _, findings = audit(self._MEMRB.format(
+            inp="", match="other", retry="no_limits"))
+        self.assertEqual(self._sev(findings, "F263"), [])
+
+    def test_known_rules_cover_f263(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        for rule in ("F261", "F262", "F263"):
+            self.assertIn(rule, KNOWN_RULES)
+        self.assertEqual(len(KNOWN_RULES), 436)

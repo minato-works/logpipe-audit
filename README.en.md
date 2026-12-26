@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (431 + G001/G002)
+## Rules (434 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -1174,6 +1174,9 @@ F257 stream-emitted tag with no matching OUTPUT (tag-less stream emits under the
 F258 unlimited Retry_Limit + memory input + Mem_Buf_Limit pauses the input for the whole outage (medium; official docs + measured) /
 F259 near-miss SERVICE keys (flush_interval / grace_period etc.) are unknown properties and ignored (low/medium; official docs + measured) /
 F260 unknown YAML top-level section (typo such as servce:) is warned about and ignored (medium for near-miss names, low otherwise; list/scalar/empty/nested values and unknown pipeline components abort the load and are G002; YAML stream_processor: tasks are parsed so stream-consumed tags are not false F011 and emitted tags get F257; official docs + measured)
+F261 a defaults: anchor referenced nowhere is never applied (high when it carries durability keys such as storage.type, medium otherwise; defaults: is not auto-applied and typos inside an unreferenced anchor pass unchecked; references across includes are tracked; official docs + measured) /
+F262 metrics_selector action / operation_type value typos (includ, regex_match) pass --dry-run but kill the whole input at runtime (high; valid values are include/exclude and prefix/substring; official docs + measured) /
+F263 memrb input + unlimited retry silently overwrites the ring buffer (high; default ring ~9.8K, dropped_records stays 0 and no drop metric appears in the metrics API; mirror image of F258; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

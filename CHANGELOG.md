@@ -10,10 +10,30 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V171 and Fluent Bit rules F114-F260
+- Vector rules V066-V171 and Fluent Bit rules F114-F263
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 431 rules total, 770 tests). The
+  binaries unless noted; 434 rules total, 782 tests). The
   batches below are newest first.
+
+- F261-F263 (434 rules): a YAML `defaults:` anchor that
+  nothing merges is never applied (measured: storage.type
+  filesystem inside an unreferenced anchor passed --dry-run
+  with no warning and created no storage directory, while
+  the merged form did; bogus keys inside it also pass
+  unchecked) -- F261, high with durability keys, medium
+  otherwise, references across includes tracked.
+  metrics_selector `action: includ` and
+  `operation_type: regex_match` pass --dry-run but fail
+  processor initialisation at runtime and kill the whole
+  input -- F262 high (valid: include/exclude,
+  prefix/substring, case-insensitive). A memrb input routed
+  to an unlimited-retry output silently overwrites its ring
+  during an outage (measured: 2000 records / 1.84MB in,
+  one 1.8K chunk retained, dropped_records 0, no drop
+  metric in the metrics API; default ring ~9.8K) -- F263
+  high, the mirror image of F258. F002 no longer fires on
+  memrb inputs (own ring size, no pause), and F006 no
+  longer claims drop metrics are watchable.
 
 - F260 + YAML structure (431 rules): top-level YAML
   `stream_processor:` tasks (name/exec) are now parsed as

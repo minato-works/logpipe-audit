@@ -282,7 +282,7 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
     [f"V{i:03d}" for i in range(1, 172)]
-    + [f"F{i:03d}" for i in range(1, 261)]
+    + [f"F{i:03d}" for i in range(1, 264)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1570,6 +1570,8 @@ def _parse_fluent_yaml(text: str):
     # (streams/input/customs/foo) also aborts; its items must not
     # be parsed as phantom inputs/outputs.
     in_pipeline = False
+    in_defaults = False
+    defaults_anchors: list = []  # anchor names defined under defaults:
     pipeline_child_indent = None
     unknown_top = None  # [name, shape|None, first_child_indent|None]
     unknown_comps = []
@@ -1643,6 +1645,7 @@ def _parse_fluent_yaml(text: str):
             in_service = bool(m and m.group(1) == "service")
             in_env = bool(m and m.group(1) == "env")
             in_pipeline = bool(m and m.group(1) == "pipeline")
+            in_defaults = bool(m and m.group(1) == "defaults")
             pipeline_child_indent = None
             section = m.group(1) if m and m.group(1) in (
                 "inputs", "outputs", "filters",
@@ -1674,10 +1677,20 @@ def _parse_fluent_yaml(text: str):
             rest = _strip_yaml_comment(m.group(3)).strip()
             if rest.startswith("{"):
                 anchors[m.group(2)] = _parse_inline_table(rest)
+                if in_defaults and m.group(2) not in defaults_anchors:
+                    defaults_anchors.append(m.group(2))
                 continue
             if not rest:
                 anchors[m.group(2)] = {}
                 capture = [m.group(2), indent, None]
+                if in_defaults and m.group(2) not in defaults_anchors:
+                    defaults_anchors.append(m.group(2))
+                continue
+            if in_defaults:
+                # Scalar anchor under defaults: (`limit: &limit 10M`).
+                scalar_anchors[m.group(2)] = _strip_quotes(rest)
+                if m.group(2) not in defaults_anchors:
+                    defaults_anchors.append(m.group(2))
                 continue
             # `key: &name scalar` falls through as a scalar anchor.
 
@@ -1940,6 +1953,19 @@ def _parse_fluent_yaml(text: str):
                 service_props[k] = _sub(service_props[k])
     flush_unknown_top()
     comps.extend(unknown_comps)
+    # F261: anchors defined under defaults: plus every `*name`
+    # reference in this file, so the rule can tell an unreferenced
+    # defaults anchor from one merged in an included file (anchors
+    # cross includes since 5.2.1, measured 2026-12-26).
+    for name in defaults_anchors:
+        comps.append(Component(
+            "defaults_anchor", f"defaults: &{name}",
+            {"anchor": name,
+             "_keys": ",".join(sorted(anchors.get(name, {}).keys()))}))
+    refs = sorted(set(re.findall(r"\*([\w-]+)", text)))
+    if refs:
+        comps.append(Component("anchor_refs", "",
+                               {"refs": ";".join(refs)}))
     if service_props:
         comps.insert(0, Component("service", "SERVICE", service_props))
     for i, c in enumerate(comps):
@@ -1955,7 +1981,8 @@ def _parse_fluent(text: str):
         yaml_comps = _parse_fluent_yaml(text)
         if any(c.kind in ("input", "output", "parser",
                           "multiline_parser", "stream_task",
-                          "unknown_section") for c in yaml_comps):
+                          "unknown_section", "defaults_anchor")
+               for c in yaml_comps):
             return yaml_comps
     return comps
 
@@ -16374,6 +16401,195 @@ def _f260_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 09:30 session (F261-F263) ---
+# Measured on Fluent Bit 5.2.2, local only:
+# - F261: a top-level YAML `defaults:` anchor that nothing merges
+#   (`<<: *durable` forgotten) is never applied: --dry-run exits 0,
+#   no warning, and with storage.type filesystem inside the anchor
+#   no storage directory was created, while the merged form
+#   created it and delivered 3/3. Bogus keys inside an unreferenced
+#   anchor (storage.typo) also pass --dry-run untouched. Anchors do
+#   cross `includes:` (5.2.1+), so references are collected across
+#   every audited file before judging an anchor unused.
+# - F262: metrics_selector `action: includ` passes --dry-run but
+#   the runtime fails to initialise the processor ("unknown action
+#   type") and the whole input dies (0 metrics). Valid actions are
+#   include/exclude case-insensitively (Include/INCLUDE/Exclude
+#   measured working; missing action defaults to include).
+#   operation_type accepts prefix/substring with an optional
+#   _match suffix, case-insensitively; regex_match / exact_match /
+#   suffix_match / contains_match / bogus values fail the same way
+#   at runtime while --dry-run still succeeds. Field-name typos
+#   (actoin/metric_nam) are rejected by --dry-run already, so they
+#   are not this rule.
+# - F263: memrb input + Retry_Limit False output to an unreachable
+#   http sink: 2000 records / 1.84MB in, the ring retained one
+#   1.8K chunk (~31 records retried), dropped_records stayed 0,
+#   no pause/drop log, and no memrb_dropped metric appeared in
+#   /api/v1/metrics or the Prometheus endpoint. The ring size is
+#   mem_buf_limit, defaulting to ~9.8K measured via /api/v1/storage
+#   even when mem_buf_limit is unset -- so "unlimited retry" is
+#   silently overridden by oldest-chunk discard. Mirror image of
+#   F258 (memory + limit + unlimited = pause forever).
+OWN_MEASUREMENT_0930 = ("自社実測（2026-12-26、Fluent Bit 5.2.2 "
+                        "実バイナリ再現）")
+FLUENT_PROCESSORS_0930 = ("https://docs.fluentbit.io/manual/"
+                          "pipeline/processors/metrics_selector")
+
+
+def _f261_f263_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    inputs = [c for c in comps if c.kind == "input"]
+    outputs = [c for c in comps if c.kind == "output"]
+    service = next((c for c in comps if c.kind == "service"), None)
+    inherit_storage = None
+    if service is not None and _truthy(
+            service.get("storage.inherit") or ""):
+        inherit_storage = (service.get("storage.type") or "") \
+            .strip().lower() or None
+
+    def effective_storage(c) -> str:
+        own = (c.get("storage.type") or "").strip().lower()
+        return own or inherit_storage or "memory"
+
+    # F261: defaults: anchor referenced nowhere.
+    refs = set()
+    for c in comps:
+        if c.kind == "anchor_refs":
+            refs.update((c.get("refs") or "").split(";"))
+    durable_keys = {"storage.type", "storage.path", "db",
+                    "retry_limit"}
+    for c in comps:
+        if c.kind != "defaults_anchor":
+            continue
+        name = c.get("anchor") or ""
+        if name in refs:
+            continue
+        keys = [k for k in (c.props.get("_keys") or "").split(",")
+                if k]
+        sev = "high" if durable_keys.intersection(keys) else "medium"
+        f.append(Finding(
+            "F261", sev,
+            f"defaults: のアンカー &{name} がどこからも参照されず"
+            "適用されない",
+            f"defaults: 配下の &{name}"
+            + (f"（{', '.join(keys)}）" if keys else "")
+            + " は、監査した全ファイルのどこからも "
+            f"<<: *{name} や *{name} で参照されていない。"
+            "defaults: は YAML アンカーの置き場で、書いただけでは"
+            "どのコンポーネントにも自動適用されない（公式 YAML "
+            "composition、5.2.1+）。5.2.2 実測では storage.type "
+            "filesystem を入れた未参照アンカーは --dry-run 成功・"
+            "警告なしで、ストレージディレクトリも作られずメモリ"
+            "保持のままだった（参照した形では作られた）。中身の"
+            "キー名ミスも未参照なら検証されず素通りする。",
+            f"適用したいコンポーネントに <<: *{name} を書くか、"
+            "不要なら defaults: から削除して死に設定を残さない。"
+            "include 先で参照する場合はそのファイルも監査対象に"
+            "含める。",
+            FLUENT_YAML_0830 + "（defaults）／"
+            + OWN_MEASUREMENT_0930,
+            FLUENT_APPLIES, c.label))
+
+    # F262: metrics_selector action / operation_type values that
+    # pass --dry-run but kill the input at runtime.
+    for c in inputs + outputs:
+        raw = c.props.get("_processors") or ""
+        for entry in raw.split(";"):
+            if not entry.lower().startswith("metrics_selector"):
+                continue
+            bad = []
+            for key, valid in (
+                    ("action", r"include|exclude"),
+                    ("operation_type",
+                     r"(prefix|substring)(_match)?")):
+                m = re.search(r"(?:^|\|)" + key + r"=([^|]*)",
+                              entry)
+                if not m:
+                    continue
+                value = m.group(1).strip().strip("\"'")
+                if not value or _is_placeholder(value):
+                    continue
+                if not re.fullmatch(valid, value, re.IGNORECASE):
+                    bad.append(f"{key}: {value}")
+            if bad:
+                f.append(Finding(
+                    "F262", "high",
+                    "metrics_selector の値ミスで入力が起動時に死ぬ"
+                    "（--dry-run は通る）",
+                    "metrics_selector の " + "、".join(bad)
+                    + " は正規値ではない（action は include / "
+                    "exclude、operation_type は prefix / substring"
+                    "（_match 付き可）、いずれも大文字小文字は"
+                    "問わない）。5.2.2 実測では --dry-run は成功"
+                    "するのに、実起動で unknown action type と"
+                    "なって processor 初期化に失敗し、入力全体が"
+                    "死んでメトリクスが1件も出なかった。フィールド"
+                    "名ミスは --dry-run で弾かれるが、値ミスは"
+                    "弾かれない。",
+                    "action を include / exclude、operation_type "
+                    "を prefix / substring に直す。デプロイ前の"
+                    "--dry-run だけでは検出できないため、起動"
+                    "ログの unknown action type も監視する。",
+                    FLUENT_PROCESSORS_0930 + "／"
+                    + OWN_MEASUREMENT_0930,
+                    FLUENT_APPLIES, c.label))
+
+    # F263: memrb + unlimited retry silently overwrites.
+    unlimited = [o for o in outputs
+                 if (o.get("name") or "").lower()
+                 not in ("null", "stdout")
+                 and (o.get("retry_limit") or "").strip().lower()
+                 in ("false", "no_limits")]
+    if unlimited:
+        for c in inputs:
+            if effective_storage(c) != "memrb":
+                continue
+            if _is_placeholder(c.get("storage.type")):
+                continue
+            tag = (c.get("tag") or "").strip()
+            routed = []
+            for o in unlimited:
+                match = o.get("match")
+                if o.get("match_regex") or not match \
+                        or _is_placeholder(match) or not tag \
+                        or _is_placeholder(tag) \
+                        or _glob_intersects(tag, match):
+                    routed.append(o)
+            if not routed:
+                continue
+            limit = c.get("mem_buf_limit")
+            size = (f"Mem_Buf_Limit {limit}" if limit
+                    else "Mem_Buf_Limit 未設定（実測の既定リング"
+                         "サイズは約9.8K）")
+            f.append(Finding(
+                "F263", "high",
+                "memrb＋無制限リトライで「捨てない」設定が無言で"
+                "上書き破棄する",
+                f"入力 {c.label} は storage.type memrb（{size}）"
+                "で、宛先 " + "、".join(o.label for o in routed)
+                + " は Retry_Limit 無制限（False / no_limits）。"
+                "宛先障害中、再試行待ちのチャンクはリングが満杯"
+                "になると最古から上書き破棄され、無制限リトライ"
+                "でも戻らない。5.2.2 実測では到達不能 http 宛に"
+                "2000件/1.84MB 入れて保持は1チャンク1.8K"
+                "（再試行対象約31件）だけ、dropped_records は "
+                "0 のまま、pause/破棄ログもメトリクスAPIの"
+                "破棄カウンタも出なかった。F258（memory＋上限＋"
+                "無制限＝pause し続ける）の裏返しで、こちらは"
+                "止まらずに消える。",
+                "捨てたくないなら storage.type filesystem ＋ "
+                "storage.path（＋storage.total_limit_size）に"
+                "する。最新優先の破棄が意図的なら Retry_Limit "
+                "無制限を外して設計を明示し、リングサイズを"
+                "障害想定時間×流量から逆算する。",
+                FLUENT_MANUAL + "（Buffering and storage）／"
+                + FLUENT_RETRIES_0730 + "（Retry_Limit）／"
+                + OWN_MEASUREMENT_0930,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -16428,6 +16644,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f256_findings(comps))
     f.extend(_f258_f259_findings(comps))
     f.extend(_f260_findings(comps))
+    f.extend(_f261_f263_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -16994,7 +17211,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             # memrb_dropped_chunks/bytes metrics exist, so it is only
             # silent if nobody watches them.
             f.append(Finding("F006", "medium", "storage.type = memrb（最古チャンク破棄）",
-                             "memrb は固定サイズのメモリリングバッファで、満杯になると入力を pause する代わりに最古のチャンクを捨てて読み続ける（公式 Buffering and storage、設計仕様）。明示的な破棄ポリシーだが、破棄メトリクス（memrb_dropped_chunks / memrb_dropped_bytes）を監視していないと無言の破棄になる。",
+                             "memrb は固定サイズのメモリリングバッファで、満杯になると入力を pause する代わりに最古のチャンクを捨てて読み続ける（公式 Buffering and storage、設計仕様）。明示的な破棄ポリシーだが、2026-12-26 実測では破棄が起きても /api/v1/metrics と Prometheus 形式のどちらにも memrb_dropped 系は現れず、output の dropped_records も 0 のままだった。監視で気づく前提にしないこと。",
                              "最新データ優先の意図的設計か確認し、破棄メトリクスを監視する。許容しないなら storage.type filesystem ＋ storage.path にする。",
                              FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
         elif storage != "filesystem":
@@ -17007,7 +17224,8 @@ def _audit_fluent_components(comps) -> list[Finding]:
                                 if storage_placeholder else ""),
                              "storage.type filesystem ＋ storage.path を設定する。",
                              FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
-        if "mem_buf_limit" not in c.props and storage != "filesystem":
+        if ("mem_buf_limit" not in c.props
+                and storage not in ("filesystem", "memrb")):
             f.append(Finding("F002", "medium", "Mem_Buf_Limit 未設定",
                              "Mem_Buf_Limit は既定で無効。入力側の上限がないとメモリ膨張し、上限を設定した場合は到達時に入力が一時停止して、ローテーションで未読分が消えうる。",
                              "Mem_Buf_Limit を明示し、入力停止（paused ログ）を監視する。filesystem バッファ時は Mem_Buf_Limit は効かない点に注意。",
@@ -19584,7 +19802,8 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
                          "Retry_Limit既定は1で、未設定でも1回再試行して破棄される。送信先の短い障害でも失われる。",
                          "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",
                          FLUENT_MANUAL + "（Scheduling and retries）", FLUENT_APPLIES))
-    if not _has(text, r"mem_buf_limit") and not filesystem:
+    if (not _has(text, r"mem_buf_limit") and not filesystem
+            and not memrb):
         f.append(Finding("F002", "medium", "Mem_Buf_Limit 未設定",
                          "Mem_Buf_Limit は既定で無効。入力側の上限がないとメモリ膨張し、上限を設定した場合は到達時に入力が一時停止して、ローテーションで未読分が消えうる。",
                          "Mem_Buf_Limit を明示し、入力停止（paused ログ）を監視する。filesystem バッファ時は Mem_Buf_Limit は効かない点に注意。",
