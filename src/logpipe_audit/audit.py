@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 172)]
-    + [f"F{i:03d}" for i in range(1, 264)]
+    [f"V{i:03d}" for i in range(1, 173)]
+    + [f"F{i:03d}" for i in range(1, 268)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -1916,6 +1916,12 @@ def _parse_fluent_yaml(text: str):
                     prev_sig + ";" if prev_sig else "") \
                     + proc_signal + ":" + value
             elif proc_entry is not None and value:
+                if proc_entry[0].lower() == "sql" \
+                        and key == "query":
+                    # A query's terminating ";" is also the
+                    # _processors entry separator; escape it
+                    # so F266 can see the real query shape.
+                    value = value.replace(";", "\x1e")
                 current.props["_processors"] += f"|{key}={value}"
                 if proc_entry[0].lower() == "modify" and \
                         key == "condition":
@@ -3270,6 +3276,8 @@ VECTOR_THROTTLE = "https://vector.dev/highlights/2021-11-12-event-throttle-trans
 VECTOR_DEDUPE = "https://vector.dev/docs/reference/configuration/transforms/dedupe/"
 VECTOR_TAG_CARDINALITY = ("https://vector.dev/docs/reference/configuration/"
                           "transforms/tag_cardinality_limit/")
+OWN_MEASUREMENT_1130 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
 VECTOR_LUA = ("https://vector.dev/docs/reference/configuration/"
               "transforms/lua/")
 VECTOR_WILDCARD_RELAXED = "https://vector.dev/releases/0.47.0/"
@@ -3746,6 +3754,133 @@ def _v019_findings(c: Component) -> list[Finding]:
                 VECTOR_TAG_CARDINALITY
                 + "（limit_exceeded_action / value_limit / "
                 "tracking_scope）／" + OWN_MEASUREMENT_2130,
+                VECTOR_APPLIES, c.label))
+        # 2026-12-26 11:30 session, measured on Vector 0.64.0
+        # (log_to_metric -> tag_cardinality_limit -> console,
+        # 5 events with distinct host/tenant/region):
+        # value_limit=0 + drop_tag (or unset default) passes
+        # validate and strips every tag (5/5 delivered
+        # tagless); per_tag_limits.<tag>.value_limit=2 with
+        # top-level drop_event delivered 2/5 and =0 delivered
+        # 0/5 (per-tag entries take mode: limit_override +
+        # value_limit only, no own limit_exceeded_action --
+        # validate rejects it); max_tracked_keys=0 passes
+        # validate and disables tracking entirely (value_
+        # limit=2 + drop_event still delivered 5/5), while
+        # max_tracked_keys=1 tracks only the first-seen key
+        # (value_limit=2 + drop_event delivered 2/5, drop_tag
+        # stripped only that key, value_limit=100 delivered
+        # 5/5: untracked keys fail open).
+        if action != "drop_event" and limit == 0:
+            f.append(Finding(
+                "V038", "high",
+                "tag_cardinality_limit value_limit=0 で"
+                "全タグが剥がれる",
+                "value_limit=0 で limit_exceeded_action が "
+                "drop_tag（または未設定の既定）。0.64.0 実測"
+                "では validate を通過し、5件全てタグ無しで"
+                "配送された。メトリクスは届くためダッシュ"
+                "ボードは生きて見えるが、host / tenant 等の"
+                "次元は全て消える。",
+                "value_limit を実タグ値数に見合う正の値に"
+                "する（0 は「無制限」ではない）。タグを"
+                "落とす設計なら対象タグを per_tag_limits の "
+                "mode: excluded で明示する。",
+                VECTOR_TAG_CARDINALITY
+                + "（value_limit / limit_exceeded_action）／"
+                + OWN_MEASUREMENT_1130,
+                VECTOR_APPLIES, c.label))
+        for key, raw in sorted(c.props.items()):
+            m = re.fullmatch(
+                r"per_tag_limits\.(.+)\.value_limit", key)
+            if not m or action != "drop_event":
+                continue
+            tag_limit = _to_float(raw)
+            if tag_limit is None or _is_placeholder(raw):
+                continue
+            if tag_limit <= 10:
+                sev = "high"
+            elif tag_limit <= 100:
+                sev = "medium"
+            else:
+                sev = "low"
+            f.append(Finding(
+                "V038", sev,
+                "per_tag_limits の小さい value_limit＋"
+                "drop_event でイベントごと破棄",
+                f"per_tag_limits.{m.group(1)}.value_limit="
+                f"{tag_limit:g} で limit_exceeded_action="
+                "drop_event。0.64.0 実測では host の上限2で"
+                "異なる host 5件中2件のみ配送、上限0では"
+                "0件だった（validate 通過）。per-tag 側に"
+                "個別の limit_exceeded_action は書けず、"
+                "トップレベルの drop_event がそのまま効く。",
+                "そのタグの実値数より value_limit を大きく"
+                "するか、イベントを残すならトップレベルを "
+                "drop_tag にする。破棄メトリクス"
+                "（tag_value_limit_exceeded_total）も監視"
+                "する。",
+                VECTOR_TAG_CARDINALITY
+                + "（per_tag_limits / value_limit）／"
+                + OWN_MEASUREMENT_1130,
+                VECTOR_APPLIES, c.label))
+        max_keys_raw = c.get("max_tracked_keys")
+        max_keys = _to_float(max_keys_raw)
+        if _is_placeholder(max_keys_raw):
+            f.append(Finding(
+                "V172", "info",
+                "tag_cardinality_limit max_tracked_keys は"
+                "プレースホルダ",
+                "実効値不明。0.64.0 実測では 0 で追跡自体が"
+                "無効化され value_limit も効かず全件素通り、"
+                "1 では最初に見たキーだけが追跡対象になり"
+                "残りのキーは無制限に素通りした。展開後の"
+                "値を確認すること。",
+                "展開後の値が実タグキー数に見合うか確認"
+                "する。0 や1〜2なら保護が効いていない。",
+                VECTOR_TAG_CARDINALITY
+                + "（max_tracked_keys）／"
+                + OWN_MEASUREMENT_1130,
+                VECTOR_APPLIES, c.label))
+        elif max_keys == 0:
+            f.append(Finding(
+                "V172", "high",
+                "max_tracked_keys=0 でカーディナリティ保護が"
+                "無効化される",
+                "max_tracked_keys=0 は validate を通過する"
+                "が、0.64.0 実測では追跡自体が止まり、"
+                "value_limit=2＋drop_event でも異なる"
+                "タグ値5件が全て配送された。「0＝無制限の"
+                "キー追跡」ではなく「保護なし」であり、"
+                "高カーディナリティのタグが下流へ素通り"
+                "して系列爆発・課金増を招く。",
+                "max_tracked_keys を実タグキー数より大きい"
+                "正の値にするか、キー数上限が不要なら設定"
+                "自体を外す（未設定が無制限）。",
+                VECTOR_TAG_CARDINALITY
+                + "（max_tracked_keys）／"
+                + OWN_MEASUREMENT_1130,
+                VECTOR_APPLIES, c.label))
+        elif max_keys is not None and 0 < max_keys <= 2:
+            f.append(Finding(
+                "V172", "medium",
+                "max_tracked_keys が極小で大半のタグキーが"
+                "追跡されない",
+                f"max_tracked_keys={max_keys:g}。0.64.0 実測"
+                "（=1、host/tenant/region の3キー）では"
+                "最初に見たキーだけが追跡され、残りの"
+                "キーは value_limit を超えても無言で"
+                "素通りした（value_limit=100 では5件全て"
+                "配送、=2＋drop_tag では追跡キーのタグ"
+                "だけ剥がれた）。保護しているつもりの"
+                "キーが到着順次第で対象外になる。",
+                "max_tracked_keys を実タグキー数（通常"
+                "5〜10）より大きくする。メモリ上限が目的"
+                "でも、キー数×value_limit の積で見積もる"
+                "こと。",
+                VECTOR_TAG_CARDINALITY
+                + "（max_tracked_keys）／"
+                + OWN_MEASUREMENT_1130,
                 VECTOR_APPLIES, c.label))
     elif ttype == "lua":
         # V170 / V039 name references: hooks may name a global
@@ -15653,6 +15788,28 @@ _CM_LOG_CONTEXTS_1030 = frozenset({
     "otel_log_attributes"})
 _CM_CONVERTED_TYPES_1030 = frozenset({
     "string", "boolean", "int", "double"})
+# Measured 2026-12-26 (11:30 session) on Fluent Bit 5.2.2:
+# traces contexts span_name / span_kind / span_status /
+# span_attributes start normally; attributes / body /
+# metadata / otel_* under traces: fail startup (unknown
+# traces context). Metrics contexts attributes / name /
+# otel_resource_attributes / otel_scope_attributes /
+# otel_scope_name (key must be name) start normally --
+# despite the manual presenting content_modifier as
+# logs/traces -- while metadata / otel_scope_version /
+# otel_log_attributes / span_attributes / body under
+# metrics: fail startup (unknown metrics context).
+# Case-insensitive. All pass --dry-run.
+_CM_TRACE_CONTEXTS_1130 = frozenset({
+    "span_name", "span_kind", "span_status",
+    "span_attributes"})
+_CM_METRIC_CONTEXTS_1130 = frozenset({
+    "attributes", "name", "otel_resource_attributes",
+    "otel_scope_attributes", "otel_scope_name"})
+_CM_CONTEXTS_1130 = {
+    "logs": _CM_LOG_CONTEXTS_1030,
+    "traces": _CM_TRACE_CONTEXTS_1130,
+    "metrics": _CM_METRIC_CONTEXTS_1130}
 _METRIC_INPUTS_0030 = frozenset({
     "cpu", "mem", "disk", "netif", "thermal",
     "node_exporter_metrics", "prometheus_scrape",
@@ -15663,7 +15820,8 @@ def _f251_f253_findings(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
         raw_procs = c.props.get("_processors") or ""
-        for entry in raw_procs.split(";"):
+        for entry_idx, entry in enumerate(
+                raw_procs.split(";")):
             parts = [x for x in entry.split("|") if x]
             if not parts:
                 continue
@@ -15721,42 +15879,43 @@ def _f251_f253_findings(comps) -> list[Finding]:
                        for x in (c.props.get(
                            "_processor_signals") or "")
                        .split(";") if ":" in x]
-            entries = [x for x in raw_procs.split(";") if x]
-            signal = ""
-            if entry in entries:
-                idx = entries.index(entry)
-                if idx < len(signals):
-                    signal = signals[idx]
+            signal = (signals[entry_idx]
+                      if entry_idx < len(signals) else "")
             context = kv.get("context", "").strip() \
                 .strip("\"'").lower()
-            if signal == "logs" and context \
-                    and context not in _CM_LOG_CONTEXTS_1030 \
+            valid_contexts = _CM_CONTEXTS_1130.get(signal)
+            if valid_contexts is not None and context \
+                    and context not in valid_contexts \
                     and not _is_placeholder(context):
                 f.append(Finding(
                     "F251", "medium",
                     "content_modifier の context 値ミスで"
                     "実起動が失敗する（--dry-run は通る）",
-                    f"context={context} は logs の正規値"
-                    "（attributes / body / metadata / "
-                    "otel_resource_attributes / "
-                    "otel_scope_name / otel_scope_version / "
-                    "otel_scope_attributes / "
-                    "otel_log_attributes、大文字小文字不問）"
-                    "にない。5.2.2 実測では attribute / "
-                    "log_body / span_attributes は "
-                    "--dry-run 成功だが実起動で unknown "
-                    "logs context となり終了コード255で"
-                    "パイプライン全体が止まった。",
-                    "context を正規値に直す（レコード本体は "
-                    "body、メタデータは attributes / "
-                    "metadata）。",
+                    f"context={context} は {signal} の正規値"
+                    "（" + " / ".join(sorted(valid_contexts))
+                    + "、大文字小文字不問）にない。5.2.2 "
+                    "実測では信号種別に合わない context"
+                    "（logs の span_attributes、traces の "
+                    "body / attributes、metrics の "
+                    "otel_scope_version 等）は --dry-run "
+                    "成功だが実起動で unknown " + signal
+                    + " context となり終了コード255で"
+                    "パイプライン全体が止まった。metrics の"
+                    "正規値に otel_scope_version が無い等の"
+                    "非対称にも注意。",
+                    "context をその信号種別の正規値に直す"
+                    "（logs 本体は body、traces は "
+                    "span_attributes、metrics は attributes "
+                    "/ name）。",
                     FLUENT_CM_0030 + "（context）／"
-                    "自社実測（2026-12-26、Fluent Bit 5.2.2 "
-                    "実バイナリ再現）",
+                    + OWN_MEASUREMENT_1130,
                     FLUENT_APPLIES, c.label))
-            scope_key = {"otel_scope_name": "name",
-                         "otel_scope_version": "version"}.get(
-                             context)
+            scope_key = ({"otel_scope_name": "name",
+                          "otel_scope_version": "version"}.get(
+                              context)
+                         if valid_contexts is not None
+                         and context in valid_contexts
+                         else None)
             cm_key = kv.get("key", "").strip().strip("\"'")
             if scope_key and cm_key \
                     and cm_key.lower() != scope_key \
@@ -16855,6 +17014,119 @@ def _f264_f265_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 11:30 session (F266-F267) ---
+# Measured on Fluent Bit 5.2.2, local only:
+# - F266: sql processor query without the terminating
+#   semicolon, or no query at all, passes --dry-run but
+#   real startup exits 255 (failed to parse SQL query /
+#   no SQL query provided). With the semicolon the same
+#   query delivers; a WHERE/SELECT field typo then drops
+#   every record silently (0/3, no warning) -- statically
+#   indistinguishable from a real field, so only the
+#   parse-shape failures are ruled here.
+# - F267: sampling processor type missing or unknown
+#   (probabilistc / head / status_code) passes --dry-run
+#   but real startup exits 255 (no sampling 'type'
+#   defined / unknown sampling type). Valid: probabilistic
+#   / tail, case-insensitive. F056 used to assume a
+#   probabilistic default for a missing type; fixed.
+FLUENT_SQL_1130 = ("https://docs.fluentbit.io/manual/"
+                   "data-pipeline/processors/sql")
+FLUENT_SAMPLING_1130 = ("https://docs.fluentbit.io/manual/"
+                        "data-pipeline/processors/sampling")
+
+
+def _f266_f267_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        raw_procs = c.props.get("_processors") or ""
+        for entry in raw_procs.split(";"):
+            parts = [x for x in entry.split("|") if x]
+            if not parts:
+                continue
+            pname = parts[0].strip().lower()
+            kv = {}
+            for part in parts[1:]:
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    kv.setdefault(
+                        k.strip().lower(),
+                        v.replace("\x1e", ";").strip())
+            if pname == "sql":
+                # \x1e is Python whitespace: unescape before
+                # any strip() or the terminator vanishes.
+                query = kv.get("query", "") \
+                    .replace("\x1e", ";").strip() \
+                    .strip("\"'").strip()
+                if not query:
+                    detail = ("sql processor に query がない。"
+                              "5.2.2 実測では --dry-run は"
+                              "通るが実起動は no SQL query "
+                              "provided で終了コード255と"
+                              "なり、パイプライン全体が"
+                              "止まった。")
+                elif not query.endswith(";") \
+                        and not _is_placeholder(query):
+                    detail = ("query「" + query + "」が "
+                              "セミコロンで終わっていない。"
+                              "5.2.2 実測では --dry-run は"
+                              "通るが実起動は failed to "
+                              "parse SQL query で終了コード"
+                              "255となり、パイプライン全体"
+                              "が止まった。同じクエリに ; を"
+                              "付けると正常配送された。")
+                else:
+                    detail = ""
+                if detail:
+                    f.append(Finding(
+                        "F266", "medium",
+                        "sql processor の query 欠落／"
+                        "セミコロン欠落で実起動が失敗する"
+                        "（--dry-run は通る）",
+                        detail + "なお ; 付きでも WHERE / "
+                        "SELECT のフィールド名ミスは警告"
+                        "なく全件破棄された（5.2.2 実測 "
+                        "0/3）。静的監査では実フィールドと"
+                        "区別できないため、フィールド名は"
+                        "実レコードで確認すること。",
+                        "query を ; 終端で明示する（例: "
+                        "SELECT message FROM STREAM;）。"
+                        "WHERE / SELECT のフィールド名が"
+                        "実レコードに存在するかも確認する。",
+                        FLUENT_SQL_1130 + "（query）／"
+                        + OWN_MEASUREMENT_1130,
+                        FLUENT_APPLIES, c.label))
+            if pname == "sampling":
+                stype = kv.get("type", "").strip() \
+                    .strip("\"'").lower()
+                if stype not in ("probabilistic", "tail") \
+                        and not _is_placeholder(stype):
+                    f.append(Finding(
+                        "F267", "medium",
+                        "sampling processor の type 欠落／"
+                        "値ミスで実起動が失敗する"
+                        "（--dry-run は通る）",
+                        ("type が未設定" if not stype else
+                         f"type={stype}")
+                        + "。正規値は probabilistic / tail"
+                        "（大文字小文字不問）のみで、既定値"
+                        "はない。5.2.2 実測では未設定は no "
+                        "sampling 'type' defined、"
+                        "probabilistc / head は unknown "
+                        "sampling type で、いずれも "
+                        "--dry-run 成功のまま実起動が終了"
+                        "コード255となりパイプライン全体"
+                        "が止まった。",
+                        "type を probabilistic（head "
+                        "sampling）か tail（条件付き保持）"
+                        "に直す。OTel Collector の head は"
+                        "ここでは使えない。",
+                        FLUENT_SAMPLING_1130 + "（type）／"
+                        + OWN_MEASUREMENT_1130,
+                        FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -16911,6 +17183,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f260_findings(comps))
     f.extend(_f261_f263_findings(comps))
     f.extend(_f264_f265_findings(comps))
+    f.extend(_f266_f267_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
@@ -18182,8 +18455,9 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 if "=" in part:
                     k, v = part.split("=", 1)
                     kv.setdefault(k.strip().lower(), v.strip())
-            if pname == "sampling" and kv.get("type", "probabilistic") \
-                    .lower() == "probabilistic":
+            if pname == "sampling" and kv.get("type", "") \
+                    .strip().strip("\"'").lower() \
+                    == "probabilistic":
                 raw = kv.get("sampling_percentage")
                 if _is_placeholder(raw):
                     severity = "info"

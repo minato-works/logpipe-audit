@@ -10146,7 +10146,7 @@ class Session20261225_1830RulesTest(unittest.TestCase):
             self.assertIn(rule, KNOWN_RULES)
         # 366 rules + G001/G002; the 357 headline before
         # this session overcounted by one (356 actual).
-        self.assertEqual(len(KNOWN_RULES), 436)  # updated 19:30
+        self.assertEqual(len(KNOWN_RULES), 441)  # updated 19:30
 
 
 
@@ -10254,7 +10254,7 @@ class Session20261225_1930RulesTest(unittest.TestCase):
                      "F222"):
             self.assertIn(rule, KNOWN_RULES)
         # 377 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 436)
+        self.assertEqual(len(KNOWN_RULES), 441)
 
 
 
@@ -10377,7 +10377,7 @@ class Session20261225_2030RulesTest(unittest.TestCase):
                      "F248", "F249", "F250"):
             self.assertIn(rule, KNOWN_RULES)
         # 421 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 436)
+        self.assertEqual(len(KNOWN_RULES), 441)
 
 class Session20261226_0030RulesTest(unittest.TestCase):
     """V164-V168/F251-F253 measured 2026-12-26 00:30."""
@@ -10565,7 +10565,7 @@ class Session20261226_0030RulesTest(unittest.TestCase):
                      "F253"):
             self.assertIn(rule, KNOWN_RULES)
         # 422 rules + G001/G002.
-        self.assertEqual(len(KNOWN_RULES), 436)
+        self.assertEqual(len(KNOWN_RULES), 441)
 
     def test_v169_memory_enrichment_degenerate(self):
         # 2026-12-26 02:30: ttl=0 / max_byte_size=0 pass
@@ -11151,7 +11151,7 @@ class TestSession0830YamlStructure(unittest.TestCase):
     def test_known_rules_cover_f260(self):
         from logpipe_audit.audit import KNOWN_RULES
         self.assertIn("F260", KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 436)
+        self.assertEqual(len(KNOWN_RULES), 441)
 
 
 class TestSession20261226_0930Rules(unittest.TestCase):
@@ -11263,9 +11263,10 @@ class TestSession20261226_0930Rules(unittest.TestCase):
 
     def test_known_rules_cover_f263(self):
         from logpipe_audit.audit import KNOWN_RULES
-        for rule in ("F261", "F262", "F263"):
+        for rule in ("F261", "F262", "F263", "F264", "F265",
+                     "F266", "F267", "V172"):
             self.assertIn(rule, KNOWN_RULES)
-        self.assertEqual(len(KNOWN_RULES), 436)
+        self.assertEqual(len(KNOWN_RULES), 441)
 
 
 class TestSession20261226_1030Rules(unittest.TestCase):
@@ -11445,3 +11446,175 @@ class TestSession20261226_1030Rules(unittest.TestCase):
         _, findings = audit(self._KAFKA.format(ack=""))
         self.assertEqual(self._sev(findings, "V020"),
                          ["medium"])
+
+
+class TestSession20261226_1130Rules(unittest.TestCase):
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    _SQL = ("pipeline:\n  inputs:\n    - name: dummy\n"
+            "      tag: app\n      processors:\n"
+            "        logs:\n          - name: sql\n"
+            "{body}"
+            "  outputs:\n    - name: stdout\n"
+            "      match: '*'\n")
+
+    def test_f266_missing_semicolon_and_query(self):
+        for body in (
+                '            query: "SELECT message '
+                'FROM STREAM"\n',
+                ""):
+            _, findings = audit(self._SQL.format(body=body))
+            self.assertEqual(self._sev(findings, "F266"),
+                             ["medium"], body)
+
+    def test_f266_semicolon_silent(self):
+        _, findings = audit(self._SQL.format(body=(
+            '            query: "SELECT message, level '
+            'FROM STREAM WHERE level = \'error\';"\n')))
+        self.assertEqual(self._sev(findings, "F266"), [])
+
+    _SAMP = ("pipeline:\n  inputs:\n"
+             "    - name: opentelemetry\n"
+             "      processors:\n        traces:\n"
+             "          - name: sampling\n{body}"
+             "  outputs:\n    - name: stdout\n"
+             "      match: '*'\n")
+
+    def test_f267_type_typo_and_missing(self):
+        for body in ("            type: probabilistc\n",
+                     "            type: head\n",
+                     "            sampling_settings:\n"
+                     "              sampling_percentage: 10\n"):
+            _, findings = audit(self._SAMP.format(body=body))
+            self.assertEqual(self._sev(findings, "F267"),
+                             ["medium"], body)
+            # F056 must not assume a probabilistic default
+            self.assertEqual(self._sev(findings, "F056"), [],
+                             body)
+
+    def test_f267_valid_types_silent(self):
+        for body in (
+                "            type: probabilistic\n"
+                "            sampling_settings:\n"
+                "              sampling_percentage: 10\n",
+                "            type: Probabilistic\n"
+                "            sampling_settings:\n"
+                "              sampling_percentage: 10\n",
+                "            type: tail\n"
+                "            conditions:\n"
+                "              - type: status_code\n"
+                "                status_codes: [ERROR]\n"):
+            _, findings = audit(self._SAMP.format(body=body))
+            self.assertEqual(self._sev(findings, "F267"), [],
+                             body)
+
+    def _cm(self, signal, context, key="secret"):
+        cfg = ("pipeline:\n  inputs:\n    - name: dummy\n"
+               "      tag: app\n      processors:\n"
+               f"        {signal}:\n"
+               "          - name: content_modifier\n"
+               "            action: delete\n"
+               f"            context: {context}\n"
+               f"            key: {key}\n"
+               "  outputs:\n    - name: stdout\n"
+               "      match: '*'\n")
+        return audit(cfg)[1]
+
+    def test_f251_traces_contexts(self):
+        for ctx in ("span_name", "span_kind", "span_status",
+                    "span_attributes", "SPAN_ATTRIBUTES"):
+            self.assertEqual(
+                self._sev(self._cm("traces", ctx), "F251"),
+                [], ctx)
+        for ctx in ("attributes", "body", "metadata",
+                    "otel_scope_name", "span_attribute"):
+            self.assertEqual(
+                self._sev(self._cm("traces", ctx), "F251"),
+                ["medium"], ctx)
+
+    def test_f251_metrics_contexts(self):
+        for ctx in ("attributes", "name",
+                    "otel_resource_attributes",
+                    "otel_scope_attributes", "ATTRIBUTES"):
+            self.assertEqual(
+                self._sev(self._cm("metrics", ctx), "F251"),
+                [], ctx)
+        for ctx in ("metadata", "otel_scope_version",
+                    "otel_log_attributes", "span_attributes",
+                    "body", "value"):
+            self.assertEqual(
+                self._sev(self._cm("metrics", ctx), "F251"),
+                ["medium"], ctx)
+        # metrics otel_scope_name requires key: name
+        self.assertEqual(
+            self._sev(self._cm("metrics", "otel_scope_name"),
+                      "F251"), ["medium"])
+        self.assertEqual(
+            self._sev(self._cm("metrics", "otel_scope_name",
+                               key="name"), "F251"), [])
+
+    _TAG = ("sources:\n  in: {type: stdin}\n"
+            "transforms:\n  limit:\n"
+            "    type: tag_cardinality_limit\n"
+            "    inputs: [in]\n    mode: exact\n__BODY__"
+            "sinks:\n  out:\n    type: console\n"
+            "    inputs: [limit]\n"
+            "    encoding: {codec: json}\n")
+
+    def _tagcfg(self, body):
+        return self._TAG.replace("__BODY__", body)
+
+    def test_v172_max_tracked_keys_zero_high(self):
+        _, findings = audit(self._tagcfg(body=(
+            "    value_limit: 2\n"
+            "    max_tracked_keys: 0\n"
+            "    limit_exceeded_action: drop_event\n")))
+        self.assertEqual(self._sev(findings, "V172"),
+                         ["high"])
+
+    def test_v172_max_tracked_keys_tiny_medium(self):
+        for n in (1, 2):
+            _, findings = audit(self._tagcfg(body=(
+                "    value_limit: 100\n"
+                f"    max_tracked_keys: {n}\n")))
+            self.assertEqual(self._sev(findings, "V172"),
+                             ["medium"], n)
+
+    def test_v172_normal_and_placeholder(self):
+        _, findings = audit(self._tagcfg(body=(
+            "    value_limit: 100\n"
+            "    max_tracked_keys: 50\n")))
+        self.assertEqual(self._sev(findings, "V172"), [])
+        _, findings = audit(self._tagcfg(body=(
+            "    value_limit: 100\n"
+            "    max_tracked_keys: ${MAX_KEYS}\n")))
+        self.assertEqual(self._sev(findings, "V172"),
+                         ["info"])
+
+    def test_v038_value_limit_zero_drop_tag_high(self):
+        for action in ("    limit_exceeded_action: "
+                       "drop_tag\n", ""):
+            _, findings = audit(self._tagcfg(body=(
+                "    value_limit: 0\n" + action)))
+            self.assertEqual(self._sev(findings, "V038"),
+                             ["high"], action)
+
+    def test_v038_per_tag_small_drop_event(self):
+        _, findings = audit(self._tagcfg(body=(
+            "    value_limit: 100\n"
+            "    limit_exceeded_action: drop_event\n"
+            "    per_tag_limits:\n      host:\n"
+            "        mode: limit_override\n"
+            "        value_limit: 2\n")))
+        # top-level 100/drop_event is medium, per-tag 2 high
+        self.assertEqual(sorted(self._sev(findings, "V038")),
+                         ["high", "medium"])
+
+    def test_v038_per_tag_excluded_silent(self):
+        _, findings = audit(self._tagcfg(body=(
+            "    value_limit: 100\n"
+            "    limit_exceeded_action: drop_tag\n"
+            "    per_tag_limits:\n      host:\n"
+            "        mode: excluded\n")))
+        self.assertEqual(self._sev(findings, "V038"), [])

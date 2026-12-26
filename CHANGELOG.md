@@ -10,10 +10,40 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V171 and Fluent Bit rules F114-F265
+- Vector rules V066-V172 and Fluent Bit rules F114-F267
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 436 rules total, 796 tests). The
+  binaries unless noted; 439 rules total, 808 tests). The
   batches below are newest first.
+
+- F266-F267, V172 + F251/F056/V038 fixes (439 rules): a
+  sql processor `query` that is missing or lacks the
+  terminating semicolon passes --dry-run but fails real
+  startup (exit 255, failed to parse SQL query) -- F266
+  medium; with the semicolon, a WHERE/SELECT field typo
+  silently drops every record (measured 0/3), which
+  static audit cannot distinguish from a real field. A
+  sampling processor `type` that is missing or mistyped
+  (`head`, `probabilistc`; only `probabilistic` / `tail`
+  are valid and there is no default) passes --dry-run
+  but fails real startup -- F267 medium, and F056 no
+  longer assumes a probabilistic default. F251 now also
+  judges content_modifier `context` under traces:
+  (span_name / span_kind / span_status / span_attributes)
+  and metrics: (attributes / name /
+  otel_resource_attributes / otel_scope_attributes /
+  otel_scope_name; notably no otel_scope_version), all
+  measured dry-run-passing startup failures.
+  tag_cardinality_limit `max_tracked_keys: 0` passes
+  validate but disables tracking entirely -- measured
+  value_limit=2 + drop_event still delivered 5/5 -- V172
+  high; 1-2 tracks only the first-seen keys and the
+  rest fail open (medium). V038 now also covers
+  value_limit=0 with drop_tag/default (every tag
+  stripped, 5/5 delivered tagless) and small
+  per_tag_limits value_limit under top-level drop_event
+  (host limit 2 delivered 2/5, limit 0 delivered 0/5).
+  F264/F265 are now registered in KNOWN_RULES so they
+  can be suppressed like every other rule.
 
 - F264-F265 + F251/F262/V020 fixes (436 rules): a grep
   `Logical_Op` value typo (`andd`, `xor`) is not an error

@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (436 + G001/G002)
+## Rules (439 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -599,7 +599,8 @@ V167 memory enrichment flush_interval >= ttl is never readable (medium; official
 V168 datadog_agent multiple_outputs unconsumed ports discarded (medium; official docs + measured) /
 V169 memory enrichment ttl=0 / max_byte_size=0 retains nothing (medium; official docs + measured) /
 V170 lua hook/timer name reference undefined in source fails real startup (medium; official docs + measured) /
-V171 lua timer interval_seconds=0 panics and aborts the task; extremely long intervals effectively never fire (high/medium/low; official docs + measured)
+V171 lua timer interval_seconds=0 panics and aborts the task; extremely long intervals effectively never fire (high/medium/low; official docs + measured) /
+V172 tag_cardinality_limit max_tracked_keys=0 disables tracking entirely so the protection does nothing (high; 1-2 tracks only the first-seen keys and the rest pass silently, medium; placeholder info; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1178,7 +1179,9 @@ F261 a defaults: anchor referenced nowhere is never applied (high when it carrie
 F262 metrics_selector action / context / operation_type value typos (includ, delete_label, regex_match) pass --dry-run but kill the whole input at runtime (high; valid values are include/exclude, metric_name/delete_label_value and prefix/substring; official docs + measured) /
 F263 memrb input + unlimited retry silently overwrites the ring buffer (high; default ring ~9.8K, dropped_records stays 0 and no drop metric appears in the metrics API; mirror image of F258; official docs + measured) /
 F264 a grep Logical_Op value typo (andd, xor) is not an error: it silently falls back to legacy semantics, so records an intended AND was written to drop pass through (high; official docs + measured) /
-F265 a modify Condition name typo (Key_exist) passes --dry-run but fails real startup with Invalid config for condition (medium; rule-name typos are rejected by --dry-run; official docs + measured)
+F265 a modify Condition name typo (Key_exist) passes --dry-run but fails real startup with Invalid config for condition (medium; rule-name typos are rejected by --dry-run; official docs + measured) /
+F266 a sql processor query that is missing or lacks the terminating semicolon passes --dry-run but fails real startup parsing (medium; even with the semicolon, a WHERE/SELECT field typo silently drops every record; official docs + measured) /
+F267 a sampling processor type that is missing or mistyped (head, probabilistc; only probabilistic / tail are valid, no default) passes --dry-run but fails real startup (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

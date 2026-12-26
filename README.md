@@ -145,7 +145,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 各指摘の `applies_to` に対象範囲、`source` に出典（公式ドキュメント、または
 「自社実測（公開出典は未確認）」）を明記する。出典のないルールは追加しない。
 
-## ルール（436件＋G001/G002）
+## ルール（439件＋G001/G002）
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
@@ -479,7 +479,8 @@ V167 memory enrichment flush_interval が ttl 以上で参照不能（medium。�
 V168 datadog_agent multiple_outputs 未接続ポート破棄（medium。公式＋実測） /
 V169 memory enrichment ttl=0 / max_byte_size=0 で保持不能（medium。公式＋実測） /
 V170 lua hooks/timer の名前参照先が source に未定義で実起動失敗（medium。公式＋実測） /
-V171 lua timer interval_seconds=0 で panic abort・極端に長い間隔は事実上発火なし（high/medium/low。公式＋実測）
+V171 lua timer interval_seconds=0 で panic abort・極端に長い間隔は事実上発火なし（high/medium/low。公式＋実測） /
+V172 tag_cardinality_limit max_tracked_keys=0 で追跡自体が無効化され保護が全く効かない（high。1〜2では最初に見たキーだけ追跡され残りは無言で素通り、medium。プレースホルダ info。公式＋実測）
 V028 file / kubernetes_logs の max_line_bytes が小さい（超過行は
 切り捨てではなく丸ごと破棄。0 は警告なし全損で high、1KiB以下
 medium、8KiB以下 low。既定102400、=100 で209文字行破棄・=0 で
@@ -970,7 +971,9 @@ F261 defaults: のアンカーがどこからも参照されず適用されな�
 F262 metrics_selector の action / context / operation_type 値ミス（includ、delete_label、regex_match 等）は --dry-run を通るが実起動で入力全体が死ぬ（high。正規値は include/exclude、metric_name/delete_label_value、prefix/substring。公式＋実測） /
 F263 memrb 入力＋無制限リトライでリング上書き破棄が無言で進む（high。既定リング約9.8K、dropped_records 0 のまま・破棄メトリクスも API に出ず。F258 の裏返し。公式＋実測） /
 F264 grep Logical_Op の値ミス（andd、xor 等）はエラーにならず legacy 意味論に無言フォールバックし、and のつもりでも落とすはずのレコードが素通りする（high。公式＋実測） /
-F265 modify Condition の条件名ミス（Key_exist 等）は --dry-run を通るが実起動で Invalid config for condition と失敗する（medium。ルール名ミスは --dry-run で弾かれる。公式＋実測）
+F265 modify Condition の条件名ミス（Key_exist 等）は --dry-run を通るが実起動で Invalid config for condition と失敗する（medium。ルール名ミスは --dry-run で弾かれる。公式＋実測） /
+F266 sql processor の query 欠落／セミコロン欠落は --dry-run を通るが実起動で parse 失敗する（medium。; 付きでも WHERE / SELECT のフィールド名ミスは警告なく全件破棄。公式＋実測） /
+F267 sampling processor の type 欠落／値ミス（head、probabilistc 等。正規は probabilistic / tail のみで既定なし）は --dry-run を通るが実起動で失敗する（medium。公式＋実測）
 （F005 実測 2026-12-22、5.2.2/5.1.5: 4xx の扱いは出力で違う。http（400/403/413）と
 opentelemetry（400/403）は Retry_Limit によらず1回で破棄するが、es / opensearch は
 400/403/413 でも Retry_Limit の範囲で再試行し、bulk 応答の item 単位エラー
