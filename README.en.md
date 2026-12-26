@@ -201,7 +201,7 @@ testing every version. Each finding carries `applies_to` (version
 range) and `source` (official documentation, or "own measurement" where
 no public source was confirmed). No rule is added without a source.
 
-## Rules (454 + G001/G002)
+## Rules (460 + G001/G002)
 
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
@@ -609,6 +609,9 @@ V177 sample ratio_field/rate_field in template spelling never resolves and every
 V178 a downstream sample ratio_field named like the upstream rate-mode sample_rate annotation ("10" etc.) is out of range and always falls back (medium; official docs + measured) /
 V179 reduce flush_period_ms=0 passes validate but panics at startup and aborts the pipeline; a huge flush_period_ms delays expiry flushing to that period, and expire_after_ms / end_every_period_ms=0 flush immediately so nothing folds (high/medium/low; official docs + measured) /
 V180 a merge_strategies key near-miss (mesage etc.) is silently inert and message keeps only the first event (medium/low; official docs + measured)
+V181 a huge reduce max_events / end_every_period_ms makes the cap decorative and a hot group stays forever (medium/low; official docs + measured) /
+V182 an aws_ec2_metadata fields typo (instance_id etc.) is silently inert and no metadata is attached; fields=[] is a no-op (high/medium/low; official docs + measured) /
+V183 a huge delay delay_ms holds events that are lost even on SIGTERM, with no shutdown flush (medium/low; official docs + measured)
 
 Fluent Bit: F001 small `Retry_Limit` (default 1) / F002 no
 `Mem_Buf_Limit` / F003 `storage.type=memory` (the default; judged on the effective value, including SERVICE-level `storage.inherit on`) / F004 `tail`
@@ -1196,7 +1199,10 @@ F270 cumulative_to_delta initial_value outside auto/keep/drop, bad booleans, and
 F271 signal-specific processors (sampling=traces; cumulative_to_delta/metrics_selector/labels=metrics) placed under another signal are silently inert and everything passes through (medium; official docs + measured) /
 F272 labels processor insert/update/upsert take a single "key value" string; list/map forms and a lone key pass --dry-run but fail real startup (medium; official docs + measured) /
 F273 systemd lowercase / strip_underscores combined with journald_otel breaks exact journal field matching and the body comes out empty (high/medium; official docs + measured) /
-F274 Python-style named groups (?P<name>...) in grep / rewrite_tag / content_modifier extract pass --dry-run but fail regex compilation at real startup (medium; official docs + measured)
+F274 Python-style named groups (?P<name>...) in grep / rewrite_tag / content_modifier extract pass --dry-run but fail regex compilation at real startup (medium; official docs + measured) /
+F275 after systemd lowercase / strip_underscores, a downstream grep / rewrite_tag referencing the pre-rename uppercase journal keys (_SYSTEMD_UNIT / MESSAGE etc.) drops everything, never excludes, or never fires (high/medium; official docs + measured) /
+F276 inserting "yes" etc. via content_modifier and converting to boolean right after silently yields false (only "true" is true) (medium; official docs + measured) /
+F277 otel_* attributes set before opentelemetry_envelope are wiped by the envelope initialisation (medium; official docs + measured)
 
 F005 measured 2026-12-22 on 5.2.2 / 5.1.5: 4xx handling differs by
 output. `http` (400/403/413) and `opentelemetry` (400/403) discard

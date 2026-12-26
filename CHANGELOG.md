@@ -10,10 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V180 and Fluent Bit rules F114-F274
+- Vector rules V066-V183 and Fluent Bit rules F114-F277
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 454 rules total, 849 tests). The
+  binaries unless noted; 460 rules total, 858 tests). The
   batches below are newest first.
+
+- V181-V183, F275-F277 (460 rules): a huge reduce
+  max_events / end_every_period_ms makes the flush cap
+  decorative and a hot group stays forever -- V181
+  medium/low. An aws_ec2_metadata fields typo
+  (instance_id) is silently inert and fields=[] is a
+  no-op -- V182 high/medium/low. A huge delay delay_ms
+  loses held events even on SIGTERM -- V183
+  medium/low. After systemd lowercase /
+  strip_underscores, downstream grep / rewrite_tag
+  referencing pre-rename uppercase journal keys drops
+  everything or never fires -- F275 high/medium.
+  Inserting "yes" via content_modifier and converting
+  to boolean silently yields false -- F276 medium.
+  otel_* attributes set before opentelemetry_envelope
+  are wiped by the envelope -- F277 medium.
 
 - F273-F274, V179-V180 (454 rules): systemd lowercase /
   strip_underscores combined with journald_otel breaks

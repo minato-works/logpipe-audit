@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 181)]
-    + [f"F{i:03d}" for i in range(1, 275)]
+    [f"V{i:03d}" for i in range(1, 184)]
+    + [f"F{i:03d}" for i in range(1, 278)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -6459,6 +6459,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v175_v176_findings(comps))
     f.extend(_v177_v178_findings(comps))
     f.extend(_v179_v180_findings(comps))
+    f.extend(_v181_v183_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -18197,6 +18198,351 @@ def _f273_f274_findings(comps) -> list[Finding]:
     return f
 
 
+# --- 2026-12-26 16:30 session (V181-V183, F275-F277) ---
+# Measured on Vector 0.64.0 / Fluent Bit 5.2.2, local only:
+# - V181: V009 vanished on the mere presence of max_events /
+#   end_every_period_ms. max_events=1000000000 and
+#   end_every_period_ms=31536000000 both pass validate and a
+#   hot group (1/s, expire 2s) delivered nothing after ~7s,
+#   flushing only on SIGTERM -- the cap is decorative.
+# - V182: aws_ec2_metadata fields has no enum in the schema.
+#   fields=["instance_id"] / ["instance-idd"] pass validate
+#   and deliver with no metadata and no warning (IMDS mock on
+#   127.0.0.1); fields=[] is a no-op transform. The schema
+#   default lists the 12 recognised names. An unreachable
+#   endpoint fails loudly (exit 78), not ruled.
+# - V183: delay delay_ms=86400000 passes validate; 3 events
+#   were still held after 3s and were lost on SIGTERM
+#   ("Failed to gracefully shut down in time", exit 143) --
+#   unlike reduce, delay does not flush on shutdown.
+# - F275: systemd lowercase / strip_underscores rename the
+#   journal fields, so a downstream grep Regex _SYSTEMD_UNIT
+#   drops everything, Exclude MESSAGE never excludes, and
+#   rewrite_tag $MESSAGE never fires (measured with
+#   renamed-shape dummy records; the real systemd shape
+#   passes --dry-run). F273 covers journald_otel only.
+# - F276: content_modifier convert to boolean makes only
+#   "true" (any case) true; "yes"/"on"/"1"/"t"/"y"/"enabled"
+#   silently become false. Runtime values are not statically
+#   known, so only the literal chain upsert key="yes" then
+#   convert key boolean in the same processor chain is ruled
+#   (measured: {"flag": false}, no warning).
+# - F277: content_modifier otel_* attributes set before
+#   opentelemetry_envelope in the same chain are wiped by
+#   the envelope (measured: resource={} vs attributes kept
+#   in envelope-first order; --dry-run passes both).
+OWN_MEASUREMENT_1630 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_EC2_META_1630 = ("https://vector.dev/docs/reference/"
+                        "configuration/transforms/"
+                        "aws_ec2_metadata/")
+VECTOR_DELAY_1630 = ("https://vector.dev/docs/reference/"
+                     "configuration/transforms/delay/")
+FLUENT_CM_1630 = ("https://docs.fluentbit.io/manual/"
+                  "data-pipeline/processors/content-modifier")
+FLUENT_ENVELOPE_1630 = ("https://docs.fluentbit.io/manual/"
+                        "pipeline/processors/"
+                        "opentelemetry-envelope")
+
+_EC2_META_FIELDS = frozenset((
+    "ami-id", "availability-zone", "instance-id",
+    "instance-type", "local-hostname", "local-ipv4",
+    "public-hostname", "public-ipv4", "region", "subnet-id",
+    "vpc-id", "role-name"))
+
+
+def _v181_v183_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "reduce":
+            max_raw = c.get("max_events")
+            end_raw = c.get("end_every_period_ms")
+            if not (_is_placeholder(max_raw)
+                    or _is_placeholder(end_raw)):
+                max_v = _to_float(max_raw)
+                end_v = _to_float(end_raw)
+                huge_max = max_v is not None and max_v >= 100_000
+                huge_end = end_v is not None and end_v >= 900_000
+                cap_max = max_raw is None or huge_max
+                cap_end = end_raw is None or huge_end
+                if (huge_max or huge_end) and cap_max and cap_end:
+                    medium = ((max_v or 0) >= 1_000_000
+                              or (end_v or 0) >= 86_400_000)
+                    caps = []
+                    if max_raw is not None:
+                        caps.append("max_events=" + str(max_raw))
+                    if end_raw is not None:
+                        caps.append("end_every_period_ms="
+                                    + str(end_raw))
+                    f.append(Finding(
+                        "V181", "medium" if medium else "low",
+                        "reduce の上限が極大で実質フラッシュ上限"
+                        "がない（" + " / ".join(caps) + "）",
+                        "max_events / end_every_period_ms は"
+                        "存在するが値が極大で、更新が続く"
+                        "ホットグループの上限として機能しない。"
+                        "0.64.0 実測では max_events=1000000000 "
+                        "でも end_every_period_ms=31536000000 "
+                        "でも validate を通り、expire 2秒・"
+                        "1秒間隔投入のグループは約7秒後も"
+                        "未配送で SIGTERM でのみ出力された。"
+                        "滞留分は SIGKILL／クラッシュで消える。"
+                        "上限を付けたつもりの形が一番危ない。",
+                        "実流量に見合う max_events か "
+                        "end_every_period_ms（分〜時間の桁）に"
+                        "下げる。意図的な長時間集約なら理由を"
+                        "記録して抑制する。",
+                        VECTOR_REDUCE_1530 + "（max_events / "
+                        "end_every_period_ms）／"
+                        + OWN_MEASUREMENT_1630,
+                        VECTOR_APPLIES, c.label))
+        elif ctype == "aws_ec2_metadata":
+            raw = c.get("fields")
+            if raw is not None and not _is_placeholder(raw):
+                names = [x.strip().strip("\"'")
+                         for x in str(raw).split(",")
+                         if x.strip()]
+                if not names:
+                    f.append(Finding(
+                        "V182", "high",
+                        "aws_ec2_metadata fields が空でメタデータ"
+                        "が一切付かない",
+                        "fields=[] は validate を通るが何も"
+                        "しない transform になる（0.64.0 実測、"
+                        "IMDS モック宛てでメタデータなし配送・"
+                        "警告なし）。下流が instance-id 等を"
+                        "条件にしていると誤配送・破棄に直結する。",
+                        "fields を外して既定の12項目にするか、"
+                        "必要な項目名を列挙する。",
+                        VECTOR_EC2_META_1630 + "（fields）／"
+                        + OWN_MEASUREMENT_1630,
+                        VECTOR_APPLIES, c.label))
+                for name in names:
+                    if name in _EC2_META_FIELDS:
+                        continue
+                    near = (name.replace("_", "-")
+                            in _EC2_META_FIELDS
+                            or min(_edit_distance(name, k)
+                                   for k in _EC2_META_FIELDS) <= 2)
+                    f.append(Finding(
+                        "V182", "medium" if near else "low",
+                        "aws_ec2_metadata fields の " + name
+                        + " は認識されず静かに無効",
+                        "fields の項目名はスキーマ上 enum で"
+                        "なく任意文字列を受けるため、綴りミスは"
+                        "validate を通って静かに無効化され、"
+                        "そのメタデータは付かない（0.64.0 実測: "
+                        "instance_id / instance-idd とも警告なし"
+                        "でメタデータなし配送）。認識されるのは "
+                        + " / ".join(sorted(_EC2_META_FIELDS))
+                        + " の12件（generate-schema の既定値）。"
+                        "将来バージョンで追加された名前なら"
+                        "誤検知。",
+                        "項目名を上記12件の綴りに直す"
+                        "（アンダースコアではなくハイフン）。",
+                        VECTOR_EC2_META_1630 + "（fields）／"
+                        + OWN_MEASUREMENT_1630,
+                        VECTOR_APPLIES, c.label))
+        elif ctype == "delay":
+            delay = _to_float(c.get("delay_ms"))
+            if delay is not None and delay >= 300_000:
+                f.append(Finding(
+                    "V183",
+                    "medium" if delay >= 3_600_000 else "low",
+                    "delay delay_ms が極大で滞留分は終了時にも"
+                    "失われる",
+                    f"delay_ms={int(delay)}。0.64.0 実測では "
+                    "delay_ms=86400000（1日）で validate を"
+                    "通り、投入3件は3秒後も未配送、SIGTERM "
+                    "でもフラッシュされず強制終了（exit 143）"
+                    "で全件失われた。reduce と違い正常終了"
+                    "でも吐き出されない。秒とミリ秒の取り"
+                    "違えが典型で、queue_capacity（既定500）"
+                    "を超えると上流も止まる。",
+                    "delay_ms を意図した遅延（通常は秒〜分の"
+                    "桁）に下げる。意図的な長時間遅延なら"
+                    "理由を記録して抑制する。",
+                    VECTOR_DELAY_1630 + "（delay_ms）／"
+                    + OWN_MEASUREMENT_1630,
+                    VECTOR_APPLIES, c.label))
+    return f
+
+
+_JOURNAL_KEYS_1630 = frozenset((
+    "MESSAGE", "PRIORITY", "SYSLOG_IDENTIFIER", "_HOSTNAME",
+    "_PID", "_SYSTEMD_UNIT", "_EXE", "_COMM", "_CMDLINE",
+    "_UID", "_GID", "_TRANSPORT", "_BOOT_ID", "_MACHINE_ID",
+    "__REALTIME_TIMESTAMP", "__MONOTONIC_TIMESTAMP",
+    "__CURSOR"))
+
+
+def _f275_f277_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    renamed = []   # (tag, lower, strip)
+    other_tags = []
+    for c in comps:
+        if c.kind != "input":
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        tag = (c.get("tag") or "*").strip().strip("\"'") or "*"
+        lower = _truthy(c.get("lowercase") or "")
+        strip = _truthy(c.get("strip_underscores") or "")
+        if name == "systemd" and (lower or strip):
+            renamed.append((tag, lower, strip))
+        else:
+            other_tags.append(tag)
+    for c in comps:
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        if c.kind == "filter" and renamed and name in (
+                "grep", "rewrite_tag"):
+            match = (c.get("match") or "*").strip() \
+                .strip("\"'") or "*"
+            hits = [(lo, st) for tag, lo, st in renamed
+                    if _glob_intersects(match, tag)]
+            if hits:
+                mixed = any(_glob_intersects(match, t)
+                            for t in other_tags)
+                refs = []  # (severity, description)
+                if name == "grep":
+                    for key, sev in (("regex", "high"),
+                                     ("exclude", "medium")):
+                        for val in _prop_values(c, key):
+                            parts = str(val).split(None, 1)
+                            if not parts:
+                                continue
+                            ref = parts[0].strip("\"'")
+                            if ref in _JOURNAL_KEYS_1630:
+                                refs.append((sev, key + " " + ref))
+                else:
+                    for val in _prop_values(c, "rule"):
+                        for ref in re.findall(
+                                r"\$([A-Z_][A-Z0-9_]*)", str(val)):
+                            if ref in _JOURNAL_KEYS_1630:
+                                refs.append(("high", "rule $" + ref))
+                bad = []
+                for sev, desc in refs:
+                    ref = desc.rsplit(" ", 1)[-1].lstrip("$")
+                    for lo, st in hits:
+                        new = ref
+                        if st:
+                            new = new.lstrip("_")
+                        if lo:
+                            new = new.lower()
+                        if new != ref:
+                            bad.append((sev, desc, new))
+                            break
+                if bad:
+                    sev = ("high" if any(s == "high"
+                                         for s, _, _ in bad)
+                           else "medium")
+                    if mixed:
+                        sev = "medium" if sev == "high" else "low"
+                    desc = "、".join(
+                        d + "（変換後は " + n + "）"
+                        for _, d, n in bad)
+                    f.append(Finding(
+                        "F275", sev,
+                        "systemd のキー名変換後に後段 filter が"
+                        "変換前の大文字 journal キーを参照",
+                        desc + "。systemd 入力の lowercase / "
+                        "strip_underscores がフィールド名を"
+                        "変えるため、この参照は一致しない"
+                        "（5.2.2 実測: 小文字化後のレコードに "
+                        "Regex _SYSTEMD_UNIT は配送0件、Exclude "
+                        "MESSAGE は除外されず素通し、rewrite_tag "
+                        "$MESSAGE は不発。--dry-run は通る）。"
+                        "Regex / rewrite_tag は全量 drop・"
+                        "誤配送、Exclude は素通しになる。"
+                        + ("他入力も同じ filter に合流するため"
+                           "格下げした。" if mixed else ""),
+                        "参照を変換後のキー名に書き換えるか、"
+                        "systemd 入力の lowercase / "
+                        "strip_underscores を外す。",
+                        FLUENT_SYSTEMD_1530 + "／"
+                        + FLUENT_GREP_1530 + "／"
+                        + OWN_MEASUREMENT_1630,
+                        FLUENT_APPLIES, c.label))
+        # F276 / F277: processor-chain order within one component.
+        entries = []
+        for entry in (c.props.get("_processors") or "").split(";"):
+            pname, pairs = _proc_pairs(entry)
+            if pname:
+                entries.append((pname, dict(pairs)))
+        literals = {}  # (context, key) -> truthy-looking string
+        otel_before_envelope = []
+        for idx, (pname, kv) in enumerate(entries):
+            if pname == "opentelemetry_envelope":
+                for j in range(idx):
+                    pname2, kv2 = entries[j]
+                    if pname2 != "content_modifier":
+                        continue
+                    ctx = (kv2.get("context") or "").strip() \
+                        .strip("\"'").lower()
+                    if ctx.startswith("otel_"):
+                        otel_before_envelope.append(ctx)
+                continue
+            if pname != "content_modifier":
+                continue
+            ctx = (kv.get("context") or "record").strip() \
+                .strip("\"'").lower()
+            action = (kv.get("action") or "").strip() \
+                .strip("\"'").lower()
+            key = (kv.get("key") or "").strip().strip("\"'")
+            if action in ("upsert", "insert", "update") and key:
+                val = (kv.get("value") or "").strip() \
+                    .strip("\"'")
+                if val.lower() in ("yes", "on", "y", "t", "1",
+                                   "enabled", "enable"):
+                    literals[(ctx, key)] = val
+            elif action == "convert" and key:
+                ctype = (kv.get("converted_type") or "").strip() \
+                    .strip("\"'").lower()
+                val = literals.get((ctx, key))
+                if ctype == "boolean" and val is not None:
+                    f.append(Finding(
+                        "F276", "medium",
+                        "content_modifier で \"" + val + "\" を"
+                        "入れて boolean 変換すると静かに false",
+                        "同一 processor チェーンで " + key
+                        + " に \"" + val + "\" を入れた直後に "
+                        "convert boolean している。5.2.2 実測"
+                        "では文字列で真になるのは \"true\" "
+                        "（大文字小文字違い）のみで、\"yes\" / "
+                        "\"on\" / \"1\" / \"t\" / \"y\" / "
+                        "\"enabled\" は警告なしに false になる"
+                        "（upsert \"yes\" → convert で "
+                        "{\"flag\": false} を実測）。",
+                        "値を \"true\" にするか、boolean では"
+                        "なく文字列のまま扱う。",
+                        FLUENT_CM_1630 + "（convert）／"
+                        + OWN_MEASUREMENT_1630,
+                        FLUENT_APPLIES, c.label))
+        if otel_before_envelope:
+            f.append(Finding(
+                "F277", "medium",
+                "opentelemetry_envelope より前の otel_* 属性"
+                "設定が消える",
+                "同一 processor チェーンで content_modifier "
+                "の " + " / ".join(sorted(
+                    set(otel_before_envelope)))
+                + " が opentelemetry_envelope より前にある。"
+                "envelope が後段で OTel メタデータを初期化"
+                "するため、先に設定した属性（service.name "
+                "等）は無警告で消える（5.2.2 実測: 逆順では "
+                "resource={}、envelope 先行では属性が配送。"
+                "--dry-run は両方通る）。ログ自体は届くが"
+                "無名サービス扱いになる。",
+                "opentelemetry_envelope をチェーンの先頭に"
+                "置き、その後で otel_* 属性を設定する。",
+                FLUENT_ENVELOPE_1630 + "／" + FLUENT_CM_1630
+                + "／" + OWN_MEASUREMENT_1630,
+                FLUENT_APPLIES, c.label))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -18258,6 +18604,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f269_f270_findings(comps))
     f.extend(_f271_f272_findings(comps))
     f.extend(_f273_f274_findings(comps))
+    f.extend(_f275_f277_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)
