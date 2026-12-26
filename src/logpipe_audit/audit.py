@@ -281,8 +281,8 @@ FLUENT_NATS = ("https://docs.fluentbit.io/manual/pipeline/"
 # Every rule ID the audit can emit; suppression config validates
 # against this so a typo'd rule ID is an error, not a silent no-op.
 KNOWN_RULES = frozenset(
-    [f"V{i:03d}" for i in range(1, 194)]
-    + [f"F{i:03d}" for i in range(1, 291)]
+    [f"V{i:03d}" for i in range(1, 195)]
+    + [f"F{i:03d}" for i in range(1, 294)]
     + ["G001", "G002"])
 # Measured 2026-12-23 (11:30 session). Vector 0.64.0: a truly unknown
 # key (buffer.when_ful, acknowledgment, request_retry_partia) is a
@@ -630,7 +630,7 @@ class Component:
 _REPEATABLE_FLUENT_KEYS = frozenset({
     "rule", "whitelist_key", "allowlist_key", "blacklist_key",
     "regex", "exclude", "condition", "decode_field",
-    "decode_field_as", "record"})
+    "decode_field_as", "record", "remove_key"})
 
 
 def _remember_repeated(props, key, value):
@@ -6481,6 +6481,7 @@ def _audit_vector_components(comps, global_ack: bool,
     f.extend(_v188_v189_findings(comps))
     f.extend(_v190_v191_findings(comps))
     f.extend(_v192_v193_findings(comps))
+    f.extend(_v194_findings(comps))
     f.extend(_v159_v161_findings(comps))
     f.extend(_v162_findings(comps))
     f.extend(_v163_findings(comps))
@@ -20102,6 +20103,237 @@ def _f289_f290_findings(comps) -> list[Finding]:
     return f
 
 
+
+# Measured 2026-12-26 (22:30 session) on the real binaries.
+# Vector 0.64.0, stdin json -> remap (.level = .lvl) -> dedupe
+# fields.ignore [timestamp, lvl, levle]: two events differing
+# only in level were both delivered (2/2); ignore [timestamp,
+# lvl, level] delivered 1/2 (the second deduped). validate
+# passes both. Fluent Bit 5.2.2, dummy input: record_modifier
+# Remove_key levle delivered the record with level still
+# present, Remove_key level removed it; two Remove_key lines
+# (level, host) removed both keys, so remove_key accumulates
+# like whitelist_key. modify Rename message msg followed by a
+# parser filter with Key_Name message delivered the record
+# unparsed (msg still a JSON string, no level field); Key_Name
+# msg parsed it (level extracted). An OUTPUT with Match
+# app.{web,api} or Match "app.web app.api" (Fluentd style)
+# delivered 0/1 for Tag app.web while Match app.* and app.web
+# delivered 1/1; --dry-run passes all. The window transform
+# has no group_by in 0.64.0 (unknown-field load error), so
+# that candidate was rejected.
+OWN_MEASUREMENT_2230 = ("自社実測（2026-12-26、Vector 0.64.0 / "
+                        "Fluent Bit 5.2.2 実バイナリ再現）")
+VECTOR_DEDUPE_2230 = ("https://vector.dev/docs/reference/"
+                      "configuration/transforms/dedupe/")
+FLUENT_RECORD_MODIFIER_2230 = ("https://docs.fluentbit.io/manual/"
+                               "data-pipeline/filters/"
+                               "record-modifier")
+FLUENT_PARSER_2230 = ("https://docs.fluentbit.io/manual/"
+                      "data-pipeline/filters/parser")
+FLUENT_ROUTER_2230 = "https://docs.fluentbit.io/manual/data-pipeline/router"
+
+
+def _v194_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    assigned, deleted = _remap_assigned_deleted(comps)
+    if not assigned:
+        return f
+    # Fields a remap reads (e.g. .level = .lvl) exist on the
+    # input even though nothing assigns them; ignoring one is
+    # legitimate, not a near-miss.
+    referenced = set()
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype == "remap":
+            referenced.update(re.findall(
+                r"\.([A-Za-z_][\w]*)", str(c.get("source") or "")))
+    referenced -= assigned
+    for c in comps:
+        if c.kind != "transform":
+            continue
+        ctype = (c.get("type") or "").strip().strip("\"'").lower()
+        if ctype != "dedupe":
+            continue
+        fields = _parse_field_list(c.get("fields.ignore"))
+        if not fields:
+            continue
+        for raw in fields:
+            field = raw.strip().lstrip(".")
+            if not field or _is_placeholder(field) \
+                    or field in assigned or field in deleted \
+                    or field in referenced:
+                continue
+            near = [n for n in _near_assigned(field, assigned)
+                    if n not in deleted]
+            if not near:
+                continue
+            f.append(Finding(
+                "V194", "medium",
+                "dedupe fields.ignore の " + field
+                + " が上流に無く除外が効かない",
+                "上流 remap が代入しているのは ."
+                + " / .".join(near) + " で、" + field
+                + " はその近似綴り。ignore に書いた名前の"
+                "フィールドは存在しないため除外されず、"
+                + " / ".join(near) + " の値違いだけの"
+                "イベントは重複と判定されず素通りする"
+                "（0.64.0 実測: ignore [timestamp, lvl, "
+                "levle] は level 違いの2件とも配送、"
+                "[timestamp, lvl, level] は1件のみ配送、"
+                "validate は両方通過）。入力ペイロード"
+                "自体が同名フィールドを持つ場合は誤検知。",
+                "fields.ignore を上流で代入している"
+                "フィールド名（" + " / ".join(near)
+                + "）に正確に合わせる。",
+                VECTOR_DEDUPE_2230 + "（fields.ignore）／"
+                + OWN_MEASUREMENT_2230,
+                VECTOR_APPLIES, c.label))
+    return f
+
+
+def _f291_f293_findings(comps) -> list[Finding]:
+    f: list[Finding] = []
+    known = []          # (match, key) set by earlier filters
+    renamed_away = []   # (match, old key, new key)
+    for c in comps:
+        if c.kind not in ("filter", "output"):
+            continue
+        name = (c.get("name") or "").strip().strip("\"'").lower()
+        match = (c.get("match") or "*").strip().strip("\"'") \
+            or "*"
+        # F293: Fluentd-style Match pattern is a literal in
+        # Fluent Bit and matches no real tag.
+        if not _is_placeholder(match) and "${" not in match \
+                and ("{" in match or "}" in match
+                     or len(match.split()) > 1):
+            sev = "high" if c.kind == "output" else "medium"
+            f.append(Finding(
+                "F293", sev,
+                "Match " + match + " は Fluentd 式で"
+                "どの Tag にも一致しない",
+                "Fluent Bit の Match は * のワイルドカード"
+                "のみで、{a,b} の展開も空白区切りの複数"
+                "パターンも解釈されず、パターン全体が"
+                "リテラルとして扱われる。そのため通常の "
+                "Tag には決して一致せず、"
+                + ("この OUTPUT へは1件も配送されない"
+                   if c.kind == "output" else
+                   "この FILTER は1件にも適用されない")
+                + "（5.2.2 実測: Tag app.web に対して "
+                "Match app.{web,api} と Match "
+                "\"app.web app.api\" は配送0件、Match "
+                "app.* と app.web は配送1件。--dry-run は"
+                "全て通過）。",
+                "Match を app.* のような * ワイルドカード"
+                "1パターンにするか、パターンごとに "
+                + ("OUTPUT" if c.kind == "output"
+                   else "FILTER")
+                + " を分ける。",
+                FLUENT_ROUTER_2230 + "（Match）／"
+                + OWN_MEASUREMENT_2230,
+                FLUENT_APPLIES, c.label))
+        if c.kind != "filter":
+            continue
+        known_keys = {k for kmatch, k in known
+                      if _glob_intersects(match, kmatch)}
+        if name == "record_modifier":
+            for raw in _prop_values(c, "remove_key"):
+                key = str(raw).strip().strip("\"'")
+                if not key or key in known_keys \
+                        or _is_placeholder(key) or "$" in key \
+                        or "[" in key:
+                    continue
+                near = _near_assigned(key, known_keys)
+                if not near:
+                    continue
+                f.append(Finding(
+                    "F291", "medium",
+                    "record_modifier Remove_key の " + key
+                    + " が前段の設定キーと一致しない",
+                    "前段が設定しているのは "
+                    + " / ".join(near) + " で、" + key
+                    + " はその近似綴り。存在しないキーへの"
+                    "除去は無言で不発になるため、"
+                    + " / ".join(near) + " は元のまま下流へ"
+                    "配送される（5.2.2 実測: Remove_key "
+                    "levle は level が残ったまま配送、"
+                    "Remove_key level は除去。Remove_key の"
+                    "複数行は累積する。--dry-run は全て"
+                    "通過）。入力レコード自体が同名キーを"
+                    "持つ場合は誤検知。",
+                    "Remove_key を前段で設定しているキー名（"
+                    + " / ".join(near) + "）に正確に"
+                    "合わせる。",
+                    FLUENT_RECORD_MODIFIER_2230
+                    + "（Remove_key）／" + OWN_MEASUREMENT_2230,
+                    FLUENT_APPLIES, c.label))
+            for raw in _prop_values(c, "record"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+        elif name == "parser":
+            key = (c.get("key_name") or "").strip() \
+                .strip("\"'")
+            if key and not _is_placeholder(key) \
+                    and "$" not in key and "[" not in key:
+                away = [new for amatch, old, new
+                        in renamed_away
+                        if old == key
+                        and _glob_intersects(match, amatch)]
+                near = ([] if key in known_keys or away
+                        else _near_assigned(key, known_keys))
+                if away or near:
+                    problem = (
+                        "前段 modify が " + key + " を "
+                        + " / ".join(away) + " に rename "
+                        "済みで、参照時点で " + key
+                        + " は無い" if away else
+                        "前段が設定しているのは "
+                        + " / ".join(near) + " で、" + key
+                        + " はその近似綴り")
+                    f.append(Finding(
+                        "F292", "medium",
+                        "parser Key_Name の " + key
+                        + " が前段に無くパースが効かない",
+                        problem + "。存在しないキーへの"
+                        "パースは無言で不発になり、レコードは"
+                        "未パースのまま配送されるため、抽出"
+                        "されるはずのフィールドを下流が"
+                        "見失う（5.2.2 実測: Rename message "
+                        "msg 後の Key_Name message は未パース"
+                        "のまま配送され level が無く、"
+                        "Key_Name msg は level が抽出された。"
+                        "--dry-run は全て通過）。入力"
+                        "レコード自体が同名キーを持つ場合は"
+                        "誤検知。",
+                        "Key_Name を前段で設定しているキー名"
+                        "（" + " / ".join(away or near)
+                        + "）に正確に合わせる。",
+                        FLUENT_PARSER_2230 + "（Key_Name）／"
+                        + OWN_MEASUREMENT_2230,
+                        FLUENT_APPLIES, c.label))
+        elif name == "modify":
+            for raw in _prop_values(c, "rename", "hard_rename"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    renamed_away.append(
+                        (match, parts[0], parts[1]))
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "copy", "hard_copy"):
+                parts = str(raw).split()
+                if len(parts) >= 2:
+                    known.append((match, parts[1]))
+            for raw in _prop_values(c, "set", "add",
+                                    "hard_add"):
+                parts = str(raw).split()
+                if parts:
+                    known.append((match, parts[0]))
+    return f
+
+
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
@@ -20169,6 +20401,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
     f.extend(_f285_f286_findings(comps))
     f.extend(_f287_f288_findings(comps))
     f.extend(_f289_f290_findings(comps))
+    f.extend(_f291_f293_findings(comps))
     inputs = [c for c in comps if c.kind == "input"]
     outputs = [c for c in comps if c.kind == "output"]
     service = next((c for c in comps if c.kind == "service"), None)

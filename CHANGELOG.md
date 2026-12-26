@@ -10,10 +10,24 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
-- Vector rules V066-V193 and Fluent Bit rules F114-F290
+- Vector rules V066-V194 and Fluent Bit rules F114-F293
   (measured on the real Vector 0.64.0 / Fluent Bit 5.2.2
-  binaries unless noted; 483 rules total, 886 tests). The
+  binaries unless noted; 487 rules total, 891 tests). The
   batches below are newest first.
+
+- V194, F291-F293 (487 rules): a dedupe fields.ignore
+  naming a near-miss of an upstream-assigned field
+  excludes nothing, so events differing only in that
+  field pass the duplicate check -- V194 medium. A
+  record_modifier Remove_key that is a near-miss of a
+  key an earlier filter sets silently does nothing --
+  F291 medium (repeated Remove_key lines accumulate,
+  now all read). A parser Key_Name naming a key renamed
+  away upstream, or a near-miss, silently never parses
+  -- F292 medium. A Fluentd-style Match pattern
+  ({a,b} or space-separated) is a literal in Fluent Bit
+  and matches no tag -- F293 high for outputs, medium
+  for filters.
 
 - V192-V193, F289-F290 (483 rules): an exclusive_route
   branch condition referencing a near-miss of an
