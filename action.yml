@@ -12,6 +12,10 @@ inputs:
     description: Config kind (vector|fluent-bit; empty = auto-detect).
     required: false
     default: ""
+  lang:
+    description: Report language (ja|en).
+    required: false
+    default: ja
 branding:
   icon: search
   color: blue
@@ -23,6 +27,7 @@ runs:
         LOGPIPE_AUDIT_PATHS: ${{ inputs.paths }}
         LOGPIPE_AUDIT_FAIL_ON: ${{ inputs.fail-on }}
         LOGPIPE_AUDIT_KIND: ${{ inputs.kind }}
+        LOGPIPE_AUDIT_LANG: ${{ inputs.lang }}
       run: |
         kind_args=()
         if [ -n "$LOGPIPE_AUDIT_KIND" ]; then
@@ -30,4 +35,5 @@ runs:
         fi
         PYTHONPATH="${{ github.action_path }}/src" \
           python3 -m logpipe_audit audit $LOGPIPE_AUDIT_PATHS \
-            --fail-on "$LOGPIPE_AUDIT_FAIL_ON" "${kind_args[@]}"
+            --fail-on "$LOGPIPE_AUDIT_FAIL_ON" \
+            --lang "$LOGPIPE_AUDIT_LANG" "${kind_args[@]}"

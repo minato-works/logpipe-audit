@@ -80,26 +80,34 @@ Try it without installing (this runs the PyPI release, which may lag
 `main` as noted above):
 
 ```sh
-uvx logpipe-audit audit path/to/vector.toml
-uvx logpipe-audit audit path/to/fluent-bit.conf
+uvx logpipe-audit audit --lang en path/to/vector.toml
+uvx logpipe-audit audit --lang en path/to/fluent-bit.conf
 ```
 
-Sample output (excerpt from `examples/vector-risky.toml`; finding
-text is currently Japanese, rule IDs and severities are stable):
+Sample output (`audit --lang en examples/vector-risky.toml`,
+excerpt; the default report language is Japanese):
 
 ```text
 logpipe-audit audit: examples/vector-risky.toml (kind=vector)
-  [HIGH] V001 (sinks.out) acknowledgements ...
-  [HIGH] V002 (sinks.out) ... memory buffer ...
-  [HIGH] V006 (sinks.out) ewma_alpha ...
-  [MEDIUM] V003 (sinks.out) when_full = drop_newest
+  [HIGH] V001 (sinks.out) acknowledgements disabled
+      With acknowledgements disabled, sources treat acceptance as
+      completion while in-flight events (about 8,000 per sink plus
+      transform stages) vanish on kill/restart.
+      fix: Enable acknowledgements per sink (or globally) and keep
+      sender timeouts longer than the slowest delivery path.
+      source: https://vector.dev/docs/architecture/guarantees/
+  [HIGH] V002 (sinks.out) memory buffer
+  [HIGH] V006 (sinks.out) ewma_alpha out of range
+  [MEDIUM] V003 (sinks.out) when_full=drop_newest
 ```
 
 ## Usage
 
 ```sh
 logpipe-audit audit <config> [<config> ...] \
-    [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
+    [--json | --sarif] [--format text|json|sarif|errorformat] [--kind vector|fluent-bit]
+    [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config]
+    [--show-suppressed] [--lang ja|en] [--output PATH]
 # How long buffers absorb inflow during a destination outage
 logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32 [--lang ja|en]
 logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
@@ -116,6 +124,7 @@ GitHub Action:
   with:
     paths: config/vector.yaml
     fail-on: high
+    lang: en
 ```
 
 The Action needs `python3` 3.11+ on the runner (add

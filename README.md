@@ -88,7 +88,7 @@ logpipe-audit audit examples/vector-risky.toml
 ## 使い方
 
 ```sh
-logpipe-audit audit <config> [<config> ...] [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
+logpipe-audit audit <config> [<config> ...] [--json | --sarif] [--format text|json|sarif|errorformat] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed] [--lang ja|en] [--output PATH]
 # 送信先障害に何分耐えるか（バッファ実効容量 ÷ 流入流量）
 logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32 [--lang ja|en]
 logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
@@ -106,6 +106,7 @@ GitHub Action:
     fail-on: high
 ```
 
+Action の `lang` 入力（既定 `ja`、`en` で英語レポート）も使える。
 Action はランナーの `python3` 3.11+ が必要（無い self-hosted では
 `actions/setup-python` を足す）。`paths` は空白区切りのため空白入り
 パスは不可。`@v0` は最新 0.x に追随する浮動タグで、ルール変更を
@@ -223,8 +224,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 ## ルール（513件＋G001/G002）
 
 全ルールに英語タイトルがある: `audit --lang en` は指摘ごとに
-英語タイトル・コンポーネント・出典URLを出し、examples で当たる
-全515ルールには
+英語タイトル・コンポーネント・出典URLを出し、全515ルールには
 英語の why/fix 1文も付く。エラー経路も `--lang` に追随し、
 抑制設定のパースエラーと `tolerance` の失敗（ファイル不在・
 include 読取不可・送信先なし）は `--lang en` で英語になる。

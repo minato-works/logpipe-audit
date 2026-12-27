@@ -10,6 +10,11 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- GitHub Action `lang` input (`ja` default, `en` for English
+  reports), so English-language CI no longer gets Japanese
+  findings. The English README's `uvx` examples and sample
+  output now use `--lang en` too.
+
 - English error paths completed: suppression-config parse
   errors and `tolerance` failures (missing files, unreadable
   includes, unknown kind, no destination, duplicate

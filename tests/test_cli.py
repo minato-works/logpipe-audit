@@ -249,6 +249,17 @@ class TestMegaLinterDescriptor(unittest.TestCase):
 
 
 
+class ActionLangInputTest(unittest.TestCase):
+    """The composite Action must be able to emit English reports."""
+
+    def test_action_lang_input(self):
+        action = (ROOT / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("  lang:\n", action)
+        self.assertIn("default: ja", action)
+        self.assertIn("--lang", action)
+        self.assertIn("inputs.lang", action)
+
+
 class DiscoverabilityDocsTest(unittest.TestCase):
     """Symptom-first docs and security policy must not regress."""
 
