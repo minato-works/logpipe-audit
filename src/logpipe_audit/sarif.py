@@ -52,7 +52,10 @@ def _rule_metadata(findings) -> list[dict]:
         rule: dict = {
             "id": f.rule,
             "name": f.rule,
-            "shortDescription": {"text": f.title},
+            # English catalogue title: SARIF viewers (GitHub code
+            # scanning) are the English-facing surface; the
+            # Japanese detail/fix stay in fullDescription/help.
+            "shortDescription": {"text": f.title_en},
             "fullDescription": {"text": f.detail},
             "help": {"text": f"{f.detail}\n\n修正: {f.fix}",
                      "markdown": (f"{f.detail}\n\n**修正:** {f.fix}"

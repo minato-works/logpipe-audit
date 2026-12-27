@@ -249,6 +249,12 @@ no public source was confirmed). No rule is added without a source.
 
 ## Rules (513 + G001/G002)
 
+Every rule has an English title: `audit --lang en` prints the
+English title, component and source URL per finding (detail/fix
+text is Japanese for now), JSON findings carry `title_en`, SARIF
+short descriptions are English, and the `rules` subcommand lists
+the whole catalogue (`V001  acknowledgements disabled`, ...).
+
 Vector: V001 acknowledgements disabled / V002 memory buffer /
 V003 `when_full=drop_newest` / V004 disk `max_size` too small (below the
 official minimum is high) / V005 `decrease_ratio` out of range

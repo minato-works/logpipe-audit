@@ -221,6 +221,12 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 
 ## ルール（513件＋G001/G002）
 
+全ルールに英語タイトルがある: `audit --lang en` は指摘ごとに
+英語タイトル・コンポーネント・出典URLだけを出す（detail/fix は
+当面日本語）、JSON の各指摘に `title_en`、SARIF の
+shortDescription は英語、`rules` サブコマンドで全カタログを
+一覧できる。
+
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /
 V004 disk max_size 小さすぎ（公式最小未満は high） / V005 decrease_ratio 値域外（公式 0<値<1） /
 V006 ewma_alpha 値域外（公式 0<値<1） / V007 initial_concurrency=0（0.32以降） /

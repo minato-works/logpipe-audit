@@ -443,5 +443,47 @@ class TestMergedConfigIntegrity(unittest.TestCase):
                       pathlib.Path(inc).read_text(encoding="utf-8"))
 
 
+class TestEnglishCatalog(unittest.TestCase):
+    """--lang en / rules / title_en: English titles for every rule."""
+
+    def test_catalog_covers_every_known_rule_in_english(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        from logpipe_audit.catalog import RULE_TITLES_EN
+        self.assertEqual(set(RULE_TITLES_EN), set(KNOWN_RULES))
+        for rule, title in RULE_TITLES_EN.items():
+            self.assertTrue(title.strip(), rule)
+            # No Japanese kana/kanji may leak into the English title.
+            self.assertTrue(all(ord(c) < 0x3000 for c in title),
+                            (rule, title))
+
+    def test_lang_en_text_is_english_and_concise(self):
+        code, out, _ = run_cli(
+            ["audit", str(EXAMPLES / "vector-risky.toml"),
+             "--no-config", "--lang", "en"])
+        self.assertEqual(code, 1)
+        self.assertIn("[HIGH]", out)
+        self.assertIn("acknowledgements disabled", out)
+        self.assertNotIn("修正:", out)
+
+    def test_json_findings_carry_title_en(self):
+        import json as _json
+        code, out, _ = run_cli(
+            ["audit", str(EXAMPLES / "vector-risky.toml"),
+             "--no-config", "--json"])
+        self.assertEqual(code, 1)
+        findings = _json.loads(out)["findings"]
+        self.assertTrue(findings)
+        for f in findings:
+            self.assertTrue(f["title_en"].strip(), f["rule"])
+
+    def test_rules_subcommand_lists_catalog(self):
+        code, out, _ = run_cli(["rules"])
+        self.assertEqual(code, 0)
+        lines = [l for l in out.splitlines() if l.strip()]
+        self.assertEqual(len(lines), 515)
+        self.assertTrue(any(l.startswith("V001 ") for l in lines))
+        self.assertTrue(any(l.startswith("G002 ") for l in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

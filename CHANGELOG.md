@@ -8,6 +8,18 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+### Added
+
+- English rule titles for all 515 rules (513 + G001/G002),
+  derived from the English rule list in README.en.md:
+  `audit --lang en` prints the English title, component and
+  source URL per finding (detail/fix text remains Japanese
+  for now), JSON findings carry `title_en`, SARIF short
+  descriptions are English, and a new `rules` subcommand
+  lists the catalogue. A test pins the catalogue to the
+  known-rule set so a new rule cannot ship without an
+  English title.
+
 ### Fixed
 
 - A Vector config containing invalid UTF-8 (even in a comment) or a

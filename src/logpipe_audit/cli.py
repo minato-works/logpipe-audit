@@ -5,7 +5,8 @@
                   [--kind vector|fluent-bit]
                   [--fail-on high|medium|low|info]
                   [--config .logpipe-audit.yaml] [--no-config]
-                  [--show-suppressed]
+                  [--show-suppressed] [--lang ja|en]
+  logpipe-audit rules [--lang ja|en]
   logpipe-audit tolerance <config> [<config> ...]
                       (--rate-mib-per-min N |
                        --events-per-sec N --avg-event-bytes N)
@@ -34,6 +35,7 @@ import contextlib
 import io
 import json
 import math
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -91,6 +93,11 @@ def main(argv=None) -> int:
                    help="do not auto-detect .logpipe-audit.yaml")
     a.add_argument("--show-suppressed", action="store_true",
                    help="list suppressed findings with their reasons")
+    a.add_argument("--lang", choices=["ja", "en"], default="ja",
+                   help="report language (default: ja; en prints "
+                        "the English rule title, component and "
+                        "source URL only -- detail/fix text is "
+                        "Japanese for now)")
     a.add_argument("--output", default=None, metavar="PATH",
                    help="write the report to PATH instead of stdout "
                         "(e.g. SARIF for MegaLinter cli_sarif_args); "
@@ -110,7 +117,19 @@ def main(argv=None) -> int:
     t.add_argument("--avg-event-bytes", type=float, default=None,
                    help="average event size in bytes "
                         "(with --events-per-sec)")
+    r = sub.add_parser("rules",
+                       help="list every rule ID with its title")
+    r.add_argument("--lang", choices=["ja", "en"], default="en",
+                   help="title language (default: en; ja lists "
+                        "the English catalogue too, since "
+                        "Japanese titles live in README.md)")
     args = p.parse_args(argv)
+
+    if args.cmd == "rules":
+        from .catalog import RULE_TITLES_EN
+        for rule in sorted(RULE_TITLES_EN):
+            print(f"{rule}  {RULE_TITLES_EN[rule]}")
+        return 0
 
     if args.cmd == "tolerance":
         rate_given = args.rate_mib_per_min is not None
@@ -240,7 +259,10 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
         uri = args.config[0] if args.config else "config"
         for f in findings:
             where = f" ({f.component})" if f.component else ""
-            msg = f"[{f.rule}]{where} {f.title} — 修正: {f.fix}"
+            if getattr(args, "lang", "ja") == "en":
+                msg = f"[{f.rule}]{where} {f.title_en}"
+            else:
+                msg = f"[{f.rule}]{where} {f.title} — 修正: {f.fix}"
             msg = " ".join(msg.split())
             print(f"{uri}:1:1: {sev_char[f.severity]}: {msg}")
     elif fmt == "sarif":
@@ -261,15 +283,27 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
         }, ensure_ascii=False, indent=2))
     else:
         print(f"logpipe-audit audit: {', '.join(args.config)} (kind={kind})")
+        en = getattr(args, "lang", "ja") == "en"
         if not findings:
-            print("  指摘なし")
+            print("  no findings" if en else "  指摘なし")
         for f in findings:
             where = f" ({f.component})" if f.component else ""
+            if en:
+                print(f"  [{f.severity.upper()}] {f.rule}{where} "
+                      f"{f.title_en}")
+                m = re.search(r"https?://[^\s/]+(?:/[^\s　（]*)?",
+                              f.source)
+                if m:
+                    print(f"      source: {m.group(0)}")
+                continue
             print(f"  [{f.severity.upper()}] {f.rule}{where} {f.title}")
             print(f"      {f.detail}")
             print(f"      修正: {f.fix}")
             if f.source:
                 print(f"      出典: {f.source} / 対象: {f.applies_to}")
+        if en and findings:
+            print("  (detail/fix text is Japanese for now; "
+                  "run without --lang en for the full report)")
         if suppressed:
             counts = Counter(f.rule for f, _ in suppressed)
             whole = sum(1 for _, sup in suppressed

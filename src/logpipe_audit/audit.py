@@ -601,8 +601,18 @@ class Finding:
     applies_to: str = ""
     component: str = ""  # e.g. "sinks.risky", "OUTPUT http (Match risky.*)"
 
+    @property
+    def title_en(self) -> str:
+        # English catalogue title (catalog.py); falls back to the
+        # Japanese title for a rule missing from the catalogue,
+        # which the catalogue test is meant to prevent.
+        from .catalog import RULE_TITLES_EN
+        return RULE_TITLES_EN.get(self.rule, self.title)
+
     def to_dict(self):
-        return asdict(self)
+        d = asdict(self)
+        d["title_en"] = self.title_en
+        return d
 
 
 @dataclass
