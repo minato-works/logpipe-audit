@@ -94,6 +94,8 @@ logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
 logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
 ```
 
+`tolerance` は、種別不明・送信先なし・重複コンポーネント名・読めない include など推定の前提が崩れた設定では、部分的な推定値を出さず終了コード2で拒否します。
+
 GitHub Action:
 
 ```yaml

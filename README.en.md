@@ -105,6 +105,8 @@ logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
 logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
 ```
 
+`tolerance` refuses (exit 2) rather than estimating from part of a config whose premise is broken: unclassifiable input, no destination, duplicate component names, or an unreadable include.
+
 GitHub Action:
 
 ```yaml
