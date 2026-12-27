@@ -187,7 +187,8 @@ def main(argv=None) -> int:
         try:
             kind, rows = tolerance_files(
                 args.config, bytes_per_minute, args.kind,
-                stdin_bytes=_stdin_bytes(args.config))
+                stdin_bytes=_stdin_bytes(args.config),
+                lang=args.lang)
         except (OSError, ValueError) as e:
             print(f"logpipe-audit: tolerance error: {e}" if en else
                   f"logpipe-audit: toleranceエラー: {e}", file=sys.stderr)
@@ -250,7 +251,8 @@ def main(argv=None) -> int:
     if config_path is not None:
         try:
             suppressions = parse_suppressions(
-                Path(config_path).read_text(encoding="utf-8-sig"), config_path)
+                Path(config_path).read_text(encoding="utf-8-sig"),
+                config_path, lang=args.lang)
         except (OSError, SuppressionError) as e:
             print(f"logpipe-audit: suppression config error: {e}"
                   if args.lang == "en" else

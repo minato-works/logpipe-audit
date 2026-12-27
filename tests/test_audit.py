@@ -2077,6 +2077,47 @@ class TestSuppressions(unittest.TestCase):
             self.assertTrue(all(s["suppression_reason"]
                                 for s in out["suppressed"]))
 
+    def test_parse_and_tolerance_errors_english(self):
+        # --lang en must not leak Japanese through error paths:
+        # suppression-config parse errors and tolerance errors.
+        import re as _re
+        import tempfile
+        from pathlib import Path as _P
+        from logpipe_audit.suppress import (SuppressionError,
+                                        parse_suppressions)
+        kana = _re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+        bad = [
+            "suppressions:\n  - rule: F016\n",
+            "suppressions:\n  - rule: X999\n    reason: typo\n",
+            "suppressions:\n  - rule: F016\n    bogus: x\n"
+            "    reason: r\n",
+            "suppressions:\n  - rule: F016\n    reason: r\n"
+            "    expires: next-year\n",
+            "bogus:\n",
+            "- rule: F016\n",
+        ]
+        for text in bad:
+            with self.assertRaises(SuppressionError) as cm:
+                parse_suppressions(text, lang="en")
+            self.assertIsNone(kana.search(str(cm.exception)),
+                              str(cm.exception))
+        with self.assertRaises(SuppressionError) as cm:
+            parse_suppressions(bad[0])  # default stays Japanese
+        self.assertIsNotNone(kana.search(str(cm.exception)))
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(FileNotFoundError) as cm:
+                tolerance_files([str(_P(td) / "nope.yaml")],
+                                1024**2, lang="en")
+            self.assertIn("not found", str(cm.exception))
+            self.assertIsNone(kana.search(str(cm.exception)))
+        with self.assertRaises(ValueError) as cm:
+            tolerance("hello\n", 1024**2, lang="en")
+        self.assertIsNone(kana.search(str(cm.exception)))
+        with self.assertRaises(ValueError) as cm:
+            tolerance("[sources.in]\ntype = \"stdin\"\n",
+                      1024**2, "vector", lang="en")
+        self.assertIn("no destination", str(cm.exception))
+
     def test_cli_bad_config_exit_2(self):
         import contextlib
         import io

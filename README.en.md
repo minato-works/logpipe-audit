@@ -252,6 +252,9 @@ no public source was confirmed). No rule is added without a source.
 Every rule has an English title: `audit --lang en` prints the
 English title, component and source URL per finding, plus a
 one-sentence English why/fix for all 515 rules.
+Error paths follow `--lang` too: suppression-config parse
+errors and `tolerance` failures (missing files, unreadable
+includes, no destination) are English under `--lang en`.
 JSON findings carry `title_en`, `why_en` and `fix_en`, SARIF
 short descriptions and help text are English, and the `rules`
 subcommand lists the whole catalogue

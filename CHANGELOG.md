@@ -10,6 +10,12 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- English error paths completed: suppression-config parse
+  errors and `tolerance` failures (missing files, unreadable
+  includes, unknown kind, no destination, duplicate
+  components) now follow `--lang en` instead of leaking
+  Japanese; Japanese output is unchanged.
+
 - English output completed beyond audit text: `tolerance`
   gained `--lang en` (text, JSON notes and usage errors),
   `audit --json --lang en` now puts English in the primary

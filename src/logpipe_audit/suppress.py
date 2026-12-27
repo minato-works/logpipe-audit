@@ -72,9 +72,12 @@ def _scalar(value: str) -> str:
     return value
 
 
-def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
+def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml",
+                       lang: str = "ja"):
     """Parse the YAML subset above. Raises SuppressionError on any
-    malformed entry; never silently ignores a line it cannot read."""
+    malformed entry; never silently ignores a line it cannot read.
+    Error messages follow lang (the CLI passes --lang)."""
+    en = lang == "en"
     text = text[1:] if text.startswith("\ufeff") else text
     entries: list[dict] = []
     current: dict | None = None
@@ -89,10 +92,15 @@ def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
                 seen_header = True
                 continue
             raise SuppressionError(
+                f"{source_name}:{lineno}: unreadable line: "
+                f"{stripped!r} (the only top-level key is "
+                "suppressions:)" if en else
                 f"{source_name}:{lineno}: 読めない行: {stripped!r}"
                 "（トップレベルは suppressions: のみ）")
         if not seen_header:
             raise SuppressionError(
+                f"{source_name}:{lineno}: entry before "
+                "suppressions:" if en else
                 f"{source_name}:{lineno}: suppressions: より前に項目がある")
         if stripped.startswith("-"):
             current = {}
@@ -102,15 +110,21 @@ def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
                 continue
         if current is None or ":" not in stripped:
             raise SuppressionError(
+                f"{source_name}:{lineno}: unreadable line: "
+                f"{stripped!r}" if en else
                 f"{source_name}:{lineno}: 読めない行: {stripped!r}")
         key, _, value = stripped.partition(":")
         key = key.strip()
         if key not in _KEYS:
             raise SuppressionError(
+                f"{source_name}:{lineno}: unknown key {key!r} "
+                f"(allowed: {sorted(_KEYS)})" if en else
                 f"{source_name}:{lineno}: 未知のキー {key!r}"
                 f"（使えるのは {sorted(_KEYS)}）")
         if key in current:
             raise SuppressionError(
+                f"{source_name}:{lineno}: duplicate key {key!r}"
+                if en else
                 f"{source_name}:{lineno}: キー {key!r} が重複している")
         current[key] = _scalar(value)
 
@@ -118,15 +132,23 @@ def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
     for i, e in enumerate(entries, 1):
         rule = (e.get("rule") or "").strip().upper()
         if not rule:
-            raise SuppressionError(f"{source_name}: 項目{i}に rule がない")
+            raise SuppressionError(
+                f"{source_name}: entry {i} has no rule" if en else
+                f"{source_name}: 項目{i}に rule がない")
         if rule not in KNOWN_RULES:
             raise SuppressionError(
+                f"{source_name}: entry {i} rule {rule!r} does "
+                "not exist (an error, so a typo cannot look "
+                "like a successful suppression)" if en else
                 f"{source_name}: 項目{i}の rule {rule!r} は存在しない"
                 "（タイプミスのまま抑制したつもりになるのを防ぐため"
                 "エラーにする）")
         reason = (e.get("reason") or "").strip()
         if not reason:
             raise SuppressionError(
+                f"{source_name}: entry {i} ({rule}) has no "
+                "reason; a reason is mandatory (the audit "
+                "trail)" if en else
                 f"{source_name}: 項目{i}（{rule}）に reason がない。"
                 "抑制には理由が必須（監査証跡）")
         expires = None
@@ -135,6 +157,8 @@ def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
                 expires = datetime.date.fromisoformat(e["expires"].strip())
             except ValueError:
                 raise SuppressionError(
+                    f"{source_name}: entry {i} ({rule}) expires "
+                    f"{e['expires']!r} must be YYYY-MM-DD" if en else
                     f"{source_name}: 項目{i}（{rule}）の expires "
                     f"{e['expires']!r} は YYYY-MM-DD 形式で書く") from None
         suppressions.append(Suppression(

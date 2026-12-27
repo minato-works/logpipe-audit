@@ -25497,7 +25497,8 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
 
 
 def tolerance(text: str, bytes_per_minute: float,
-              kind: str | None = None) -> tuple[str, list[dict]]:
+              kind: str | None = None,
+              lang: str = "ja") -> tuple[str, list[dict]]:
     """How long each buffer absorbs inflow while the destination is down.
 
     Capacity is the configured ceiling, not a promise: Vector disk buffers
@@ -25513,18 +25514,21 @@ def tolerance(text: str, bytes_per_minute: float,
     if kind == "vector":
         parsed = _parse_vector(text)
         comps = parsed[0] if parsed else []
-        _tolerance_check(kind, comps)
+        _tolerance_check(kind, comps, lang)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     if kind == "fluent-bit":
         comps = _parse_fluent(text)
-        _tolerance_check(kind, comps)
+        _tolerance_check(kind, comps, lang)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     raise ValueError(
+        "cannot tell the config kind, so endurance cannot be "
+        "estimated (pass --kind or check the config file)"
+        if lang == "en" else
         "設定種別を判定できないため耐久時間を推定できない"
         "（--kind で明示するか、設定ファイルを確認する）")
 
 
-def _tolerance_check(kind, comps):
+def _tolerance_check(kind, comps, lang: str = "ja"):
     """Refuse an estimate whose premise is broken.
 
     A capacity number for a config that does not start (duplicate
@@ -25544,6 +25548,9 @@ def _tolerance_check(kind, comps):
                 seen.add(name)
         if dups:
             raise ValueError(
+                "duplicate component names; the config does "
+                "not start, so no estimate: "
+                + ", ".join(sorted(dups)) if lang == "en" else
                 "コンポーネント名が重複しており設定が起動しないため"
                 "推定できない: " + ", ".join(sorted(dups)))
         broken = [c.label for c in comps
@@ -25552,12 +25559,20 @@ def _tolerance_check(kind, comps):
                   or c.props.get("_merge_unresolved")]
         if broken:
             raise ValueError(
+                "duplicate definitions or unresolved anchors; "
+                "the config does not start, so no estimate: "
+                + ", ".join(sorted(set(broken)))
+                if lang == "en" else
                 "重複定義または未解決アンカーがあり設定が起動"
                 "しないため推定できない: "
                 + ", ".join(sorted(set(broken))))
     dest = "sink" if kind == "vector" else "output"
     if not any(c.kind == dest for c in comps):
         raise ValueError(
+            "no destination (" + dest + ") found, so "
+            "endurance cannot be estimated (the config has "
+            "nowhere to send, or its components could not be "
+            "read)" if lang == "en" else
             "送信先（" + dest + "）が見つからず耐久時間を推定"
             "できない（行き先のない設定か、コンポーネントとして"
             "読めていない）")
@@ -25803,10 +25818,14 @@ def _fluent_include_refs(text: str) -> list[tuple[str, str]]:
     return refs
 
 
-def _resolve_include(ref: str, base_dir: Path, style: str):
+def _resolve_include(ref: str, base_dir: Path, style: str,
+                     lang: str = "ja"):
     """-> (paths, problem or None). Mirrors the documented lookup."""
     if _is_placeholder(ref) or "${" in ref or "{{" in ref:
-        return [], ("include 先がプレースホルダで実効パス不明: " + ref)
+        return [], ("include target is a placeholder, "
+                    "effective path unknown: " + ref
+                    if lang == "en" else
+                    "include 先がプレースホルダで実効パス不明: " + ref)
     candidates = []
     if os.path.isabs(ref):
         candidates = [Path(ref)]
@@ -25824,17 +25843,22 @@ def _resolve_include(ref: str, base_dir: Path, style: str):
             if found:
                 break
         if not found:
-            return [], ("include のワイルドカードに一致するファイルがない: "
+            return [], ("no file matches the include "
+                        "wildcard: " + ref if lang == "en" else
+                        "include のワイルドカードに一致するファイルがない: "
                         + ref)
         return found, None
     for cand in candidates:
         if cand.is_file():
             return [cand], None
-    return [], ("include 先ファイルが見つからない: " + ref
+    return [], ("include target file not found: " + ref
+                + " (base directory: " + str(base_dir) + ")"
+                if lang == "en" else
+                "include 先ファイルが見つからない: " + ref
                 + "（基準ディレクトリ: " + str(base_dir) + "）")
 
 
-def _collect_fluent_files(roots, stdin_text=None):
+def _collect_fluent_files(roots, stdin_text=None, lang: str = "ja"):
     """Follow @INCLUDE / includes: recursively.
     Returns ([(path, text, via)], [problem strings]) where via is
     the reference style that reached the file ("root" for inputs).
@@ -25847,40 +25871,59 @@ def _collect_fluent_files(roots, stdin_text=None):
             # stdin has no directory: relative includes resolve
             # against the current directory, as a shell user expects.
             if "-" in stack:
-                problems.append("include が循環している: -")
+                problems.append(
+                    "include cycle: -" if lang == "en" else
+                    "include が循環している: -")
                 return
             collected.append((path, stdin_text, via))
             for ref, style in _fluent_include_refs(stdin_text):
                 paths, problem = _resolve_include(
-                    ref, Path.cwd(), style)
+                    ref, Path.cwd(), style, lang)
                 if problem:
-                    problems.append(problem + "（- から）")
+                    problems.append(
+                        problem + (" (from -)" if lang == "en"
+                                   else "（- から）"))
                 for inc in paths:
                     visit(inc, stack + ("-",), style)
             return
         real = path.resolve()
         if real in stack:
-            problems.append("include が循環している: " + str(path))
+            problems.append(
+                "include cycle: " + str(path) if lang == "en"
+                else "include が循環している: " + str(path))
             return
         if len(collected) >= _MAX_INCLUDE_FILES:
-            problems.append("include 先が多すぎる（上限 "
-                            + str(_MAX_INCLUDE_FILES) + " ファイル）")
+            problems.append(
+                "too many include targets (limit "
+                + str(_MAX_INCLUDE_FILES) + " files)"
+                if lang == "en" else
+                "include 先が多すぎる（上限 "
+                + str(_MAX_INCLUDE_FILES) + " ファイル）")
             return
         try:
             if path.stat().st_size > _MAX_FILE_BYTES:
-                problems.append("include 先が大きすぎて読まない: "
-                                + str(path))
+                problems.append(
+                    "include target too large to read: "
+                    + str(path) if lang == "en" else
+                    "include 先が大きすぎて読まない: " + str(path))
                 return
             text = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError as e:
-            problems.append("include 先を読めない: " + str(path)
-                            + " (" + str(e) + ")")
+            problems.append(
+                "cannot read include target: " + str(path)
+                + " (" + str(e) + ")" if lang == "en" else
+                "include 先を読めない: " + str(path)
+                + " (" + str(e) + ")")
             return
         collected.append((path, text, via))
         for ref, style in _fluent_include_refs(text):
-            paths, problem = _resolve_include(ref, path.parent, style)
+            paths, problem = _resolve_include(
+                ref, path.parent, style, lang)
             if problem:
-                problems.append(problem + "（" + path.name + " から）")
+                problems.append(
+                    problem + (" (from " + path.name + ")"
+                               if lang == "en" else
+                               "（" + path.name + " から）"))
             for inc in paths:
                 visit(inc, stack + (real,), style)
 
@@ -25974,7 +26017,7 @@ def _looks_like_config(text: str) -> bool:
                for c in _parse_fluent(text))
 
 
-def _walk_config_dir(root: Path):
+def _walk_config_dir(root: Path, lang: str = "ja"):
     """All config files under root. Symlinked directories are
     followed (a config tree reached through a link is still the
     config tree; Kubernetes mounts and repo layouts do this), with
@@ -26004,9 +26047,13 @@ def _walk_config_dir(root: Path):
                 rel = dirpath.parts
             if not any(part.startswith(".") and part not in (".", "..")
                        for part in rel):
-                problems.append("ディレクトリを読めず配下を監査できて"
-                                "いない: " + str(dirpath)
-                                + " (" + str(e) + ")")
+                problems.append(
+                    "cannot read directory, its contents were "
+                    "not audited: " + str(dirpath)
+                    + " (" + str(e) + ")" if lang == "en" else
+                    "ディレクトリを読めず配下を監査できて"
+                    "いない: " + str(dirpath)
+                    + " (" + str(e) + ")")
             continue
         for p in entries:
             try:
@@ -26024,6 +26071,8 @@ def _walk_config_dir(root: Path):
             if p.is_symlink() and not p.exists():
                 if suffix in CONFIG_EXTENSIONS and not hidden:
                     problems.append(
+                        "broken symlink, config file unreadable: "
+                        + str(p) if lang == "en" else
                         "壊れたシンボリックリンクで設定ファイルを読め"
                         "ない: " + str(p))
                 continue
@@ -26059,7 +26108,7 @@ def _walk_config_dir(root: Path):
     return sorted(found, key=str), problems
 
 
-def expand_config_paths(paths, stdin_bytes=None):
+def expand_config_paths(paths, stdin_bytes=None, lang: str = "ja"):
     """Directories expand to their config files (recursive, sorted),
     mirroring --config-dir / wildcard --config. Returns (files,
     problems). Duplicate files are kept once."""
@@ -26073,16 +26122,21 @@ def expand_config_paths(paths, stdin_bytes=None):
             # .github/, suppression config), but not because an
             # ancestor is hidden or the path is relative: auditing
             # ~/.config/vector or ../configs must find its files.
-            found, walk_problems = _walk_config_dir(path)
+            found, walk_problems = _walk_config_dir(path, lang)
             problems += walk_problems
             if not found and not walk_problems:
-                problems.append("ディレクトリに設定ファイルがない: "
-                                + str(path))
+                problems.append(
+                    "no config files in directory: " + str(path)
+                    if lang == "en" else
+                    "ディレクトリに設定ファイルがない: " + str(path))
             candidates = found
         elif path.is_file():
             candidates = [path]
         else:
-            problems.append("設定ファイルが見つからない: " + str(path))
+            problems.append(
+                "config file not found: " + str(path)
+                if lang == "en" else
+                "設定ファイルが見つからない: " + str(path))
             candidates = []
         for cand in candidates:
             real = "-" if str(cand) == "-" else cand.resolve()
@@ -26314,7 +26368,8 @@ def audit_files(paths, kind: str | None = None,
 
 def tolerance_files(paths, bytes_per_minute: float,
                     kind: str | None = None,
-                    stdin_bytes: bytes | None = None) -> tuple[str, list[dict]]:
+                    stdin_bytes: bytes | None = None,
+                    lang: str = "ja") -> tuple[str, list[dict]]:
     """tolerance() over merged multi-file configs / includes.
 
     Missing or unreadable inputs raise OSError instead of returning
@@ -26323,11 +26378,13 @@ def tolerance_files(paths, bytes_per_minute: float,
     to prevent."""
     if not math.isfinite(bytes_per_minute) or bytes_per_minute <= 0:
         raise ValueError("bytes_per_minute must be positive")
-    files, problems = expand_config_paths(paths, stdin_bytes)
+    files, problems = expand_config_paths(paths, stdin_bytes, lang)
     if problems:
         raise FileNotFoundError("; ".join(problems))
     if not files:
-        raise ValueError("推定対象の設定ファイルが見つからない")
+        raise ValueError(
+            "no config file to estimate from" if lang == "en"
+            else "推定対象の設定ファイルが見つからない")
     read = [(_decode_config_bytes(stdin_bytes)
              if str(p) == "-" and stdin_bytes is not None
              else _read_config_text(p)) for p in files]
@@ -26337,6 +26394,10 @@ def tolerance_files(paths, bytes_per_minute: float,
         groups, unknown = _classify_files(files, texts)
         if unknown and len(groups) > 1:
             raise ValueError(
+                "includes files of unknown kind, so the "
+                "estimate would be partial: "
+                + ", ".join(p.name for p in unknown)
+                if lang == "en" else
                 "種別不明のファイルを含み推定が部分的にしか"
                 "ならない: "
                 + ", ".join(p.name for p in unknown))
@@ -26346,7 +26407,7 @@ def tolerance_files(paths, bytes_per_minute: float,
                 _, group_rows = tolerance_files(
                     [str(p) for p in groups[group_kind]],
                     bytes_per_minute, group_kind,
-                    stdin_bytes=stdin_bytes)
+                    stdin_bytes=stdin_bytes, lang=lang)
                 rows += group_rows
             return "mixed", rows
     if kind is None:
@@ -26355,18 +26416,25 @@ def tolerance_files(paths, bytes_per_minute: float,
         collected, inc_problems = _collect_fluent_files(
             files,
             stdin_text=(texts[files.index(Path("-"))]
-                        if Path("-") in files else None))
+                        if Path("-") in files else None),
+            lang=lang)
         if inc_problems:
             raise ValueError(
+                "an include target could not be read, so the "
+                "estimate would be partial: "
+                + "; ".join(inc_problems) if lang == "en" else
                 "include 先を読めず推定が部分的にしかならない: "
                 + "; ".join(inc_problems))
         comps = _merge_fluent_components(collected)
-        _tolerance_check(kind, comps)
+        _tolerance_check(kind, comps, lang)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     if kind == "vector":
         bad = [p.name for p, prob in zip(files, decode_problems) if prob]
         if bad:
             raise ValueError(
+                "includes files Vector cannot load, so the "
+                "estimate premise is broken: " + ", ".join(bad)
+                if lang == "en" else
                 "Vector が読み込めないファイルを含み推定の前提が"
                 "崩れている: " + ", ".join(bad))
         comps = []
@@ -26382,10 +26450,16 @@ def tolerance_files(paths, bytes_per_minute: float,
                 comps.extend(parsed[0])
             elif _has(text, r"sinks|transforms"):
                 raise ValueError(
+                    "could not read the components in "
+                    + path.name + ", so the estimate would be "
+                    "partial" if lang == "en" else
                     path.name + " のコンポーネントを読めず推定が"
                     "部分的にしかならない")
-        _tolerance_check(kind, comps)
+        _tolerance_check(kind, comps, lang)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     raise ValueError(
+        "cannot tell the config kind, so endurance cannot be "
+        "estimated (pass --kind or check the config file)"
+        if lang == "en" else
         "設定種別を判定できないため耐久時間を推定できない"
         "（--kind で明示するか、設定ファイルを確認する）")
