@@ -222,9 +222,11 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 ## ルール（513件＋G001/G002）
 
 全ルールに英語タイトルがある: `audit --lang en` は指摘ごとに
-英語タイトル・コンポーネント・出典URLだけを出す（detail/fix は
-当面日本語）、JSON の各指摘に `title_en`、SARIF の
-shortDescription は英語、`rules` サブコマンドで全カタログを
+英語タイトル・コンポーネント・出典URLを出し、examples で当たる
+ルールと G001/G002 には英語の why/fix 1文も付く（他の detail/fix は
+当面日本語）。JSON の各指摘に `title_en`（該当ルールは
+`why_en`/`fix_en` も）、SARIF の shortDescription は英語
+（該当ルールは help も英語）、`rules` サブコマンドで全カタログを
 一覧できる。
 
 Vector: V001 acknowledgements 無効 / V002 メモリバッファ / V003 when_full=drop_newest /

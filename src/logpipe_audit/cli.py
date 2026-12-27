@@ -96,8 +96,9 @@ def main(argv=None) -> int:
     a.add_argument("--lang", choices=["ja", "en"], default="ja",
                    help="report language (default: ja; en prints "
                         "the English rule title, component and "
-                        "source URL only -- detail/fix text is "
-                        "Japanese for now)")
+                        "source URL, plus an English why/fix for "
+                        "the rules covered by RULE_WHY_FIX_EN; "
+                        "other detail/fix text is Japanese)")
     a.add_argument("--output", default=None, metavar="PATH",
                    help="write the report to PATH instead of stdout "
                         "(e.g. SARIF for MegaLinter cli_sarif_args); "
@@ -261,6 +262,8 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
             where = f" ({f.component})" if f.component else ""
             if getattr(args, "lang", "ja") == "en":
                 msg = f"[{f.rule}]{where} {f.title_en}"
+                if f.fix_en:
+                    msg += f" — fix: {f.fix_en}"
             else:
                 msg = f"[{f.rule}]{where} {f.title} — 修正: {f.fix}"
             msg = " ".join(msg.split())
@@ -291,19 +294,21 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
             if en:
                 print(f"  [{f.severity.upper()}] {f.rule}{where} "
                       f"{f.title_en}")
-                m = re.search(r"https?://[^\s/]+(?:/[^\s　（]*)?",
-                              f.source)
-                if m:
-                    print(f"      source: {m.group(0)}")
+                if f.why_en:
+                    print(f"      {f.why_en}")
+                    print(f"      fix: {f.fix_en}")
+                if f.source_url:
+                    print(f"      source: {f.source_url}")
                 continue
             print(f"  [{f.severity.upper()}] {f.rule}{where} {f.title}")
             print(f"      {f.detail}")
             print(f"      修正: {f.fix}")
             if f.source:
                 print(f"      出典: {f.source} / 対象: {f.applies_to}")
-        if en and findings:
-            print("  (detail/fix text is Japanese for now; "
-                  "run without --lang en for the full report)")
+        if en and any(not f.why_en for f in findings):
+            print("  (detail/fix text for rules without an English "
+                  "why/fix is Japanese for now; run without "
+                  "--lang en for the full report)")
         if suppressed:
             counts = Counter(f.rule for f, _ in suppressed)
             whole = sum(1 for _, sup in suppressed

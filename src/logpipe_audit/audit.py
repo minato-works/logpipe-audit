@@ -602,6 +602,27 @@ class Finding:
     component: str = ""  # e.g. "sinks.risky", "OUTPUT http (Match risky.*)"
 
     @property
+    def why_en(self) -> str:
+        from .catalog import RULE_WHY_FIX_EN
+        return RULE_WHY_FIX_EN.get(self.rule, ("", ""))[0]
+
+    @property
+    def fix_en(self) -> str:
+        from .catalog import RULE_WHY_FIX_EN
+        return RULE_WHY_FIX_EN.get(self.rule, ("", ""))[1]
+
+    @property
+    def source_url(self) -> str:
+        # source mixes the URL with Japanese notes, e.g.
+        # "https://docs.fluentbit.io（Buffering and storage）/自社実測".
+        # The URL is the ASCII run after the scheme; full-width
+        # punctuation and notes must not leak into --lang en output
+        # or SARIF helpUri.
+        m = re.search(r"https?://[^\s\u3000\uff08\uff09\u3001\uff0f]+",
+                      self.source)
+        return m.group(0) if m else ""
+
+    @property
     def title_en(self) -> str:
         # English catalogue title (catalog.py); falls back to the
         # Japanese title for a rule missing from the catalogue,
@@ -612,6 +633,9 @@ class Finding:
     def to_dict(self):
         d = asdict(self)
         d["title_en"] = self.title_en
+        if self.why_en:
+            d["why_en"] = self.why_en
+            d["fix_en"] = self.fix_en
         return d
 
 

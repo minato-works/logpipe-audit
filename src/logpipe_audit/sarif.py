@@ -56,11 +56,18 @@ def _rule_metadata(findings) -> list[dict]:
             # scanning) are the English-facing surface; the
             # Japanese detail/fix stay in fullDescription/help.
             "shortDescription": {"text": f.title_en},
-            "fullDescription": {"text": f.detail},
-            "help": {"text": f"{f.detail}\n\n修正: {f.fix}",
-                     "markdown": (f"{f.detail}\n\n**修正:** {f.fix}"
-                                  + (f"\n\n出典: {f.source}"
-                                     if f.source else ""))},
+            # English why/fix where the catalogue has it (the
+            # example/demo rules); Japanese detail/fix otherwise.
+            "fullDescription": {"text": f.why_en or f.detail},
+            "help": ({"text": f"{f.why_en}\n\nfix: {f.fix_en}",
+                      "markdown": (f"{f.why_en}\n\n**fix:** {f.fix_en}"
+                                   + (f"\n\nsource: {f.source_url}"
+                                      if f.source_url else ""))}
+                     if f.why_en else
+                     {"text": f"{f.detail}\n\n修正: {f.fix}",
+                      "markdown": (f"{f.detail}\n\n**修正:** {f.fix}"
+                                   + (f"\n\n出典: {f.source}"
+                                      if f.source else ""))}),
             "defaultConfiguration": {"level": _LEVEL[f.severity]},
             "properties": {
                 "tags": ["reliability", "correctness", "silent-loss",
@@ -69,8 +76,10 @@ def _rule_metadata(findings) -> list[dict]:
                 "problem.severity": _PROBLEM_SEVERITY[f.severity],
             },
         }
-        if f.source.startswith(("http://", "https://")):
-            rule["helpUri"] = f.source
+        if f.source_url:
+            # source itself mixes Japanese notes after the URL;
+            # helpUri must be the bare URL.
+            rule["helpUri"] = f.source_url
         rules[f.rule] = rule
     return [rules[k] for k in sorted(rules)]
 
@@ -88,7 +97,9 @@ def to_sarif(findings, files, kind: str = "") -> dict:
     seen: dict[str, int] = {}
     results = []
     for f in findings:
-        message = f"{f.title} — {f.detail} 修正: {f.fix}"
+        message = (f"{f.title_en} — {f.why_en} fix: {f.fix_en}"
+                   if f.why_en else
+                   f"{f.title} — {f.detail} 修正: {f.fix}")
         if f.component:
             message = f"[{f.component}] {message}"
         location: dict = {

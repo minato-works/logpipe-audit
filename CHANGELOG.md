@@ -10,6 +10,15 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- English one-sentence why/fix for every rule that fires on the
+  bundled examples, plus G001/G002 (22 rules): `audit --lang en`
+  and errorformat print it, JSON findings carry `why_en`/`fix_en`,
+  and SARIF help/message use it where available. A test pins the
+  set to the rules the examples actually fire. This covers the
+  demo path in English without pretending the other rules'
+  detail/fix text is translated yet.
+
+
 - English rule titles for all 515 rules (513 + G001/G002),
   derived from the English rule list in README.en.md:
   `audit --lang en` prints the English title, component and

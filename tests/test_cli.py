@@ -484,6 +484,39 @@ class TestEnglishCatalog(unittest.TestCase):
         self.assertTrue(any(l.startswith("V001 ") for l in lines))
         self.assertTrue(any(l.startswith("G002 ") for l in lines))
 
+    def test_why_fix_en_covers_examples_in_english(self):
+        from logpipe_audit.audit import KNOWN_RULES
+        from logpipe_audit.catalog import RULE_WHY_FIX_EN
+        self.assertTrue(set(RULE_WHY_FIX_EN) <= set(KNOWN_RULES))
+        # Every rule firing on the bundled examples has why/fix.
+        import glob as _glob
+        import json as _json
+        fired = set()
+        for cfg in sorted(_glob.glob(str(EXAMPLES / "*"))):
+            code, out, _ = run_cli(["audit", cfg, "--no-config",
+                                    "--json"])
+            for f in _json.loads(out)["findings"]:
+                fired.add(f["rule"])
+                if f["rule"] in RULE_WHY_FIX_EN:
+                    self.assertTrue(f["why_en"].strip(), f["rule"])
+                    self.assertTrue(f["fix_en"].strip(), f["rule"])
+        self.assertTrue(fired <= set(RULE_WHY_FIX_EN),
+                        fired - set(RULE_WHY_FIX_EN))
+        for rule, (why, fix) in RULE_WHY_FIX_EN.items():
+            self.assertTrue(why.strip() and fix.strip(), rule)
+            self.assertTrue(all(ord(c) < 0x3000 for c in why + fix),
+                            rule)
+
+    def test_lang_en_prints_why_fix_and_clean_source_url(self):
+        code, out, _ = run_cli(
+            ["audit", str(EXAMPLES / "fluent-bit-risky.conf"),
+             "--no-config", "--lang", "en"])
+        self.assertEqual(code, 1)
+        self.assertIn("fix: Set storage.type filesystem", out)
+        self.assertIn("source: https://docs.fluentbit.io", out)
+        # No Japanese notes may leak into the English report.
+        self.assertTrue(all(ord(c) < 0x3000 for c in out), out)
+
 
 if __name__ == "__main__":
     unittest.main()

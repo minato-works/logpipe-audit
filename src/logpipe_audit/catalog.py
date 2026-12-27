@@ -3,7 +3,8 @@
 Derived from the English rule list in README.en.md (the first
 clause of each entry) so `--lang en` output, JSON `title_en`,
 SARIF short descriptions and the `rules` listing can be read
-without Japanese. Detail and fix text remain Japanese for now;
+without Japanese. Detail and fix text remain Japanese for most rules;
+RULE_WHY_FIX_EN below covers the example/demo rules in English.
 the title plus the rule ID and source URL are the stable,
 searchable handle. A test pins the key set to KNOWN_RULES, so
 adding a rule without an English title fails the suite.
@@ -525,4 +526,61 @@ RULE_TITLES_EN = {
     'F305': 'file output dynamic path ($field) near-miss of a key an earlier filter sets',
     'G001': 'config kind cannot be determined (unaudited)',
     'G002': 'incomplete audit (unresolvable include, duplicate keys, or unloadable config)',
+}
+
+
+# English one-sentence why/fix for the rules a first-time reader is
+# most likely to meet: every rule that fires on the bundled examples,
+# plus G001/G002. This is deliberately not a full translation of the
+# 515 Japanese detail/fix texts; it covers the demo path end to end
+# so `--lang en`, JSON and SARIF are actionable in English there,
+# and grows rule by rule as demand shows which rules people hit.
+# Each entry restates the Japanese detail/fix for that rule (same
+# measured behaviour, same fix); a test pins keys to known rules and
+# forbids Japanese characters.
+RULE_WHY_FIX_EN = {
+    'F001': ("Retry_Limit defaults to 1, so even a short destination outage discards chunks after one retry.",
+             "Raise Retry_Limit substantially, or set it to False/no_limits with buffering sized for the outage."),
+    'F002': ("Mem_Buf_Limit is off by default, so input memory can grow without bound; once a limit is set, a paused input can miss rotated-away lines.",
+             "Set Mem_Buf_Limit explicitly and monitor input-paused logs; note it does not apply with filesystem buffering."),
+    'F003': ("storage.type defaults to memory, so buffered chunks vanish on SIGKILL or restart.",
+             "Set storage.type filesystem with a storage.path on a volume that survives restarts."),
+    'F004': ("Without a DB, tail offsets are not persisted and restart resumes at end-of-file, skipping lines appended while down (measured on 5.2.2).",
+             "Set a DB file on a persistent volume so offsets survive restarts."),
+    'F005': ("Most 4xx responses (except 408/429) are discarded after one attempt regardless of Retry_Limit, and Retry-After is ignored unless throttling is enabled per output.",
+             "On Fluent Bit 5.2+ HTTP/OpenTelemetry/Elasticsearch/OpenSearch outputs set `throttle On`; monitor dropped_records_total and 'chunk will not be retried' logs."),
+    'F009': ("Skip_Long_Lines keeps the file monitored, but the over-long line itself is discarded.",
+             "Raise Buffer_Max_Size to the largest expected line so long lines are delivered, not skipped."),
+    'F011': ("A Tag that matches no OUTPUT Match is deleted at routing time, with no warning (measured on 5.2.2).",
+             "Align the Tag and Match so the input has a destination, or route it to an explicit null output if discarding is intended."),
+    'F013': ("One line over Buffer_Max_Size (default 32k) can stop monitoring of the whole file, silently losing every following line (measured on 5.2.2).",
+             "Set Skip_Long_Lines On so only the long line is dropped, and raise Buffer_Max_Size to the expected maximum line length."),
+    'F016': ("When storage.total_limit_size is reached, the oldest filesystem chunks are discarded to make room.",
+             "Confirm this discard policy is intended, size it for flow x expected outage, and monitor limit/discard events."),
+    'F019': ("storage.backlog.flush_on_shutdown is off by default, so shutdown does not flush backlog chunks; this only bites when storage.path is volatile or the grace period ends in SIGKILL.",
+             "If storage.path does not survive restarts, set it On and extend Grace and the orchestrator termination grace period."),
+    'F020': ("A large scheduler.cap delays retries after the destination recovers (default cap 2000s), so backlogged chunks can wait ~33 minutes.",
+             "Derive scheduler.cap from the acceptable post-recovery delay, trading off retry concentration on the destination."),
+    'F032': ("storage.max_chunks_up (default 128) is a shared up-chunk pool across all filesystem-buffered inputs with no per-destination reservation, so one unreachable unlimited-retry destination can starve healthy destinations.",
+             "Monitor up/busy chunk counts and size storage.max_chunks_up for outage length x chunk rate (at a memory cost), or split Fluent Bit instances per destination."),
+    'G001': ("This input was not recognised as a Vector or Fluent Bit config, so it was not audited; a clean result would be a lie.",
+             "Pass the config with an explicit --kind, or remove it from the audited set if it is not a pipeline config."),
+    'G002': ("The audit could not be completed for this input (unreadable, unparseable, or an unresolved include), so findings may be missing.",
+             "Fix the reported read/parse/include problem and re-run; do not treat this run as a clean audit."),
+    'V001': ("With acknowledgements disabled, sources treat acceptance as completion while in-flight events (about 8,000 per sink plus transform stages) vanish on kill/restart.",
+             "Enable acknowledgements per sink (or globally) and keep sender timeouts longer than the slowest delivery path."),
+    'V002': ("The default memory buffer (500 events) loses everything buffered when the process dies.",
+             "Use buffer.type = \"disk\", or a memory stage with when_full = \"overflow\" feeding a disk stage; size max_size allowing for the 128MiB reserve."),
+    'V003': ("when_full = drop_newest discards new events once the buffer is full, while senders still see success.",
+             "Confirm the loss is acceptable; otherwise use block with acknowledgements or more capacity, and monitor drop metrics."),
+    'V005': ("decrease_ratio is outside the documented 0 < value < 1 range; vector validate accepts it (measured on 0.64.0), so behaviour is undefined.",
+             "Bring decrease_ratio inside 0 < value < 1 (default 0.9) and check the range in CI."),
+    'V006': ("ewma_alpha outside 0 < value < 1 can panic under latency variation and exit with code 0, delivering almost nothing (measured on 0.64.0).",
+             "Bring ewma_alpha inside 0 < value < 1 (default 0.4) and monitor ERROR logs and delivery rate, not just exit code."),
+    'V013': ("This output leads nowhere: events routed here reach no sink and are deleted without warnings.",
+             "Wire the branch/output to a sink, or make the discard explicit (e.g. reroute_unmatched = false) if it is intended."),
+    'V018': ("The sink template references a field nothing upstream guarantees; events missing it are dropped (Loki labels are the measured exception: the label is omitted).",
+             "Guarantee a default upstream (if !exists(.field) { .field = \"unknown\" }) or remove the template reference; monitor template_failed."),
+    'V155': ("A console sink without target defaults to stdout, which may not be where the logs are collected from.",
+             "Set target explicitly (stdout/stderr) to match the collection path."),
 }
