@@ -10,6 +10,12 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- English why/fix extended from 362 to 402 rules: V181-V200
+  and F181-F200 now explain themselves in English under
+  audit --lang en, JSON and SARIF, restated from the
+  Japanese detail/fix with the same measured behaviour.
+  A test pins the batch so a sync cannot silently drop it.
+
 - English why/fix extended from 322 to 362 rules: V161-V180
   and F161-F180 now explain themselves in English under
   audit --lang en, JSON and SARIF, restated from the
