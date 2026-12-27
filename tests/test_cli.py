@@ -116,7 +116,7 @@ class TestCliContract(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
             cfg = Path(td) / "src-only.yaml"
-            cfg.write_text("sources:\n  in:\n    type: stdin\n")
+            cfg.write_text("sources:\n  in2:\n    type: stdin\n")
             code, out, err = run_cli(
                 ["tolerance", str(cfg), "--rate-mib-per-min", "32"])
         self.assertEqual(code, 2)
@@ -348,6 +348,99 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(pathlib.Path(sup).read_text(encoding="utf-8"),
                          "suppressions: []\n")
+
+    RISKY_YAML = ("sources:\n  in2:\n    type: demo_logs\n"
+                  "sinks:\n  out2:\n    type: blackhole\n"
+                  "    inputs: [nonexistent]\n")
+
+    def _symlink(self, target, link):
+        import os
+        try:
+            os.symlink(target, link)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+
+    def test_symlinked_subdir_in_directory_is_audited(self):
+        # 2026-12-27: a config tree reached through a symlinked
+        # directory was silently skipped by the directory scan,
+        # so CI passed on a partial audit.
+        import os
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        real = self.dir / "elsewhere"
+        real.mkdir()
+        (real / "risky.yaml").write_text(self.RISKY_YAML,
+                                         encoding="utf-8")
+        scan = self.dir / "scan"
+        scan.mkdir()
+        (scan / "main.toml").write_text(
+            '[sources.in]\ntype = "stdin"\n' + self.SAFE_SINK,
+            encoding="utf-8")
+        self._symlink(real, scan / "linked")
+        code, out, _ = run_cli(["audit", str(scan), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("sinks.out2", out)
+
+    def test_symlink_cycle_in_directory_terminates(self):
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self._symlink(self.dir, self.dir / "loop")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("G002", out)
+
+    def test_broken_config_symlink_in_directory_is_g002(self):
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self._symlink(self.dir / "nope.yaml", self.dir / "broken.yaml")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("G002", out)
+
+    def test_extensionless_and_cfg_configs_in_directory_audited(self):
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self.write("extra", self.RISKY_YAML)
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("sinks.out2", out)
+
+    def test_prose_extensionless_file_not_pulled_into_scan(self):
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self.write("LICENSE",
+                   "fluent-bit and sources: are mentioned here\n")
+        self.write("notes.txt", self.RISKY_YAML)
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("G002", out)
+
+    def test_output_refuses_hardlink_and_include_overwrite(self):
+        import os
+        cfg = self.write("cfg.toml", '[sources.in]\ntype = "stdin"\n'
+                         + self.SAFE_SINK)
+        before = pathlib.Path(cfg).read_text(encoding="utf-8")
+        hard = self.dir / "report.txt"
+        try:
+            os.link(cfg, hard)
+        except OSError:
+            self.skipTest("hardlinks unavailable")
+        code, _, _ = run_cli(
+            ["audit", cfg, "--no-config", "--output", str(hard)])
+        self.assertEqual(code, 2)
+        self.assertEqual(pathlib.Path(cfg).read_text(encoding="utf-8"),
+                         before)
+        inc = self.write("inc.conf",
+                         "[OUTPUT]\n    Name null\n    Match *\n")
+        main_cfg = self.write(
+            "main.conf",
+            "[SERVICE]\n    Flush 1\n@INCLUDE inc.conf\n"
+            "[INPUT]\n    Name dummy\n")
+        code, _, _ = run_cli(
+            ["audit", main_cfg, "--no-config", "--output", inc])
+        self.assertEqual(code, 2)
+        self.assertIn("[OUTPUT]",
+                      pathlib.Path(inc).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

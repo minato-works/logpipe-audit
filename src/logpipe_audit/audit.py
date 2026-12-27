@@ -25675,29 +25675,91 @@ def _parse_vector_file(path: Path, text: str,
     return _parse_vector(f"{section}:\n  {name}:\n" + indented)
 
 
-def expand_config_paths(paths):
-    """Directories expand to their config files (recursive, sorted),
-    mirroring --config-dir / wildcard --config. Returns (files,
-    problems). Duplicate files are kept once."""
-    files, problems, seen = [], [], set()
-    for raw in paths:
-        path = Path(raw)
-        if path.is_dir():
-            # Skip hidden entries below the given directory (e.g.
-            # .github/, .logpipe-audit.yaml), but not because an ancestor
-            # is hidden or the path is relative: auditing
-            # ~/.config/vector or ../configs must find its files.
-            found = []
-            for p in sorted(path.rglob("*")):
-                if not p.is_file() \
-                        or p.suffix.lower() not in CONFIG_EXTENSIONS:
-                    continue
-                try:
-                    rel_parts = p.relative_to(path).parts
-                except ValueError:
-                    rel_parts = p.parts
-                if any(part.startswith(".") and part not in (".", "..")
-                       for part in rel_parts):
+# Extensionless / .cfg / .ini files are not loaded by --config-dir
+# style loaders, but a directory handed to the audit is expected to
+# be audited whole: a recognisable config under one of these names
+# must not pass unaudited just because of its suffix. Documentation
+# suffixes (.md/.txt/...) stay excluded: READMEs embed example
+# configs that parse, and auditing them would fail every repo scan.
+_EXTRA_CONFIG_EXTENSIONS = ("", ".cfg", ".ini", ".config")
+_NON_CONFIG_NAMES = {"makefile", "dockerfile", "license", "licence",
+                     "copying", "notice", "readme", "changelog",
+                     "authors", "contributors", "codeowners"}
+_PRUNED_DIRS = {".git", ".hg", ".svn"}
+
+
+def _looks_like_config(text: str) -> bool:
+    """Stronger than detect_kind: actual component structure, so a
+    prose file merely mentioning fluent-bit / sources: is not
+    pulled into a directory scan."""
+    if "\x00" in text:
+        return False
+    parsed = _parse_vector(text, allow_source_only=True)
+    if parsed and any(c.kind in ("source", "transform", "sink")
+                      for c in parsed[0]):
+        return True
+    return any(c.kind in ("input", "output", "service", "parser",
+                          "multiline_parser")
+               for c in _parse_fluent(text))
+
+
+def _walk_config_dir(root: Path):
+    """All config files under root. Symlinked directories are
+    followed (a config tree reached through a link is still the
+    config tree; Kubernetes mounts and repo layouts do this), with
+    visited-directory protection so link cycles terminate. A
+    broken symlink with a config suffix and an unreadable
+    non-hidden directory are problems, not silent skips: both can
+    hide configs the audit then claims to have covered."""
+    found, problems = [], []
+    visited = set()
+    stack = [root]
+    while stack:
+        dirpath = stack.pop()
+        try:
+            st = dirpath.stat()
+        except OSError:
+            continue
+        key = (st.st_dev, st.st_ino)
+        if key in visited:
+            continue
+        visited.add(key)
+        try:
+            entries = sorted(dirpath.iterdir(), key=lambda p: p.name)
+        except OSError as e:
+            try:
+                rel = dirpath.relative_to(root).parts
+            except ValueError:
+                rel = dirpath.parts
+            if not any(part.startswith(".") and part not in (".", "..")
+                       for part in rel):
+                problems.append("ディレクトリを読めず配下を監査できて"
+                                "いない: " + str(dirpath)
+                                + " (" + str(e) + ")")
+            continue
+        for p in entries:
+            try:
+                rel_parts = p.relative_to(root).parts
+            except ValueError:
+                rel_parts = p.parts
+            hidden = any(part.startswith(".")
+                         and part not in (".", "..")
+                         for part in rel_parts)
+            if p.is_dir():
+                if p.name not in _PRUNED_DIRS:
+                    stack.append(p)
+                continue
+            suffix = p.suffix.lower()
+            if p.is_symlink() and not p.exists():
+                if suffix in CONFIG_EXTENSIONS and not hidden:
+                    problems.append(
+                        "壊れたシンボリックリンクで設定ファイルを読め"
+                        "ない: " + str(p))
+                continue
+            if not p.is_file():
+                continue
+            if suffix in CONFIG_EXTENSIONS:
+                if hidden:
                     # Hidden entries are skipped in a repo scan
                     # (.github/, suppression config), but Vector
                     # --config-dir does load .hidden.toml
@@ -25712,7 +25774,35 @@ def expand_config_paths(paths):
                     if detect_kind(hidden_text) == "unknown":
                         continue
                 found.append(p)
-            if not found:
+            elif suffix in _EXTRA_CONFIG_EXTENSIONS and not hidden \
+                    and p.name.lower() not in _NON_CONFIG_NAMES:
+                try:
+                    if p.stat().st_size > _MAX_FILE_BYTES:
+                        continue
+                    text = p.read_text(encoding="utf-8-sig",
+                                       errors="replace")
+                except OSError:
+                    continue
+                if _looks_like_config(text):
+                    found.append(p)
+    return sorted(found, key=str), problems
+
+
+def expand_config_paths(paths):
+    """Directories expand to their config files (recursive, sorted),
+    mirroring --config-dir / wildcard --config. Returns (files,
+    problems). Duplicate files are kept once."""
+    files, problems, seen = [], [], set()
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            # Skip hidden entries below the given directory (e.g.
+            # .github/, suppression config), but not because an
+            # ancestor is hidden or the path is relative: auditing
+            # ~/.config/vector or ../configs must find its files.
+            found, walk_problems = _walk_config_dir(path)
+            problems += walk_problems
+            if not found and not walk_problems:
                 problems.append("ディレクトリに設定ファイルがない: "
                                 + str(path))
             candidates = found
@@ -25727,6 +25817,15 @@ def expand_config_paths(paths):
                 seen.add(real)
                 files.append(cand)
     return files, problems
+
+
+def include_closure_paths(files):
+    """Fluent Bit include closure of files (roots included), so
+    callers can protect every file the audit read, not just the
+    ones named on the command line."""
+    collected, _problems = _collect_fluent_files(files)
+    return [p for p, _text, _via in collected]
+
 
 
 def _detect_kind_files(files, texts) -> str:

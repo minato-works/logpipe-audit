@@ -38,7 +38,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 from . import __version__
-from .audit import audit_files, expand_config_paths, tolerance_files
+from .audit import (audit_files, expand_config_paths,
+                    include_closure_paths, tolerance_files)
 from .sarif import to_sarif
 from .suppress import (SuppressionError, apply_suppressions,
                        parse_suppressions)
@@ -192,11 +193,27 @@ def main(argv=None) -> int:
         # config with the report: that destroys the audited file
         # (and the next run audits the report instead).
         out_resolved = Path(args.output).resolve()
-        protected = [p.resolve() for p in
-                     expand_config_paths(args.config)[0]]
+        input_files = expand_config_paths(args.config)[0]
+        protected_paths = list(input_files)
+        if kind in ("fluent-bit", "mixed"):
+            # The audit also read the include closure; overwriting
+            # an included file destroys part of the audited config
+            # just as surely as overwriting a named input.
+            protected_paths += include_closure_paths(input_files)
         if config_path is not None:
-            protected.append(Path(config_path).resolve())
-        if out_resolved in protected:
+            protected_paths.append(Path(config_path))
+        # resolve() catches symlink aliases but not hardlinks: a
+        # hardlinked --output truncates the input inode itself.
+        # Compare (device, inode) whenever both sides exist.
+        def _same_inode(a, b):
+            try:
+                sa, sb = a.stat(), b.stat()
+            except OSError:
+                return False
+            return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+        if out_resolved in [p.resolve() for p in protected_paths] \
+                or any(_same_inode(Path(args.output), p)
+                       for p in protected_paths):
             print(f"logpipe-audit: 出力エラー: --output が監査対象または"
                   "抑制設定と同じパスを指しているため上書きしない: "
                   f"{args.output}", file=sys.stderr)

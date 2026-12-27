@@ -10,6 +10,8 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Directory audits no longer silently skip parts of the tree: symlinked subdirectories are followed (with cycle protection), extensionless / `.cfg` / `.ini` files whose component structure parses as a Vector / Fluent Bit config are audited, and a broken config symlink or unreadable subdirectory is a G002 high finding instead of a clean pass on a partial audit. Documentation files that merely embed example configs stay excluded. `--output` also refuses to overwrite a Fluent Bit included file, and a hardlink to an input / include / suppression config is refused by inode comparison, not just by resolved path.
+
 - `tolerance` no longer prints a confident estimate (exit 0) for
   a config whose premise is broken: unclassifiable input, no
   destination (source-only / input-only), duplicate Vector

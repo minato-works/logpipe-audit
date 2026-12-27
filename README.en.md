@@ -186,6 +186,7 @@ descriptor; the descriptor itself pins the package version.
   (wildcards, recursion, cycle detection) and YAML `includes:`.
   An include that cannot be resolved is a high-severity G002 finding,
   so CI never passes on an incomplete audit.
+- Directory audits follow symlinked subdirectories (cycles terminate), include extensionless / `.cfg` / `.ini` files whose component structure parses as a config, and report broken config symlinks or unreadable subdirectories as G002 (high) instead of skipping them silently. `--output` refuses to overwrite an input, an included file, or the suppression config, hardlinks included.
 - Formats: Vector TOML / YAML / JSON, Fluent Bit classic / YAML,
   including configs embedded in Kubernetes ConfigMap block strings and
   Helm values (`customConfig:`, `config.inputs:`, ...). The audit target

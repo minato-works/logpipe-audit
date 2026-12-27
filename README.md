@@ -166,6 +166,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
   YAML の `includes:` に対応。相対パス解決は公式仕様どおり）。
   Fluent Operator CRD（ClusterOutput 等）は未対応で、監査済みに見せないためG002（high）として出す。Vector 設定内のコンポーネント／キーの重複定義（validate が duplicate entry で拒否、0.64.0 実測）も、定義をマージして監査済みに見せないため G002（high）として出す。include 先が読めない・一致しない・循環する場合も G002（high）として
   出し、監査が不完全なまま CI が通らないようにする。
+- ディレクトリ監査はシンボリックリンク先のサブディレクトリも辿り（循環は検出して止まる）、拡張子なし／`.cfg`／`.ini` でもコンポーネント構造が読める設定は監査対象に含める。壊れた設定リンクや読めないサブディレクトリは黙って飛ばさず G002（high）。`--output` は入力・include 先・抑制設定と同じファイル（ハードリンク含む）への上書きを拒否する。
 - 対応形式: Vector TOML / YAML / JSON、Fluent Bit classic / YAML。
   Kubernetes ConfigMap のブロック文字列や Helm values（`customConfig:` /
   `config.inputs:` 等）に埋め込まれた設定も、コンポーネント単位で解析する。
