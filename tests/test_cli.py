@@ -526,6 +526,49 @@ class TestEnglishCatalog(unittest.TestCase):
             self.assertTrue(all(ord(c) < 0x3000 for c in why + fix),
                             rule)
 
+    def test_lang_en_json_primary_fields_are_english(self):
+        import json as _json
+        code, out, _ = run_cli(
+            ["audit", str(EXAMPLES / "vector-risky.toml"),
+             "--no-config", "--json", "--lang", "en"])
+        self.assertEqual(code, 1)
+        for f in _json.loads(out)["findings"]:
+            for key in ("title", "detail", "fix", "source",
+                        "applies_to"):
+                self.assertTrue(
+                    all(ord(c) < 0x3000 for c in f[key]),
+                    (f["rule"], key, f[key]))
+            self.assertEqual(f["title"], f["title_en"])
+            self.assertIn("title_ja", f)
+        # Japanese mode keeps Japanese primary fields.
+        code, out, _ = run_cli(
+            ["audit", str(EXAMPLES / "vector-risky.toml"),
+             "--no-config", "--json"])
+        f = _json.loads(out)["findings"][0]
+        self.assertTrue(any(ord(c) >= 0x3000 for c in f["title"]))
+
+    def test_tolerance_lang_en_text_json_and_errors(self):
+        import json as _json
+        code, out, _ = run_cli(
+            ["tolerance", str(EXAMPLES / "vector-risky.toml"),
+             "--rate-mib-per-min", "10", "--lang", "en"])
+        self.assertEqual(code, 0)
+        self.assertIn("inflow", out)
+        self.assertTrue(all(ord(c) < 0x3000 for c in out), out)
+        code, out, _ = run_cli(
+            ["tolerance", str(EXAMPLES / "fluent-bit-risky.conf"),
+             "--rate-mib-per-min", "10", "--lang", "en", "--json"])
+        self.assertEqual(code, 0)
+        for row in _json.loads(out)["buffers"]:
+            self.assertTrue(
+                all(ord(c) < 0x3000 for c in row["note"]), row)
+            self.assertIn("note_ja", row)
+        code, _, err = run_cli(
+            ["tolerance", str(EXAMPLES / "vector-risky.toml"),
+             "--lang", "en"])
+        self.assertEqual(code, 2)
+        self.assertIn("is required", err)
+
     def test_lang_en_prints_why_fix_and_clean_source_url(self):
         code, out, _ = run_cli(
             ["audit", str(EXAMPLES / "fluent-bit-risky.conf"),

@@ -630,12 +630,28 @@ class Finding:
         from .catalog import RULE_TITLES_EN
         return RULE_TITLES_EN.get(self.rule, self.title)
 
-    def to_dict(self):
+    def to_dict(self, lang: str = "ja"):
         d = asdict(self)
         d["title_en"] = self.title_en
         if self.why_en:
             d["why_en"] = self.why_en
             d["fix_en"] = self.fix_en
+        if lang == "en" and self.why_en:
+            # English consumers read the primary fields; the
+            # Japanese originals stay available as *_ja and the
+            # *_en duplicates keep older consumers working.
+            d["title_ja"], d["detail_ja"], d["fix_ja"] = (
+                self.title, self.detail, self.fix)
+            d["title"] = self.title_en
+            d["detail"] = self.why_en
+            d["fix"] = self.fix_en
+            if self.source_url and self.source_url != self.source:
+                d["source_ja"] = self.source
+                d["source"] = self.source_url
+            applies = self.applies_to.split("（")[0].strip()
+            if applies != self.applies_to:
+                d["applies_to_ja"] = self.applies_to
+                d["applies_to"] = applies
         return d
 
 
@@ -25550,12 +25566,13 @@ def _tolerance_check(kind, comps):
 def _tolerance_rows(kind, comps, bytes_per_minute):
     rows: list[dict] = []
 
-    def row(component, buffer, capacity_bytes, note):
+    def row(component, buffer, capacity_bytes, note, note_en):
         minutes = (capacity_bytes / bytes_per_minute
                    if capacity_bytes is not None else None)
         rows.append({"component": component, "buffer": buffer,
                      "capacity_bytes": capacity_bytes,
-                     "minutes": minutes, "note": note})
+                     "minutes": minutes, "note": note,
+                     "note_en": note_en})
 
     if kind == "vector":
         if comps:
@@ -25564,12 +25581,16 @@ def _tolerance_rows(kind, comps, bytes_per_minute):
                     continue
                 if (c.get("type") or "").lower() == "blackhole":
                     row(c.label, "blackhole", 0,
-                        "意図的破棄 sink。耐える時間は0分（V012）")
+                        "意図的破棄 sink。耐える時間は0分（V012）",
+                        "Intentional-discard sink; endurance is "
+                        "0 minutes (V012)")
                     continue
                 stages = _vector_buffer_stages(c)
                 if not stages:
                     row(c.label, "empty", None,
-                        "buffer: [] で段がなく容量を計算できない（V023）")
+                        "buffer: [] で段がなく容量を計算できない（V023）",
+                        "buffer: [] has no stages, so capacity "
+                        "cannot be computed (V023)")
                     continue
                 reachable, still = [], True
                 for stage in stages:
@@ -25596,38 +25617,61 @@ def _tolerance_rows(kind, comps, bytes_per_minute):
                 if disk_caps and not unknown_disk:
                     note = ("到達可能な disk 段の実効容量合計"
                             "（各段 max_size - 128MiB、自社実測）")
+                    note_en = ("Sum of reachable disk stages' "
+                               "effective capacity (each stage "
+                               "max_size - 128MiB, measured)")
                     if memory_events:
                         note += (f"。ほかにメモリ段約{memory_events}"
                                  "イベント分（揮発）")
+                        note_en += (f"; plus a memory stage of "
+                                    f"about {memory_events} events "
+                                    "(volatile)")
                     if not all(reachable):
                         note += "。到達不能段は容量に含めていない（V023）"
+                        note_en += ("; unreachable stages are not "
+                                    "counted (V023)")
                     row(c.label, "disk" if len(stages) == 1 else "topology",
-                        sum(disk_caps), note)
+                        sum(disk_caps), note, note_en)
                 elif unknown_disk:
                     row(c.label, "disk", None,
-                        "max_size が無く容量を計算できない（V010）")
+                        "max_size が無く容量を計算できない（V010）",
+                        "max_size is missing, so capacity cannot "
+                        "be computed (V010)")
                 else:
                     events = memory_events or 500
                     note = (f"メモリバッファは約{events}イベント分。流量ではなく"
                             "イベント数で決まるため、平均イベントサイズから"
                             "換算すること")
+                    note_en = (f"Memory buffer holds about "
+                               f"{events} events; endurance depends "
+                               "on event count, not byte rate, so "
+                               "convert via the average event size")
                     if not all(reachable):
                         note += "。到達不能な後段は容量に含めていない（V023）"
-                    row(c.label, "memory", None, note)
+                        note_en += ("; unreachable later stages "
+                                    "are not counted (V023)")
+                    row(c.label, "memory", None, note, note_en)
     elif kind == "fluent-bit":
         for c in comps:
             if c.kind != "output":
                 continue
             if (c.get("name") or "").lower() == "null":
-                row(c.label, "null", 0, "意図的破棄 output。耐える時間は0分（F010）")
+                row(c.label, "null", 0,
+                    "意図的破棄 output。耐える時間は0分（F010）",
+                    "Intentional-discard output; endurance is "
+                    "0 minutes (F010)")
                 continue
             limit = _parse_size_value(c.get("storage.total_limit_size"))
             if limit is None:
                 row(c.label, "filesystem?", None,
-                    "storage.total_limit_size が無く、ディスク容量次第（F008 参照）")
+                    "storage.total_limit_size が無く、ディスク容量次第（F008 参照）",
+                    "No storage.total_limit_size; endurance "
+                    "depends on disk capacity (see F008)")
             else:
                 row(c.label, "filesystem", limit,
-                    "storage.total_limit_size が上限。超過分は最古チャンクから破棄")
+                    "storage.total_limit_size が上限。超過分は最古チャンクから破棄",
+                    "storage.total_limit_size is the cap; "
+                    "overflow discards the oldest chunks")
     return rows
 
 

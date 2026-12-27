@@ -132,8 +132,10 @@ def to_sarif(findings, files, kind: str = "") -> dict:
             "properties": {
                 "severity": f.severity,
                 "component": f.component,
-                "source": f.source,
-                "applies_to": f.applies_to,
+                # SARIF is the English-facing surface: bare URL
+                # and version range, no Japanese notes.
+                "source": f.source_url or f.source,
+                "applies_to": f.applies_to.split("（")[0].strip(),
             },
         }
         results.append(result)

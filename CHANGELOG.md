@@ -10,6 +10,14 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- English output completed beyond audit text: `tolerance`
+  gained `--lang en` (text, JSON notes and usage errors),
+  `audit --json --lang en` now puts English in the primary
+  title/detail/fix/source/applies_to fields (Japanese kept
+  as `*_ja`), and suppressed-finding summaries, suppression
+  warnings and SARIF properties no longer leak Japanese
+  into English reports.
+
 - English why/fix completed for all 515 rules: the final
   batch F273-F305 brings coverage from 482 to 515, so
   audit --lang en, JSON and SARIF now explain every rule

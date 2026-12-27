@@ -90,7 +90,7 @@ logpipe-audit audit examples/vector-risky.toml
 ```sh
 logpipe-audit audit <config> [<config> ...] [--json | --sarif] [--kind vector|fluent-bit] [--fail-on high|medium|low|info] [--config .logpipe-audit.yaml] [--no-config] [--show-suppressed]
 # 送信先障害に何分耐えるか（バッファ実効容量 ÷ 流入流量）
-logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32
+logpipe-audit tolerance <config> [<config> ...] --rate-mib-per-min 32 [--lang ja|en]
 logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-event-bytes 500
 ```
 

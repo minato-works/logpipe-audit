@@ -144,7 +144,7 @@ def parse_suppressions(text: str, source_name: str = ".logpipe-audit.yaml"):
     return suppressions
 
 
-def apply_suppressions(findings, suppressions, today=None):
+def apply_suppressions(findings, suppressions, today=None, lang="ja"):
     """Split findings into (kept, suppressed, warnings).
 
     suppressed is a list of (finding, suppression). Expired entries do
@@ -156,11 +156,20 @@ def apply_suppressions(findings, suppressions, today=None):
     active = []
     for s in suppressions:
         if s.expires is not None and s.expires < today:
-            warnings.append(
-                f"抑制 {s.rule}"
-                + (f"（{s.component}）" if s.component else "（全体）")
-                + f" は期限切れ（expires: {s.expires.isoformat()}）。"
-                "指摘は復活している。理由がまだ有効なら期限を延ばすこと")
+            if lang == "en":
+                warnings.append(
+                    f"suppression {s.rule}"
+                    + (f" ({s.component})" if s.component
+                       else " (all components)")
+                    + f" expired (expires: {s.expires.isoformat()}); "
+                    "the finding is back. Extend the expiry if "
+                    "the reason still holds")
+            else:
+                warnings.append(
+                    f"抑制 {s.rule}"
+                    + (f"（{s.component}）" if s.component else "（全体）")
+                    + f" は期限切れ（expires: {s.expires.isoformat()}）。"
+                    "指摘は復活している。理由がまだ有効なら期限を延ばすこと")
         else:
             active.append(s)
     used = set()
@@ -174,9 +183,18 @@ def apply_suppressions(findings, suppressions, today=None):
             suppressed.append((finding, hit))
     for s in active:
         if id(s) not in used:
-            warnings.append(
-                f"抑制 {s.rule}"
-                + (f"（{s.component}）" if s.component else "（全体）")
-                + " はどの指摘にも一致しなかった（陳腐化した例外か、"
-                "コンポーネント名の不一致。不要なら削除すること）")
+            if lang == "en":
+                warnings.append(
+                    f"suppression {s.rule}"
+                    + (f" ({s.component})" if s.component
+                       else " (all components)")
+                    + " matched no finding (stale exception or "
+                    "component-name mismatch; delete it if "
+                    "unneeded)")
+            else:
+                warnings.append(
+                    f"抑制 {s.rule}"
+                    + (f"（{s.component}）" if s.component else "（全体）")
+                    + " はどの指摘にも一致しなかった（陳腐化した例外か、"
+                    "コンポーネント名の不一致。不要なら削除すること）")
     return kept, suppressed, warnings

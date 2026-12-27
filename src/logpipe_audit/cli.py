@@ -11,6 +11,7 @@
                       (--rate-mib-per-min N |
                        --events-per-sec N --avg-event-bytes N)
                       [--json] [--kind vector|fluent-bit]
+                      [--lang ja|en]
 
 <config> may be a directory (all config files under it, recursive).
 Several files are audited as one merged configuration, the way
@@ -57,7 +58,15 @@ def _stdin_bytes(configs):
     return sys.stdin.buffer.read()
 
 
-def _fmt_minutes(minutes) -> str:
+def _fmt_minutes(minutes, lang: str = "ja") -> str:
+    if lang == "en":
+        if minutes is None:
+            return "not computable"
+        if minutes < 1:
+            return f"about {minutes * 60:.0f} seconds"
+        if minutes < 120:
+            return f"about {minutes:.1f} minutes"
+        return f"about {minutes / 60:.1f} hours"
     if minutes is None:
         return "計算不可"
     if minutes < 1:
@@ -126,6 +135,8 @@ def main(argv=None) -> int:
     t.add_argument("--avg-event-bytes", type=float, default=None,
                    help="average event size in bytes "
                         "(with --events-per-sec)")
+    t.add_argument("--lang", choices=["ja", "en"], default="ja",
+                   help="report language (default: ja)")
     r = sub.add_parser("rules",
                        help="list every rule ID with its title")
     r.add_argument("--lang", choices=["ja", "en"], default="en",
@@ -141,16 +152,20 @@ def main(argv=None) -> int:
         return 0
 
     if args.cmd == "tolerance":
+        en = args.lang == "en"
         rate_given = args.rate_mib_per_min is not None
         events_given = (args.events_per_sec is not None
                         or args.avg_event_bytes is not None)
         if rate_given and events_given:
-            t.error("--rate-mib-per-min と --events-per-sec / "
+            t.error("do not combine --rate-mib-per-min with "
+                    "--events-per-sec / --avg-event-bytes" if en else
+                    "--rate-mib-per-min と --events-per-sec / "
                     "--avg-event-bytes は併用できない")
         if rate_given:
             if not math.isfinite(args.rate_mib_per_min) \
                     or args.rate_mib_per_min <= 0:
-                t.error("--rate-mib-per-min は正の値が必要")
+                t.error("--rate-mib-per-min must be positive" if en
+                        else "--rate-mib-per-min は正の値が必要")
             bytes_per_minute = args.rate_mib_per_min * 1024**2
         elif args.events_per_sec is not None \
                 and args.avg_event_bytes is not None:
@@ -158,22 +173,49 @@ def main(argv=None) -> int:
                     and math.isfinite(args.avg_event_bytes)) \
                     or args.events_per_sec <= 0 \
                     or args.avg_event_bytes <= 0:
-                t.error("--events-per-sec と --avg-event-bytes は"
+                t.error("--events-per-sec and --avg-event-bytes "
+                        "must be positive" if en else
+                        "--events-per-sec と --avg-event-bytes は"
                         "正の値が必要")
             bytes_per_minute = args.events_per_sec * args.avg_event_bytes * 60
         else:
-            t.error("--rate-mib-per-min か --events-per-sec + --avg-event-bytes が必要")
+            t.error("one of --rate-mib-per-min or "
+                    "--events-per-sec + --avg-event-bytes is "
+                    "required" if en else
+                    "--rate-mib-per-min か --events-per-sec + "
+                    "--avg-event-bytes が必要")
         try:
             kind, rows = tolerance_files(
                 args.config, bytes_per_minute, args.kind,
                 stdin_bytes=_stdin_bytes(args.config))
         except (OSError, ValueError) as e:
-            print(f"logpipe-audit: toleranceエラー: {e}", file=sys.stderr)
+            print(f"logpipe-audit: tolerance error: {e}" if en else
+                  f"logpipe-audit: toleranceエラー: {e}", file=sys.stderr)
             return 2
         if args.json:
+            if en:
+                rows = [{**r, "note": r.get("note_en", r["note"]),
+                         "note_ja": r["note"]} for r in rows]
             print(json.dumps({"kind": kind, "files": args.config,
                               "bytes_per_minute": bytes_per_minute,
                               "buffers": rows}, ensure_ascii=False, indent=2))
+        elif en:
+            print(f"logpipe-audit tolerance: {', '.join(args.config)} "
+                  f"(kind={kind}, inflow "
+                  f"{bytes_per_minute / 1024**2:.2f} MiB/min)")
+            if not rows:
+                print("  no component with a buffer was found")
+            for r in rows:
+                cap = (f"{r['capacity_bytes'] / 1024**2:.0f}MiB"
+                       if r["capacity_bytes"] is not None
+                       else "unknown")
+                endure = (f"withstands a destination outage for "
+                          f"{_fmt_minutes(r['minutes'], 'en')}"
+                          if r["minutes"] is not None else
+                          "endurance is not computable")
+                print(f"  {r['component']} [{r['buffer']}] "
+                      f"effective capacity {cap} -> {endure}")
+                print(f"      {r.get('note_en', r['note'])}")
         else:
             print(f"logpipe-audit tolerance: {', '.join(args.config)} "
                   f"(kind={kind}, "
@@ -190,7 +232,10 @@ def main(argv=None) -> int:
         return 0
 
     if sum([args.json, args.sarif, args.format is not None]) > 1:
-        a.error("--json / --sarif / --format は併用できない"
+        a.error("do not combine --json / --sarif / --format "
+                "(pick one output format)"
+                if args.lang == "en" else
+                "--json / --sarif / --format は併用できない"
                 "（出力形式は1つだけ指定する）")
     kind, findings = audit_files(
         args.config, args.kind,
@@ -207,10 +252,12 @@ def main(argv=None) -> int:
             suppressions = parse_suppressions(
                 Path(config_path).read_text(encoding="utf-8-sig"), config_path)
         except (OSError, SuppressionError) as e:
-            print(f"logpipe-audit: 抑制設定エラー: {e}", file=sys.stderr)
+            print(f"logpipe-audit: suppression config error: {e}"
+                  if args.lang == "en" else
+                  f"logpipe-audit: 抑制設定エラー: {e}", file=sys.stderr)
             return 2
     findings, suppressed, sup_warnings = apply_suppressions(
-        findings, suppressions)
+        findings, suppressions, lang=args.lang)
     for w in sup_warnings:
         print(f"logpipe-audit: warning: {w}", file=sys.stderr)
 
@@ -245,7 +292,11 @@ def main(argv=None) -> int:
         if out_resolved in [p.resolve() for p in protected_paths] \
                 or any(_same_inode(Path(args.output), p)
                        for p in protected_paths):
-            print(f"logpipe-audit: 出力エラー: --output が監査対象または"
+            print(f"logpipe-audit: output error: --output points at an "
+                  "audited input or the suppression config; "
+                  f"refusing to overwrite: {args.output}"
+                  if args.lang == "en" else
+                  f"logpipe-audit: 出力エラー: --output が監査対象または"
                   "抑制設定と同じパスを指しているため上書きしない: "
                   f"{args.output}", file=sys.stderr)
             return 2
@@ -253,7 +304,9 @@ def main(argv=None) -> int:
             Path(args.output).write_text(report.getvalue(),
                                          encoding="utf-8")
         except OSError as e:
-            print(f"logpipe-audit: 出力エラー: {e}", file=sys.stderr)
+            print(f"logpipe-audit: output error: {e}"
+                  if args.lang == "en" else
+                  f"logpipe-audit: 出力エラー: {e}", file=sys.stderr)
             return 2
     else:
         sys.stdout.write(report.getvalue())
@@ -285,9 +338,9 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
     elif fmt == "json":
         print(json.dumps({
             "kind": kind, "files": args.config,
-            "findings": [f.to_dict() for f in findings],
+            "findings": [f.to_dict(args.lang) for f in findings],
             "suppressed": [
-                {**f.to_dict(),
+                {**f.to_dict(args.lang),
                  "suppression_reason": sup.reason,
                  "suppression_component": sup.component,
                  "suppression_expires": (sup.expires.isoformat()
@@ -325,16 +378,29 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
                         if sup.component is None)
             summary = ", ".join(f"{r}×{n}" for r, n in
                                 sorted(counts.items()))
-            print(f"  suppressed: {len(suppressed)}件（{summary}）"
-                  + (f"うち全体抑制 {whole}件" if whole else "")
-                  + "。理由は --show-suppressed で表示")
+            if en:
+                print(f"  suppressed: {len(suppressed)} "
+                      f"({summary})"
+                      + (f", {whole} whole-rule" if whole else "")
+                      + "; reasons with --show-suppressed")
+            else:
+                print(f"  suppressed: {len(suppressed)}件（{summary}）"
+                      + (f"うち全体抑制 {whole}件" if whole else "")
+                      + "。理由は --show-suppressed で表示")
             if args.show_suppressed:
                 for f, sup in suppressed:
                     where = f" ({f.component})" if f.component else ""
-                    exp = (f"、期限 {sup.expires.isoformat()}"
-                           if sup.expires else "")
-                    print(f"  [SUPPRESSED] {f.rule}{where} {f.title}"
-                          f" — 理由: {sup.reason}{exp}")
+                    if en:
+                        exp = (f", expires {sup.expires.isoformat()}"
+                               if sup.expires else "")
+                        print(f"  [SUPPRESSED] {f.rule}{where} "
+                              f"{f.title_en} — reason: "
+                              f"{sup.reason}{exp}")
+                    else:
+                        exp = (f"、期限 {sup.expires.isoformat()}"
+                               if sup.expires else "")
+                        print(f"  [SUPPRESSED] {f.rule}{where} {f.title}"
+                              f" — 理由: {sup.reason}{exp}")
 
 
 if __name__ == "__main__":
