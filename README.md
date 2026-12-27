@@ -224,8 +224,8 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
 
 全ルールに英語タイトルがある: `audit --lang en` は指摘ごとに
 英語タイトル・コンポーネント・出典URLを出し、examples で当たる
-ルールと G001/G002 には英語の why/fix 1文も付く（他の detail/fix は
-当面日本語）。JSON の各指摘に `title_en`（該当ルールは
+ルール・G001/G002・コア83ルール（V001〜V040／F001〜F040帯）には
+英語の why/fix 1文も付く（他の detail/fix は当面日本語）。JSON の各指摘に `title_en`（該当ルールは
 `why_en`/`fix_en` も）、SARIF の shortDescription は英語
 （該当ルールは help も英語）、`rules` サブコマンドで全カタログを
 一覧できる。

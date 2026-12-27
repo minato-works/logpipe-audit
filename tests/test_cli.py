@@ -505,6 +505,7 @@ class TestEnglishCatalog(unittest.TestCase):
         # Core-rules batch: first-real-config rules keep English
         # why/fix too, not only the demo path.
         core = ['V004', 'V007', 'V008', 'V009', 'V010', 'V011', 'V012', 'V014', 'V015', 'V016', 'V017', 'F006', 'F007', 'F008', 'F010', 'F012', 'F014', 'F015', 'F017', 'F018']
+        core += ['V019', 'V020', 'V021', 'V022', 'V023', 'V024', 'V025', 'V026', 'V027', 'V028', 'V029', 'V030', 'V031', 'V032', 'V033', 'V034', 'V035', 'V036', 'V037', 'V038', 'V039', 'V040', 'F021', 'F022', 'F023', 'F024', 'F025', 'F026', 'F027', 'F028', 'F029', 'F030', 'F031', 'F033', 'F034', 'F035', 'F036', 'F037', 'F038', 'F039', 'F040']
         self.assertTrue(set(core) <= set(RULE_WHY_FIX_EN),
                         set(core) - set(RULE_WHY_FIX_EN))
         for rule, (why, fix) in RULE_WHY_FIX_EN.items():

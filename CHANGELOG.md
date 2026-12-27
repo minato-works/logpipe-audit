@@ -10,6 +10,13 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- English why/fix extended from 42 to 83 rules: the discard-
+  transform, framing, template and processor-condition rules
+  (V019-V040, F021-F031, F033-F040) now explain themselves in
+  English under audit --lang en, JSON and SARIF, restated from
+  the Japanese detail/fix with the same measured behaviour.
+  A test pins the batch so a sync cannot silently drop it.
+
 - stdin input: `audit -` / `tolerance -` read the config from
   standard input, so rendered configs can be piped straight in
   (`helm template ... | logpipe-audit audit -`) without a temp
