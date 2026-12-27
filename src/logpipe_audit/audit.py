@@ -7210,7 +7210,16 @@ def _audit_vector_components(comps, global_ack: bool,
         # push/HTTP delivery with ack support, so they stay high.
         debug_sink = sink_type in ("console", "prometheus_exporter",
                                    "statsd")
-        durability_severity = "info" if debug_sink else "high"
+        # A placeholder sink type (${SINK_TYPE} / {{ .Values.type }})
+        # has an unknown effective type: it may render to console or
+        # blackhole, so asserting the dangerous durability default at
+        # high is a false positive (same policy as placeholder ack /
+        # buffer.type). Vector itself does not interpolate enum
+        # positions by default (0.64.0 measured: validate exit 78),
+        # so the note says to audit the rendered config.
+        type_placeholder = _is_placeholder(c.get("type"))
+        durability_severity = ("info" if (debug_sink or type_placeholder)
+                               else "high")
         if sink_type == "console":
             debug_note = ("console sink はデバッグ併用が多いため info に格下げした。"
                           "プラットフォームが stdout を回収する本番経路なら high として扱うこと。")
@@ -7223,6 +7232,10 @@ def _audit_vector_components(comps, global_ack: bool,
                           "メトリクス欠落が許容できない場合は prometheus_remote_write 等の配送型 sink を使うこと。")
         else:
             debug_note = ""
+        if type_placeholder:
+            debug_note += ("ただし sink type はプレースホルダで実効型が"
+                           "不明なため info とした。展開後の型と ack / "
+                           "buffer を確認すること。")
         inherited = c.get("_inherited_unknown") == "true"
         inherited_note = ("ただしこの sink は YAML アンカー／マージキーで値を継承しており、"
                           "実効値が監査対象内で見えないため info とした。アンカー定義側で"
@@ -7239,8 +7252,8 @@ def _audit_vector_components(comps, global_ack: bool,
                                 if ack_placeholder else "") + inherited_note,
                              "sink単位（またはglobal）で acknowledgements.enabled = true を設定する。source側の旧設定は0.21でsinkへ移動し0.64で削除された。送信側タイムアウトは最遅グループ到達時間より長くする。",
                              VECTOR_GUARANTEES, "Vector 0.21-0.64", c.label))
-        f.extend(_vector_buffer_findings(c, debug_sink, debug_note,
-                                         inherited))
+        f.extend(_vector_buffer_findings(
+            c, debug_sink or type_placeholder, debug_note, inherited))
         dec = _to_float(c.get("request.adaptive_concurrency.decrease_ratio", "request.adaptive.decrease_ratio",
                                "adaptive.decrease_ratio", "decrease_ratio"))
         if dec is not None and not (0 < dec < 1):
@@ -7564,13 +7577,24 @@ def _wildcard_relaxed(text: str) -> bool:
 
 def audit_vector(text: str) -> list[Finding]:
     text = _strip_bom(text)
+    # A raw NUL byte makes Vector refuse the file (0.64.0 measured:
+    # validate exit 78, TOML parse error), yet the lenient fallback
+    # parser read past it and reported a clean audit. Same class as
+    # the invalid-UTF-8 case in _read_config_text: G002, not clean.
+    nul = [_g002("設定に NUL バイトが含まれ Vector が読み込めない"
+                 "（未監査）",
+                 "生の NUL バイトを含む設定は Vector 0.64.0 が"
+                 "読み込みを拒否する（実測、validate 終了コード78）。"
+                 "監査側が読み飛ばして正常と報告してはいけない。",
+                 "ファイルの文字コード・破損を確認し、UTF-8 で"
+                 "保存し直して再監査する。")] if "\x00" in text else []
     parsed = _parse_vector(text)
     if parsed:
         comps, global_ack, global_ack_bool = parsed
-        return _audit_vector_components(
+        return nul + _audit_vector_components(
             comps, global_ack, global_ack_bool,
             wildcard_relaxed=_wildcard_relaxed(text))
-    return _audit_vector_whole(text)
+    return nul + _audit_vector_whole(text)
 
 
 def _audit_vector_whole(text: str) -> list[Finding]:
@@ -23244,14 +23268,22 @@ def _audit_fluent_components(comps) -> list[Finding]:
             # same downgrade rationale as Vector's console sink.
             debug_out = out_name == "stdout"
             retry_placeholder = _is_placeholder(retry)
-            f.append(Finding("F001", "info" if (debug_out or retry_placeholder) else "high",
+            # Name ${OUT} expands in Fluent Bit (5.2.2 measured:
+            # --dry-run passes with OUT=stdout); the effective plugin
+            # may be stdout/null, so F001 high would be a false
+            # positive on an env-templated config.
+            name_placeholder = _is_placeholder(c.get("name"))
+            f.append(Finding("F001", "info" if (debug_out or retry_placeholder
+                                                or name_placeholder) else "high",
                              "Retry_Limit が小さい",
                              "Retry_Limit既定は1で、未設定でも1回再試行して破棄される。送信先の短い障害でも失われる。"
                              + ("stdout 出力はデバッグ併用が多いため info に格下げした。"
                                 "プラットフォームが stdout を回収する本番経路なら high として扱うこと。"
                                 if debug_out else "")
                              + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値を確認すること。"
-                                if retry_placeholder else ""),
+                                if retry_placeholder else "")
+                             + ("ただし出力プラグイン名がプレースホルダで実効型が不明なため info とした。展開後の型を確認すること。"
+                                if name_placeholder else ""),
                              "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",
                              FLUENT_MANUAL + "（Scheduling and retries）", FLUENT_APPLIES, c.label))
         if unlimited and any_filesystem and "storage.total_limit_size" not in c.props:
@@ -26011,6 +26043,27 @@ def _classify_files(files, texts):
     return groups, unknown
 
 
+def _read_config_text(path: Path):
+    """(text, decode_problem or None). Vector refuses a file that is
+    not valid UTF-8 anywhere, comments included (0.64.0 measured:
+    validate exit 78, "stream did not contain valid UTF-8"), and a
+    raw NUL byte likewise; reading with errors="replace" hid both
+    and a broken file audited clean. Fluent Bit tolerates both in
+    comments (5.2.2 --dry-run measured), so the caller only reports
+    the problem for Vector inputs. The text is still returned
+    (replacement-decoded) so the rest of the audit can proceed."""
+    raw = path.read_bytes()
+    problem = None
+    if b"\x00" in raw:
+        problem = "NUL バイト"
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8-sig", errors="replace")
+        problem = problem or "UTF-8 として読めないバイト列"
+    return text, problem
+
+
 def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
     """Audit one or more config files (or directories) as one merged
     configuration, following Fluent Bit includes. Unresolved includes
@@ -26022,16 +26075,18 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
     if not files:
         return kind or "unknown", findings
 
-    texts = []
+    texts, decode_problems = [], []
     for path in files:
         try:
-            texts.append(path.read_text(encoding="utf-8-sig",
-                                        errors="replace"))
+            text, problem = _read_config_text(path)
+            texts.append(text)
+            decode_problems.append(problem)
         except OSError as e:
             findings.append(_g002("設定ファイルを読めない",
                                   str(path) + " (" + str(e) + ")",
                                   "読み取り権限を確認する。"))
             texts.append("")
+            decode_problems.append(None)
     if kind is None and len(files) > 1:
         groups, unknown = _classify_files(files, texts)
         if len(groups) > 1:
@@ -26071,6 +26126,19 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
         return kind, findings
 
     if kind == "vector":
+        for path, problem in zip(files, decode_problems):
+            if problem:
+                findings.append(_g002(
+                    "設定ファイルが Vector の読み込み条件を満たさない"
+                    "（未監査部分あり）",
+                    path.name + " に" + problem + "が含まれている。"
+                    "Vector 0.64.0 は不正な UTF-8（コメント内でも）"
+                    "と生の NUL バイトを含むファイルを読み込み拒否"
+                    "する（実測、validate 終了コード78）ため、この"
+                    "設定はそのままでは起動しない。置換文字で読み"
+                    "替えた監査結果を正常として扱ってはいけない。",
+                    "UTF-8 で保存し直し、破損箇所を直して再監査する。",
+                    path.name))
         multi = len(files) > 1
         comps, global_ack, global_ack_bool = [], False, False
         seen_components = {}
@@ -26153,8 +26221,9 @@ def tolerance_files(paths, bytes_per_minute: float,
         raise FileNotFoundError("; ".join(problems))
     if not files:
         raise ValueError("推定対象の設定ファイルが見つからない")
-    texts = [p.read_text(encoding="utf-8-sig", errors="replace")
-             for p in files]
+    read = [_read_config_text(p) for p in files]
+    texts = [t for t, _ in read]
+    decode_problems = [prob for _, prob in read]
     if kind is None and len(files) > 1:
         groups, unknown = _classify_files(files, texts)
         if unknown and len(groups) > 1:
@@ -26182,6 +26251,11 @@ def tolerance_files(paths, bytes_per_minute: float,
         _tolerance_check(kind, comps)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     if kind == "vector":
+        bad = [p.name for p, prob in zip(files, decode_problems) if prob]
+        if bad:
+            raise ValueError(
+                "Vector が読み込めないファイルを含み推定の前提が"
+                "崩れている: " + ", ".join(bad))
         comps = []
         multi = len(files) > 1
         for path, text in zip(files, texts):

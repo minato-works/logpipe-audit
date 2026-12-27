@@ -10,6 +10,16 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- A Vector config containing invalid UTF-8 (even in a comment) or a
+  raw NUL byte no longer audits clean: Vector 0.64.0 refuses to load
+  such a file (validate exit 78, measured), so it is now G002 high
+  and `tolerance` refuses it. Fluent Bit tolerates both in comments
+  (5.2.2 --dry-run, measured) and stays exempt. Conversely, a
+  placeholder sink type (`type = "${SINK_TYPE}"`) or Fluent Bit
+  output name (`Name ${OUT}`, which Fluent Bit expands) no longer
+  draws high durability findings: the effective type is unknown, so
+  V001/V002/F001 are info, matching the existing placeholder policy.
+
 - Duplicate keys no longer merge silently. Vector TOML plain, dotted
   (`encoding.codec` twice) and inline-table duplicate keys, and
   duplicate keys in a Vector JSON config (last-wins in Vector

@@ -202,6 +202,11 @@ descriptor; the descriptor itself pins the package version.
 - Environment-variable / Helm placeholders (`${VAR}`,
   `{{ .Values.x }}`) are downgraded to info: the effective value is
   unknown, so logpipe-audit does not assert a dangerous default.
+  The same applies when the sink type / output plugin name itself is a
+  placeholder. Conversely, invalid UTF-8 or a raw NUL byte in a Vector
+  config is G002 high, because Vector itself refuses to load it
+  (measured on 0.64.0; Fluent Bit tolerates both in comments, measured
+  on 5.2.2, so it is exempt).
 - Intentional discard (Vector `blackhole`, Fluent Bit `null`) is info
   only. `console` / `stdout`, usually debug side-outputs, are downgraded
   to info with a note to treat them as high if the platform collects

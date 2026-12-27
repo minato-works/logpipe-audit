@@ -13894,3 +13894,72 @@ class TestTolerancePremise20261227(unittest.TestCase):
         _, findings = audit(text)
         self.assertFalse([f for f in findings if f.rule == "G002"],
                          [(f.rule, f.title) for f in findings])
+
+
+    def test_vector_invalid_utf8_file_is_g002(self):
+        # Vector 0.64.0 refuses invalid UTF-8 even in a comment
+        # (validate exit 78, measured 2026-12-27); errors="replace"
+        # used to audit such a file clean.
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.toml"
+            p.write_bytes(b"# \xff\x80 bad\n[sources.in]\n"
+                          b'type = "stdin"\n[sinks.out]\n'
+                          b'type = "console"\ninputs = ["in"]\n'
+                          b'encoding.codec = "json"\n'
+                          b"acknowledgements.enabled = true\n")
+            kind, findings = audit_files([str(p)])
+        self.assertEqual(kind, "vector")
+        self.assertTrue(any(f.rule == "G002" and f.severity == "high"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+
+    def test_vector_nul_byte_is_g002(self):
+        text = ('[sources.in]\ntype = "stdin"\n[sinks.out]\n'
+                'type = "console"\ninputs = ["in"]\n'
+                'encoding.codec = "json"\n'
+                'acknowledgements.enabled = true\n\x00\n')
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002" and f.severity == "high"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+
+    def test_fluent_invalid_utf8_comment_tolerated(self):
+        # Fluent Bit 5.2.2 --dry-run accepts invalid UTF-8 / NUL in
+        # comments (measured 2026-12-27): no G002 for Fluent Bit.
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.conf"
+            p.write_bytes(b"# \xff\x80\n[SERVICE]\n    Flush 1\n"
+                          b"[INPUT]\n    Name dummy\n"
+                          b"    storage.type filesystem\n"
+                          b"[OUTPUT]\n    Name stdout\n    Match *\n")
+            kind, findings = audit_files([str(p)])
+        self.assertEqual(kind, "fluent-bit")
+        self.assertFalse([f for f in findings if f.rule == "G002"],
+                         [(f.rule, f.title) for f in findings])
+
+    def test_vector_sink_type_placeholder_info(self):
+        text = ('[sources.in]\ntype = "stdin"\n[sinks.out]\n'
+                'type = "${SINK_TYPE}"\ninputs = ["in"]\n')
+        _, findings = audit(text)
+        sev = {f.rule: f.severity for f in findings}
+        self.assertEqual(sev.get("V001"), "info", sev)
+        self.assertEqual(sev.get("V002"), "info", sev)
+
+    def test_fluent_output_name_placeholder_info(self):
+        # Name ${OUT} expands in Fluent Bit (5.2.2 --dry-run passes
+        # with OUT=stdout, measured 2026-12-27).
+        text = ("[SERVICE]\n    Flush 1\n[INPUT]\n    Name dummy\n"
+                "    storage.type filesystem\n[OUTPUT]\n"
+                "    Name ${OUT}\n    Match *\n")
+        _, findings = audit(text)
+        sev = {f.rule: f.severity for f in findings}
+        self.assertEqual(sev.get("F001"), "info", sev)
+
+    def test_tolerance_vector_invalid_utf8_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.toml"
+            p.write_bytes(b"# \xff\n[sources.in]\ntype = \"stdin\"\n"
+                          b"[sinks.out]\ntype = \"console\"\n"
+                          b'inputs = ["in"]\n')
+            with self.assertRaises(ValueError):
+                tolerance_files([str(p)], 1024)

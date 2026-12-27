@@ -181,6 +181,10 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
   安全な sink / output が1つあっても、危険な兄弟コンポーネントは隠れない。
 - 環境変数・Helm テンプレートのプレースホルダ（`${VAR}` / `{{ .Values.x }}`）は
   実効値不明として info に格下げする（危険な既定値と断定しない）。
+  sink type / 出力プラグイン名自体がプレースホルダの場合も同様。
+  逆に Vector 設定内の不正な UTF-8・生の NUL バイトは Vector 自体が
+  読み込みを拒否する（0.64.0 実測）ため G002 high とする
+  （Fluent Bit はコメント内なら許容するため対象外、5.2.2 実測）。
 - 意図的破棄（Vector blackhole / Fluent Bit null）は info の確認事項のみ。
   デバッグ併用が多い console / stdout、スクレイプ型 prometheus_exporter、
   fire-and-forget の statsd は info に格下げする（stdout を回収する本番経路なら
