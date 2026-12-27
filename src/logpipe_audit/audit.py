@@ -3464,7 +3464,8 @@ def _v018_findings(c: Component, comps, debug_sink: bool,
                  if any(s == "deleted" for s, _ in states) else "absent")
         standard = (
             (top in _STANDARD_FIELDS
-             and source_types & {"file", "kubernetes_logs"})
+             and source_types & {"file", "kubernetes_logs",
+                                 "journald"})
             or (top == "file"
                 and source_types & {"file", "kubernetes_logs"}))
         k8s_meta = (top == "kubernetes"
@@ -10609,21 +10610,21 @@ def _f141_f142_findings(comps) -> list[Finding]:
     for c in comps:
         name = (c.get("name") or "").strip().lower()
         if c.kind == "filter" and name == "kubernetes":
-            keys = [k for k in ("k8s-logging.exclude",
-                                "namespace_exclude")
-                    if _truthy(c.get(k) or "")]
-            if keys:
+            # F141 covers namespace_exclude only; the Pod-level
+            # k8s-logging.exclude is F230 (low). Both used to fire
+            # on k8s-logging.exclude (corpus check 2026-12-28).
+            if _truthy(c.get("namespace_exclude") or ""):
                 f.append(Finding(
                     "F141", "medium",
-                    "kubernetes フィルタの exclude 許可で"
-                    "Pod 側 annotation により全件除外できる",
-                    " / ".join(keys) + " が有効。Pod（または "
-                    "namespace）の fluentbit.io/exclude "
-                    "annotation で、その Pod のログ全体が"
-                    "パイプラインから除外される（ヘルプ明記、"
-                    "既定 false）。設定ファイルだけ見ても"
-                    "「特定 Pod だけ出ない」理由が見えない。"
-                    "--dry-run は通る（5.2.2 実測）。",
+                    "kubernetes フィルタの namespace_exclude で"
+                    "namespace 単位に全件除外できる",
+                    "namespace_exclude が有効。namespace の "
+                    "fluentbit.io/exclude annotation で、その "
+                    "namespace の全 Pod のログがパイプラインから"
+                    "除外される（ヘルプ明記、既定 false）。"
+                    "設定ファイルだけ見ても「特定 namespace だけ"
+                    "出ない」理由が見えない。--dry-run は通る"
+                    "（5.2.2 実測）。Pod 単位の除外は F230。",
                     "exclude が意図的か確認し、annotation を"
                     "付けられる主体を把握する。不要なら"
                     "無効に戻す。",

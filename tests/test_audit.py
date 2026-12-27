@@ -1913,6 +1913,15 @@ class TestV018TemplateFields(unittest.TestCase):
         self.assertEqual([f.severity for f in got], ["medium"])
         self.assertIn("ラベルだけが省略", got[0].detail)
 
+    def test_journald_standard_fields_clean(self):
+        # Measured Vector 0.64.0: journald events always carry
+        # host/message/timestamp/source_type (2026-12-28 corpus).
+        text = ("sources:\n  j:\n    type: journald\n"
+                "sinks:\n  out:\n    type: loki\n    inputs: [j]\n"
+                "    endpoint: http://example.invalid\n"
+                "    labels:\n      host: \"{{ host }}\"\n")
+        self.assertEqual(self._v018(text), [])
+
     def test_aggregator_unknown_upstream_medium(self):
         text = (self.BASE % ("", "in")).replace(
             "type: file\n    include: [\"/var/log/app.log\"]",
@@ -8529,9 +8538,17 @@ class Session0530RulesTest(unittest.TestCase):
     def test_f141_kubernetes_exclude(self):
         self.assertEqual(self._sev(self._fb(
             "[FILTER]\n    Name kubernetes\n    Match *\n"
-            "    K8S-Logging.Exclude On\n"
+            "    Namespace_Exclude On\n"
             "[OUTPUT]\n    Name stdout\n    Match *\n"),
             "F141"), ["medium"])
+        # Pod-level exclude is F230 only (no F141 duplicate;
+        # corpus check 2026-12-28).
+        pod = self._fb(
+            "[FILTER]\n    Name kubernetes\n    Match *\n"
+            "    K8S-Logging.Exclude On\n"
+            "[OUTPUT]\n    Name stdout\n    Match *\n")
+        self.assertEqual(self._sev(pod, "F141"), [])
+        self.assertEqual(self._sev(pod, "F230"), ["low"])
         self.assertEqual(self._sev(self._fb(
             "[FILTER]\n    Name kubernetes\n    Match *\n"
             "[OUTPUT]\n    Name stdout\n    Match *\n"),

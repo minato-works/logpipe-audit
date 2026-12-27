@@ -8,6 +8,17 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+### Fixed
+
+- Real-config corpus check (production-style Vector /
+  Fluent Bit configs): V018 no longer flags `{{ host }}`
+  templates fed by a journald source (measured on Vector
+  0.64.0: journald events always carry host / message /
+  timestamp / source_type), and F141/F230 no longer both
+  fire on k8s-logging.exclude -- F141 now covers
+  namespace_exclude (medium) and F230 the Pod-level
+  opt-out (low).
+
 ### Added
 
 - GitHub Action `lang` input (`ja` default, `en` for English

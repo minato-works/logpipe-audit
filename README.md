@@ -958,8 +958,8 @@ F139 multiline partial_message 待機上限（断片が
 未結合のまま流れる、low/medium。公式＋dry-run） /
 F140 s3/gcs/azure upload_timeout が長い（未アップロード
 滞留、low/medium。公式） /
-F141 kubernetes フィルタ exclude 許可（Pod annotation で
-全件除外可能、medium。公式＋dry-run） /
+F141 kubernetes フィルタ namespace_exclude（namespace
+annotation で全 Pod 除外可能、medium。公式＋dry-run） /
 F142 pgsql 接続先が確定できない（旧式キーは無言で無視、
 未設定は libpq 環境依存、medium/high。5.2.2実測） /
 F143 mqtt 入力 buffer_size が小さい・未設定（既定2,048バイト超

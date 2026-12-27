@@ -1135,9 +1135,9 @@ pass through unconcatenated, low/medium; official docs +
 dry-run) /
 F140 long s3/gcs/azure `upload_timeout` (un-uploaded data
 lingers locally, low/medium; official docs) /
-F141 kubernetes filter exclude opt-in (Pod annotation can
-exclude a whole Pod's logs, medium; official docs +
-dry-run) /
+F141 kubernetes filter namespace_exclude (namespace
+annotation can exclude every Pod's logs, medium; official
+docs + dry-run) /
 F142 pgsql destination indeterminate (legacy keys silently
 ignored, missing keys fall back to libpq env, medium/high;
 measured on 5.2.2) /
