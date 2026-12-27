@@ -532,7 +532,8 @@ RULE_TITLES_EN = {
 # English one-sentence why/fix for the rules a first-time reader is
 # most likely to meet: every rule that fires on the bundled examples,
 # plus G001/G002. This is deliberately not a full translation of the
-# 515 Japanese detail/fix texts; it covers the demo path end to end
+# 515 Japanese detail/fix texts; it covers the demo path and the
+# core rules a first real config hits
 # so `--lang en`, JSON and SARIF are actionable in English there,
 # and grows rule by rule as demand shows which rules people hit.
 # Each entry restates the Japanese detail/fix for that rule (same
@@ -583,4 +584,46 @@ RULE_WHY_FIX_EN = {
              "Guarantee a default upstream (if !exists(.field) { .field = \"unknown\" }) or remove the template reference; monitor template_failed."),
     'V155': ("A console sink without target defaults to stdout, which may not be where the logs are collected from.",
              "Set target explicitly (stdout/stderr) to match the collection path."),
+    # Core-rules batch (2026-12-27): the rules a first real config
+    # is most likely to hit, restated from the Japanese detail/fix.
+    'F006': ('memrb is a fixed-size memory ring buffer: when full it discards the oldest chunks and keeps reading instead of pausing input. Measured on 5.2.2, the discard shows up in neither /api/v1/metrics nor Prometheus output, and dropped_records stays 0, so monitoring will not notice it.',
+             'Confirm newest-first discard is intended; otherwise use storage.type filesystem with storage.path.'),
+    'F007': ('storage.type filesystem requires storage.path on the SERVICE side; without it nothing is buffered to disk and chunks stay in memory despite looking persistent.',
+             'Set storage.path in [SERVICE] on a volume that survives restarts.'),
+    'F008': ('With unlimited Retry_Limit, chunks keep accumulating during a destination outage; without storage.total_limit_size they can fill the disk, and with it the oldest chunks are discarded at the cap.',
+             'Set storage.total_limit_size derived from disk capacity, and monitor discards and free disk space.'),
+    'F010': ('The null output discards events by design; retry rules do not apply. Just confirm it is not left in a production path.',
+             'No action if the discard is intended; otherwise replace it with a real output.'),
+    'F012': ("A long tail Refresh_Interval can miss files entirely: kubelet rotates at about 10MiB and keeps only a few files, so a busy pod's file can vanish before discovery. Measured: the 60s default lost about 85% with no errors; 1-2s delivered everything.",
+             'Lower Refresh_Interval to about 1-2 seconds and measure the CPU trade-off.'),
+    'F014': ("Multiple tail inputs sharing one DB file corrupt each other's offsets: --dry-run passes and normal delivery works, but after restart one side's lines written while down were not delivered (measured on 5.2.2). The manual requires a unique DB per plugin instance.",
+             'Give each tail input its own DB file.'),
+    'F015': ('Mem_Buf_Limit is an input-side memory limit: on a filesystem-buffered input it never pauses (chunks keep going to disk), and on an OUTPUT it is an unknown property that fails startup (measured on 5.2.2). The real loss boundary is storage.total_limit_size discarding the oldest chunks.',
+             'Remove Mem_Buf_Limit from outputs; bound disk use with storage.total_limit_size, and consider storage.pause_on_chunks_overlimit if pausing is what you want.'),
+    'F017': ('Emitter records (rewrite_tag / multiline) default to memory and vanish on restart; emitter_storage.type filesystem without a SERVICE storage.path also cannot buffer to disk, so it only looks persistent.',
+             'Set emitter_storage.type filesystem together with storage.path in [SERVICE] on a persistent volume.'),
+    'F018': ('A tiny Grace can cut in-flight and retrying chunks at shutdown, especially when the orchestrator SIGKILLs after its termination grace period; effective grace may also run up to 1s shorter than configured (fluent-bit#13157).',
+             'Size Grace for destination response/retry time and the orchestrator termination grace period (AWS recommends 30s).'),
+    'V004': ('A disk buffer max_size below the official minimum (about 256MiB) leaves almost no usable capacity once the 128MiB next-segment reservation is subtracted; even at 512MiB the effective capacity is only about 384MiB and utilisation metrics may never reach 100%.',
+             'Use at least 512MiB, estimate effective capacity as max_size - 128MiB, and alert on absolute free bytes rather than utilisation percent.'),
+    'V007': ('initial_concurrency = 0 deadlocks the sink: zero delivery even to a healthy destination, and shutdown does not complete (measured on 0.64.0). vector validate passes it.',
+             'Set initial_concurrency to 1 or more (the default when unset is 1).'),
+    'V008': ('retry_max_duration_secs caps the wait between retries (backoff interval, default 30s), not the total retry time: measured on 0.64.0, with =2 against a 500 destination, 12 attempts continued over 14 seconds.',
+             'Combine with retry_attempts if you want to bound the total number of attempts.'),
+    'V009': ('A reduce group that keeps receiving events never expires: without max_events or end_every_period_ms a hot group can be held indefinitely, is lost on SIGKILL/crash, and stalls acknowledgements for its events (measured on 0.64.0).',
+             'Bound hot groups with max_events or end_every_period_ms; ignore only if groups are guaranteed short-lived.'),
+    'V010': ('max_size is required for a disk buffer; without it the config fails at startup or runs with an unintended capacity.',
+             'Set max_size explicitly (official minimum about 256MiB; effective capacity is max_size - 128MiB).'),
+    'V011': ('The boolean shorthand acknowledgements = true/false is rejected at load time on Vector 0.64.0 (validate exit 78, Expected object; measured 2026-12-23), so an upgrade can stop the pipeline from starting at all.',
+             'Rewrite as the object form acknowledgements.enabled = true/false; deleting it silently drops the delivery-confirmation intent.'),
+    'V012': ('The blackhole sink sends events nowhere (a debug sink); durability rules do not apply. Just confirm it is not left in a production path.',
+             'No action if the discard is intended; otherwise replace it with a real sink.'),
+    'V014': ('Elasticsearch/OpenSearch partial failures (HTTP 200 bulk responses with some documents rejected) are not retried unless request_retry_partial is enabled (default false), so those documents vanish silently - exactly when ES is under pressure. A production report lost about 79,000 documents this way.',
+             'Enable request_retry_partial and set id_key to a deterministic document ID so retries do not duplicate.'),
+    'V015': ("A long glob_minimum_cooldown_ms can miss files entirely: kubelet rotates at about 10MiB and keeps only a few files, so a busy pod's file can vanish before discovery. Measured: the 60s default lost about 62% with no errors; 1-2s delivered everything.",
+             'Lower glob_minimum_cooldown_ms to about 1000-2000 and measure the CPU trade-off.'),
+    'V016': ('Remap events dropped on VRL error (drop_on_error) or abort have nowhere to go without reroute_dropped: an input format change can silently discard everything (measured on 0.64.0).',
+             'Set reroute_dropped = true and wire <id>.dropped to a DLQ sink, or drop drop_on_error and handle failures downstream; if discarding is intended, monitor discard metrics.'),
+    'V017': ('With retry_strategy = none, or only a few retry_attempts, a batch is discarded after one (or few) attempts even on 5xx, connection failure or timeout (measured on 0.64.0), so a short destination outage or restart loses that window of logs.',
+             'Remove retry_strategy (default) or raise retry_attempts substantially, unless best-effort delivery is intended and documented with discard metrics monitored.'),
 }

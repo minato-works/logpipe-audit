@@ -251,9 +251,10 @@ no public source was confirmed). No rule is added without a source.
 
 Every rule has an English title: `audit --lang en` prints the
 English title, component and source URL per finding, plus a
-one-sentence English why/fix for every rule that fires on the
-bundled examples and for G001/G002 (detail/fix for other rules is
-Japanese for now). JSON findings carry `title_en` (and
+one-sentence English why/fix for 42 rules: every rule that fires
+on the bundled examples, G001/G002, and the core rules a first
+real config is most likely to hit (detail/fix for the remaining
+rules is Japanese for now). JSON findings carry `title_en` (and
 `why_en`/`fix_en` where available), SARIF short descriptions are
 English (help text too, where available), and the `rules`
 subcommand lists the whole catalogue

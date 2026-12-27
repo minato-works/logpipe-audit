@@ -502,6 +502,11 @@ class TestEnglishCatalog(unittest.TestCase):
                     self.assertTrue(f["fix_en"].strip(), f["rule"])
         self.assertTrue(fired <= set(RULE_WHY_FIX_EN),
                         fired - set(RULE_WHY_FIX_EN))
+        # Core-rules batch: first-real-config rules keep English
+        # why/fix too, not only the demo path.
+        core = ['V004', 'V007', 'V008', 'V009', 'V010', 'V011', 'V012', 'V014', 'V015', 'V016', 'V017', 'F006', 'F007', 'F008', 'F010', 'F012', 'F014', 'F015', 'F017', 'F018']
+        self.assertTrue(set(core) <= set(RULE_WHY_FIX_EN),
+                        set(core) - set(RULE_WHY_FIX_EN))
         for rule, (why, fix) in RULE_WHY_FIX_EN.items():
             self.assertTrue(why.strip() and fix.strip(), rule)
             self.assertTrue(all(ord(c) < 0x3000 for c in why + fix),

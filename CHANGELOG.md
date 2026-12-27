@@ -19,6 +19,14 @@ Fluent Bit 5.2.2 binaries.
   includes from stdin resolve against the current directory.
 
 
+- English why/fix extended from 22 to 42 rules: the core rules a
+  first real config is most likely to hit (V004, V007-V017,
+  F006-F018 range) now explain themselves in English under
+  audit --lang en, JSON and SARIF, restated from the Japanese
+  detail/fix with the same measured behaviour. A test pins the
+  batch so a sync cannot silently drop it.
+
+
 - English one-sentence why/fix for every rule that fires on the
   bundled examples, plus G001/G002 (22 rules): `audit --lang en`
   and errorformat print it, JSON findings carry `why_en`/`fix_en`,
