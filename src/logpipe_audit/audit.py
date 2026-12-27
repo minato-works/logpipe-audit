@@ -25790,7 +25790,7 @@ def _resolve_include(ref: str, base_dir: Path, style: str):
                 + "（基準ディレクトリ: " + str(base_dir) + "）")
 
 
-def _collect_fluent_files(roots):
+def _collect_fluent_files(roots, stdin_text=None):
     """Follow @INCLUDE / includes: recursively.
     Returns ([(path, text, via)], [problem strings]) where via is
     the reference style that reached the file ("root" for inputs).
@@ -25799,6 +25799,21 @@ def _collect_fluent_files(roots):
     collected, problems = [], []
 
     def visit(path: Path, stack: tuple, via: str = "root"):
+        if str(path) == "-" and stdin_text is not None:
+            # stdin has no directory: relative includes resolve
+            # against the current directory, as a shell user expects.
+            if "-" in stack:
+                problems.append("include が循環している: -")
+                return
+            collected.append((path, stdin_text, via))
+            for ref, style in _fluent_include_refs(stdin_text):
+                paths, problem = _resolve_include(
+                    ref, Path.cwd(), style)
+                if problem:
+                    problems.append(problem + "（- から）")
+                for inc in paths:
+                    visit(inc, stack + ("-",), style)
+            return
         real = path.resolve()
         if real in stack:
             problems.append("include が循環している: " + str(path))
@@ -26000,14 +26015,16 @@ def _walk_config_dir(root: Path):
     return sorted(found, key=str), problems
 
 
-def expand_config_paths(paths):
+def expand_config_paths(paths, stdin_bytes=None):
     """Directories expand to their config files (recursive, sorted),
     mirroring --config-dir / wildcard --config. Returns (files,
     problems). Duplicate files are kept once."""
     files, problems, seen = [], [], set()
     for raw in paths:
         path = Path(raw)
-        if path.is_dir():
+        if raw == "-" and stdin_bytes is not None:
+            candidates = [path]
+        elif path.is_dir():
             # Skip hidden entries below the given directory (e.g.
             # .github/, suppression config), but not because an
             # ancestor is hidden or the path is relative: auditing
@@ -26024,7 +26041,7 @@ def expand_config_paths(paths):
             problems.append("設定ファイルが見つからない: " + str(path))
             candidates = []
         for cand in candidates:
-            real = cand.resolve()
+            real = "-" if str(cand) == "-" else cand.resolve()
             if real not in seen:
                 seen.add(real)
                 files.append(cand)
@@ -26036,7 +26053,7 @@ def include_closure_paths(files):
     callers can protect every file the audit read, not just the
     ones named on the command line."""
     collected, _problems = _collect_fluent_files(files)
-    return [p for p, _text, _via in collected]
+    return [p for p, _text, _via in collected if str(p) != "-"]
 
 
 
@@ -26086,7 +26103,10 @@ def _read_config_text(path: Path):
     comments (5.2.2 --dry-run measured), so the caller only reports
     the problem for Vector inputs. The text is still returned
     (replacement-decoded) so the rest of the audit can proceed."""
-    raw = path.read_bytes()
+    return _decode_config_bytes(path.read_bytes())
+
+
+def _decode_config_bytes(raw: bytes):
     problem = None
     if b"\x00" in raw:
         problem = "NUL バイト"
@@ -26098,11 +26118,12 @@ def _read_config_text(path: Path):
     return text, problem
 
 
-def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
+def audit_files(paths, kind: str | None = None,
+                stdin_bytes: bytes | None = None) -> tuple[str, list[Finding]]:
     """Audit one or more config files (or directories) as one merged
     configuration, following Fluent Bit includes. Unresolved includes
     and unreadable inputs are G002 high findings, never a clean pass."""
-    files, problems = expand_config_paths(paths)
+    files, problems = expand_config_paths(paths, stdin_bytes)
     findings = [_g002("監査対象を読み切れていない", prob,
                       "パスを確認し、監査対象に含める。")
                 for prob in problems]
@@ -26112,7 +26133,10 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
     texts, decode_problems = [], []
     for path in files:
         try:
-            text, problem = _read_config_text(path)
+            if str(path) == "-" and stdin_bytes is not None:
+                text, problem = _decode_config_bytes(stdin_bytes)
+            else:
+                text, problem = _read_config_text(path)
             texts.append(text)
             decode_problems.append(problem)
         except OSError as e:
@@ -26130,7 +26154,8 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
             # to either topology, so they are G002, never dropped.
             for group_kind in sorted(groups):
                 _, group_findings = audit_files(
-                    [str(p) for p in groups[group_kind]], group_kind)
+                    [str(p) for p in groups[group_kind]], group_kind,
+                    stdin_bytes=stdin_bytes)
                 findings += group_findings
             for path in unknown:
                 findings.append(_g002(
@@ -26145,7 +26170,10 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
         kind = _detect_kind_files(files, texts)
 
     if kind == "fluent-bit":
-        collected, inc_problems = _collect_fluent_files(files)
+        collected, inc_problems = _collect_fluent_files(
+            files,
+            stdin_text=(texts[files.index(Path("-"))]
+                        if Path("-") in files else None))
         findings += [_g002("include 先を監査できていない", prob,
                            "include 先を監査対象に含めるか、パスを直す。"
                            "読めていない部分の指摘は出ていない。")
@@ -26241,7 +26269,8 @@ def audit_files(paths, kind: str | None = None) -> tuple[str, list[Finding]]:
 
 
 def tolerance_files(paths, bytes_per_minute: float,
-                    kind: str | None = None) -> tuple[str, list[dict]]:
+                    kind: str | None = None,
+                    stdin_bytes: bytes | None = None) -> tuple[str, list[dict]]:
     """tolerance() over merged multi-file configs / includes.
 
     Missing or unreadable inputs raise OSError instead of returning
@@ -26250,12 +26279,14 @@ def tolerance_files(paths, bytes_per_minute: float,
     to prevent."""
     if not math.isfinite(bytes_per_minute) or bytes_per_minute <= 0:
         raise ValueError("bytes_per_minute must be positive")
-    files, problems = expand_config_paths(paths)
+    files, problems = expand_config_paths(paths, stdin_bytes)
     if problems:
         raise FileNotFoundError("; ".join(problems))
     if not files:
         raise ValueError("推定対象の設定ファイルが見つからない")
-    read = [_read_config_text(p) for p in files]
+    read = [(_decode_config_bytes(stdin_bytes)
+             if str(p) == "-" and stdin_bytes is not None
+             else _read_config_text(p)) for p in files]
     texts = [t for t, _ in read]
     decode_problems = [prob for _, prob in read]
     if kind is None and len(files) > 1:
@@ -26270,13 +26301,17 @@ def tolerance_files(paths, bytes_per_minute: float,
             for group_kind in sorted(groups):
                 _, group_rows = tolerance_files(
                     [str(p) for p in groups[group_kind]],
-                    bytes_per_minute, group_kind)
+                    bytes_per_minute, group_kind,
+                    stdin_bytes=stdin_bytes)
                 rows += group_rows
             return "mixed", rows
     if kind is None:
         kind = _detect_kind_files(files, texts)
     if kind == "fluent-bit":
-        collected, inc_problems = _collect_fluent_files(files)
+        collected, inc_problems = _collect_fluent_files(
+            files,
+            stdin_text=(texts[files.index(Path("-"))]
+                        if Path("-") in files else None))
         if inc_problems:
             raise ValueError(
                 "include 先を読めず推定が部分的にしかならない: "

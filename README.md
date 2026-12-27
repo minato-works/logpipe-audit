@@ -174,6 +174,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
   埋め込み設定として読める範囲だけが対象になる（`{{ .Values.x }}` 等の
   プレースホルダは実効値不明として info 格下げ）。確実なのは
   `helm template` の出力を監査すること。
+  レンダリング結果はファイルに書かず `helm template ... | logpipe-audit audit -` と標準入力へ直接渡せる（`-` は audit / tolerance 共通、ファイルとの混在も可。Fluent Bit の相対 include はカレントディレクトリ基準で解決する）。
   Fluent Bit YAML の `defaults:`＋anchor/merge（`<<: *anchor`、5.2.1 以降）と
   input/output 配下の `processors:`、Vector YAML の anchor/merge/alias
   （コンポーネント全体のエイリアス含む）も展開・認識する（`defaults:` 単体では

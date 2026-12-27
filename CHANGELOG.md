@@ -10,6 +10,15 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- stdin input: `audit -` / `tolerance -` read the config from
+  standard input, so rendered configs can be piped straight in
+  (`helm template ... | logpipe-audit audit -`) without a temp
+  file. `-` can be mixed with files (including mixed
+  Vector + Fluent Bit audits), duplicate `-` is read once, empty
+  stdin is G001 rather than a clean pass, and Fluent Bit relative
+  includes from stdin resolve against the current directory.
+
+
 - English one-sentence why/fix for every rule that fires on the
   bundled examples, plus G001/G002 (22 rules): `audit --lang en`
   and errorformat print it, JSON findings carry `why_en`/`fix_en`,

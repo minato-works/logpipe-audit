@@ -49,6 +49,14 @@ from .suppress import (SuppressionError, apply_suppressions,
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
 
 
+def _stdin_bytes(configs):
+    # Read stdin once, only when "-" is named, so normal runs never
+    # block on a terminal. Duplicate "-" is de-duplicated downstream.
+    if "-" not in configs:
+        return None
+    return sys.stdin.buffer.read()
+
+
 def _fmt_minutes(minutes) -> str:
     if minutes is None:
         return "計算不可"
@@ -71,7 +79,8 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("audit", help="audit a Vector / Fluent Bit config file")
     a.add_argument("config", nargs="+",
-                   help="config file(s) or directory")
+                   help="config file(s) or directory; - reads stdin "
+                   "(e.g. helm template | audit -)")
     a.add_argument("--json", action="store_true",
                    help="emit JSON (shortcut for --format json)")
     a.add_argument("--sarif", action="store_true",
@@ -106,7 +115,7 @@ def main(argv=None) -> int:
     t = sub.add_parser("tolerance",
                        help="estimate how long buffers absorb inflow during a destination outage")
     t.add_argument("config", nargs="+",
-                   help="config file(s) or directory")
+                   help="config file(s) or directory; - reads stdin")
     t.add_argument("--json", action="store_true", help="emit JSON")
     t.add_argument("--kind", choices=["vector", "fluent-bit"], default=None,
                    help="config kind (default: auto-detect)")
@@ -156,8 +165,9 @@ def main(argv=None) -> int:
         else:
             t.error("--rate-mib-per-min か --events-per-sec + --avg-event-bytes が必要")
         try:
-            kind, rows = tolerance_files(args.config, bytes_per_minute,
-                                         args.kind)
+            kind, rows = tolerance_files(
+                args.config, bytes_per_minute, args.kind,
+                stdin_bytes=_stdin_bytes(args.config))
         except (OSError, ValueError) as e:
             print(f"logpipe-audit: toleranceエラー: {e}", file=sys.stderr)
             return 2
@@ -183,7 +193,9 @@ def main(argv=None) -> int:
     if sum([args.json, args.sarif, args.format is not None]) > 1:
         a.error("--json / --sarif / --format は併用できない"
                 "（出力形式は1つだけ指定する）")
-    kind, findings = audit_files(args.config, args.kind)
+    kind, findings = audit_files(
+        args.config, args.kind,
+        stdin_bytes=_stdin_bytes(args.config))
     findings.sort(key=lambda f: SEV_ORDER[f.severity])
 
     suppressions = []

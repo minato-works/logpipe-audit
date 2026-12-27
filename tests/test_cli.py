@@ -518,5 +518,66 @@ class TestEnglishCatalog(unittest.TestCase):
         self.assertTrue(all(ord(c) < 0x3000 for c in out), out)
 
 
+class TestStdinConfig(unittest.TestCase):
+    """`-` reads stdin so rendered configs can be piped in
+    (helm template | audit -), the flow README recommends."""
+
+    def run_stdin(self, argv, data: bytes):
+        out, err = io.StringIO(), io.StringIO()
+        fake = io.TextIOWrapper(io.BytesIO(data))
+        old = sys.stdin
+        sys.stdin = fake
+        try:
+            with contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                code = main(argv)
+        finally:
+            sys.stdin = old
+        return code, out.getvalue(), err.getvalue()
+
+    def test_stdin_vector_risky_and_safe(self):
+        risky = (EXAMPLES / "vector-risky.toml").read_bytes()
+        code, out, _ = self.run_stdin(
+            ["audit", "-", "--no-config"], risky)
+        self.assertEqual(code, 1)
+        self.assertIn("kind=vector", out)
+        self.assertIn("V001", out)
+        safe = (EXAMPLES / "vector-safe.toml").read_bytes()
+        code, out, _ = self.run_stdin(
+            ["audit", "-", "--no-config"], safe)
+        self.assertEqual(code, 0)
+
+    def test_stdin_fluent_bit_and_empty(self):
+        risky = (EXAMPLES / "fluent-bit-risky.conf").read_bytes()
+        code, out, _ = self.run_stdin(
+            ["audit", "-", "--no-config"], risky)
+        self.assertEqual(code, 1)
+        self.assertIn("kind=fluent-bit", out)
+        code, out, _ = self.run_stdin(
+            ["audit", "-", "--no-config"], b"")
+        self.assertEqual(code, 1)  # unknown kind is never a clean pass
+        self.assertIn("G001", out)
+
+    def test_stdin_mixed_with_file_and_duplicate_dash(self):
+        import json as _json
+        risky = (EXAMPLES / "vector-risky.toml").read_bytes()
+        code, out, _ = self.run_stdin(
+            ["audit", "-", "-",
+             str(EXAMPLES / "fluent-bit-safe.conf"),
+             "--no-config", "--json"], risky)
+        self.assertEqual(code, 1)
+        payload = _json.loads(out)
+        self.assertEqual(payload["kind"], "mixed")
+        self.assertTrue(any(f["rule"] == "V001"
+                            for f in payload["findings"]))
+
+    def test_stdin_tolerance(self):
+        risky = (EXAMPLES / "vector-risky.toml").read_bytes()
+        code, out, _ = self.run_stdin(
+            ["tolerance", "-", "--rate-mib-per-min", "32"], risky)
+        self.assertEqual(code, 0)
+        self.assertIn("kind=vector", out)
+
+
 if __name__ == "__main__":
     unittest.main()

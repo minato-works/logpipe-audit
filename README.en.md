@@ -194,7 +194,7 @@ descriptor; the descriptor itself pins the package version.
   is the rendered configuration: passing Helm values directly only covers
   the embedded config that can be read as-is (placeholders such as
   `{{ .Values.x }}` are downgraded to info), so auditing `helm template`
-  output is the reliable route. Fluent Bit YAML `defaults:` anchors/merges
+  output is the reliable route. Rendered output can be piped straight in without a file: `helm template ... | logpipe-audit audit -` (`-` reads stdin for both audit and tolerance, can be mixed with files, and Fluent Bit relative includes resolve against the current directory). Fluent Bit YAML `defaults:` anchors/merges
   (`<<: *anchor`, 5.2.1+), input/output `processors:`, and Vector YAML
   anchors/merges/aliases (including whole-component aliases) are expanded
   and recognised (measured on 5.2.2 / 0.64.0, including that `defaults:`
