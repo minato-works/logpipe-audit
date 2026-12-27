@@ -13784,3 +13784,113 @@ class TestTolerancePremise20261227(unittest.TestCase):
             "[sinks.out]\ntype = \"http\"\n", 1024**2)
         self.assertEqual(kind, "vector")
         self.assertEqual(len(rows), 1)
+
+    def test_vector_json_config_detected_and_audited(self):
+        # Vector 0.64.0 loads JSON configs (measured 2026-12-27);
+        # "sources": missed the sources: marker and the whole
+        # config was G001 unaudited.
+        text = ('{"sources": {"in": {"type": "stdin"}},'
+                ' "sinks": {"out": {"type": "console",'
+                ' "inputs": ["in"],'
+                ' "encoding": {"codec": "json"}}}}')
+        kind, findings = audit(text)
+        self.assertEqual(kind, "vector")
+        self.assertFalse([f for f in findings if f.rule == "G001"])
+
+    def test_vector_json_duplicate_key_is_g002_high(self):
+        # Duplicate JSON keys are last-wins in Vector 0.64.0
+        # (measured 2026-12-27): inputs [] then ["in"] validates,
+        # hiding the earlier value either way.
+        text = ('{"sources": {"in": {"type": "stdin"}},'
+                ' "sinks": {"out": {"type": "console",'
+                ' "inputs": [], "inputs": ["in"],'
+                ' "encoding": {"codec": "json"}}}}')
+        kind, findings = audit(text)
+        self.assertEqual(kind, "vector")
+        self.assertTrue(any(f.rule == "G002"
+                            and f.severity == "high"
+                            and f.component == "sinks.out"
+                            for f in findings),
+                        [(f.rule, f.component) for f in findings])
+
+    def test_vector_toml_duplicate_dotted_key_is_g002_high(self):
+        # encoding.codec twice: TOML/Vector reject at load
+        # (exit 78, measured 2026-12-27); the fallback parser
+        # used to last-wins merge and exit clean.
+        text = ('[sources.in]\ntype = "stdin"\n'
+                '[sinks.out]\ntype = "console"\n'
+                'inputs = ["in"]\n'
+                'encoding.codec = "json"\n'
+                'encoding.codec = "text"\n')
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002"
+                            and f.severity == "high"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+
+    def test_vector_toml_duplicate_plain_and_inline_key_g002(self):
+        for body in ('type = "console"\ntype = "blackhole"\n',
+                     'encoding = {codec = "json", codec = "text"}\n'):
+            text = ('[sources.in]\ntype = "stdin"\n'
+                    '[sinks.out]\ninputs = ["in"]\n' + body)
+            _, findings = audit(text)
+            self.assertTrue(any(f.rule == "G002" for f in findings),
+                            (body, [(f.rule,) for f in findings]))
+
+    def test_fluent_duplicate_path_key_is_g002_high(self):
+        # Fluent Bit 5.2.2 aborts: property 'path' is set 2 times
+        # (measured 2026-12-27); audit used to merge silently.
+        text = ('[INPUT]\n    Name tail\n'
+                '    Path /var/log/a.log\n'
+                '    Path /var/log/b.log\n'
+                '    Tag app\n'
+                '[OUTPUT]\n    Name stdout\n    Match app\n')
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002"
+                            and f.severity == "high"
+                            for f in findings),
+                        [(f.rule, f.severity) for f in findings])
+
+    def test_fluent_duplicate_match_overwrite_is_g002_high(self):
+        # Duplicate Match only warns and overwrites (5.2.2
+        # measured): app logs silently stop matching.
+        text = ('[INPUT]\n    Name dummy\n    Dummy {"a": 1}\n'
+                '    Tag app\n'
+                '[OUTPUT]\n    Name stdout\n'
+                '    Match app\n    Match other\n')
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002" for f in findings),
+                        [(f.rule,) for f in findings])
+
+    def test_fluent_duplicate_service_block_is_g002_high(self):
+        text = ('[SERVICE]\n    Flush 1\n'
+                '[SERVICE]\n    Flush 5\n'
+                '[INPUT]\n    Name dummy\n    Dummy {"a": 1}\n'
+                '    Tag app\n'
+                '[OUTPUT]\n    Name stdout\n    Match app\n')
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002" for f in findings),
+                        [(f.rule,) for f in findings])
+
+    def test_fluent_yaml_duplicate_key_is_g002_high(self):
+        text = ('pipeline:\n  inputs:\n'
+                '    - name: tail\n'
+                '      path: /var/log/a.log\n'
+                '      path: /var/log/b.log\n'
+                '      tag: app\n'
+                '  outputs:\n'
+                '    - name: stdout\n      match: app\n')
+        _, findings = audit(text)
+        self.assertTrue(any(f.rule == "G002" for f in findings),
+                        [(f.rule,) for f in findings])
+
+    def test_fluent_repeatable_keys_not_duplicate_g002(self):
+        # Rule / systemd_filter / modify keys legitimately repeat.
+        text = ('[INPUT]\n    Name dummy\n    Dummy {"a": 1}\n'
+                '    Tag app\n'
+                '[FILTER]\n    Name modify\n    Match app\n'
+                '    Add a 1\n    Add b 2\n'
+                '[OUTPUT]\n    Name stdout\n    Match app\n')
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings if f.rule == "G002"],
+                         [(f.rule, f.title) for f in findings])

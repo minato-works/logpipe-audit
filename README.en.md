@@ -106,6 +106,7 @@ logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-even
 ```
 
 `tolerance` refuses (exit 2) rather than estimating from part of a config whose premise is broken: unclassifiable input, no destination, duplicate component names, or an unreadable include.
+Duplicate keys are G002 (high), never silently merged: Vector TOML plain/dotted/inline keys, YAML keys and last-wins JSON duplicate keys (validate rejects duplicates, measured on 0.64.0), and Fluent Bit duplicate keys in one section or a repeated `[SERVICE]` block (plugin properties abort the load; `Match`/`Tag` only warn and overwrite, measured on 5.2.2). Vector JSON configs are detected and audited.
 
 GitHub Action:
 

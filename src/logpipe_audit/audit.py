@@ -787,6 +787,21 @@ def detect_kind(text: str) -> str:
         return "fluent-bit"
     if _has(text, r"^pipeline\s*:") and _has(text, r"^\s+(inputs|outputs)\s*:"):
         return "fluent-bit"
+    # Vector also loads JSON configs (0.64.0 validate accepts them,
+    # measured 2026-12-27); "sources": does not match the sources:
+    # marker above, so a JSON config fell through to G001 unaudited
+    # even though the JSON parser below could audit it. Fluent Bit
+    # rejects JSON configs (measured 5.2.2), so JSON is Vector-only.
+    if text.lstrip().startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and any(
+                isinstance(data.get(sec), dict) for sec in
+                ("sources", "transforms", "sinks",
+                 "enrichment_tables")):
+            return "vector"
     return "unknown"
 
 
@@ -887,7 +902,14 @@ def _parse_inline_table(value: str) -> dict:
     for part in value.strip().strip("{}").split(","):
         m = re.match(r"""\s*["']?([\w.]+)["']?\s*[:=]\s*(.+?)\s*$""", part)
         if m:
-            props[m.group(1).lower()] = _strip_quotes(m.group(2))
+            k = m.group(1).lower()
+            if k in props:
+                # Duplicate key inside an inline/flow table: TOML
+                # and YAML both reject it at load (Vector 0.64.0
+                # measured 2026-12-27); last-wins here would audit
+                # a config that never runs.
+                props["_duplicate_key"] = k
+            props[k] = _strip_quotes(m.group(2))
     return props
 
 
@@ -938,6 +960,7 @@ def _vector_components_fallback(text: str,
     yaml_defined: set[str] = set()   # component labels defined in YAML
     toml_defined: set[str] = set()   # exact TOML table headers seen
     buffer_stage_counts: dict[str, int] = {}  # label -> next stage index
+    toml_multiline = None  # delimiter while inside a TOML """ string
     # YAML anchors: Vector 0.64.0 accepts anchors/merge keys/aliases in
     # YAML configs (measured 2026-12-23: merge, whole-sink alias and
     # scalar alias all validate; a top-level `x-` anchor holder is an
@@ -998,6 +1021,13 @@ def _vector_components_fallback(text: str,
     while idx < len(lines):
         raw = lines[idx]
         idx += 1
+        if toml_multiline is not None:
+            # Inside a TOML multiline string (VRL source): lines
+            # that look like key = value are string content, not
+            # config keys, and must not draw duplicate-key G002.
+            if toml_multiline in raw:
+                toml_multiline = None
+            continue
         line = raw.rstrip()
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -1335,7 +1365,11 @@ def _vector_components_fallback(text: str,
                     current.props["_inherited_unknown"] = "true"
                 if not inline:
                     record(current, f"_present.{full}", "true")
+                if "_duplicate_key" in inline:
+                    current.props["_duplicate_key"] = "true"
                 for k, v in inline.items():
+                    if k == "_duplicate_key":
+                        continue
                     if re.fullmatch(r"\*[\w-]+", v.strip()):
                         v = scalar_anchors.get(v.strip()[1:], v)
                     record(current, f"{full}.{k}", v)
@@ -1356,6 +1390,28 @@ def _vector_components_fallback(text: str,
                 global_ack = True
             continue
         full = f"{prefix}.{key}" if prefix else key
+        for delim in (chr(34)*3, chr(39)*3):
+            if value.startswith(delim) and \
+                    value.count(delim) < 2:
+                toml_multiline = delim
+        # Duplicate plain/dotted key in one TOML table (type twice,
+        # encoding.codec twice, inline table then dotted key):
+        # TOML/Vector reject it at load (0.64.0 exit 78, measured
+        # 2026-12-27), but this fallback only runs when tomllib
+        # already failed, and it used to last-wins merge silently
+        # -- a safe first value could hide the risky second.
+        # Array-of-tables list contexts (routes/metrics/timers)
+        # legitimately repeat keys per entry.
+        if prefix.split(".")[0] not in ("routes", "metrics",
+                                         "timers") and \
+                full not in ("timers.interval_seconds",
+                             "timers.handler") and (
+                full in current.props or any(
+                    not k.startswith("_") and (
+                        k.startswith(full + ".")
+                        or full.startswith(k + "."))
+                    for k in current.props)):
+            current.props["_duplicate_key"] = "true"
         if full == "buffer" and value.startswith("["):
             stages = _parse_flow_buffer_list(value)
             if stages is None:
@@ -1370,8 +1426,11 @@ def _vector_components_fallback(text: str,
             inline = _parse_inline_table(value)
             if not inline:
                 current.props[f"_present.{full}"] = "true"
+            if "_duplicate_key" in inline:
+                current.props["_duplicate_key"] = "true"
             for k, v in inline.items():
-                current.props[f"{full}.{k}"] = v
+                if k != "_duplicate_key":
+                    current.props[f"{full}.{k}"] = v
         elif full in ("timers.interval_seconds",
                       "timers.handler"):
             sep = ("," if full.endswith("interval_seconds")
@@ -1417,9 +1476,46 @@ def _parse_vector(text: str, allow_source_only: bool = False):
     stripped = text.lstrip()
     if stripped.startswith("{"):
         try:
+            # Duplicate JSON keys are last-wins in Vector 0.64.0
+            # (measured 2026-12-27: inputs [] then ["in"] validates,
+            # the reverse fails as no-inputs), so a safe later value
+            # can hide a risky earlier one -- or vice versa. Track
+            # which objects carried duplicates and mark the owning
+            # component for G002 instead of silently merging.
+            class _DupDict(dict):
+                dup = False
+            def _hook(pairs):
+                obj = _DupDict()
+                for k, v in pairs:
+                    if k in obj:
+                        obj.dup = True
+                    obj[k] = v
+                return obj
+            data = json.loads(text, object_pairs_hook=_hook)
             parsed = _vector_components_from_mapping(
-                json.loads(text), allow_source_only)
+                data, allow_source_only)
             if parsed:
+                def _has_dup(obj):
+                    if isinstance(obj, _DupDict):
+                        return obj.dup or any(
+                            _has_dup(v) for v in obj.values())
+                    if isinstance(obj, list):
+                        return any(_has_dup(v) for v in obj)
+                    return False
+                comps = parsed[0]
+                if isinstance(data, _DupDict) and data.dup and comps:
+                    comps[0].props["_duplicate_key"] = "true"
+                for sec in ("sources", "transforms", "sinks",
+                            "enrichment_tables"):
+                    table = data.get(sec) if isinstance(
+                        data, dict) else None
+                    if isinstance(table, dict):
+                        for name, body in table.items():
+                            if _has_dup(body):
+                                for c in comps:
+                                    if c.label == f"{sec}.{name}":
+                                        c.props[
+                                            "_duplicate_key"] = "true"
                 return parsed
         except (ValueError, TypeError):
             pass
@@ -1499,7 +1595,15 @@ def _parse_fluent_classic(text: str):
         label = ("SERVICE" if kind == "service"
                  else _fluent_label(current_section, current_props,
                                     len(comps) + 1, seen))
-        comps.append(Component(kind, label, dict(current_props)))
+        props = dict(current_props)
+        if kind == "service" and any(
+                c.kind == "service" for c in comps):
+            # A second [SERVICE] block merges silently in Fluent
+            # Bit 5.2.2 (--dry-run passes, last value wins,
+            # measured 2026-12-27): storage.path / Flush intent
+            # in the first block can vanish without a warning.
+            props["_duplicate_key"] = "[SERVICE]"
+        comps.append(Component(kind, label, props))
 
     for raw in text.splitlines():
         stripped = raw.strip()
@@ -1522,6 +1626,20 @@ def _parse_fluent_classic(text: str):
             key = m.group(1).lower()
             value = _strip_quotes(m.group(2).strip())
             _remember_repeated(current_props, key, value)
+            if key in current_props and key not in \
+                    _REPEATABLE_FLUENT_KEYS and key not in (
+                    "systemd_filter", "remove", "remove_wildcard",
+                    "remove_regex", "rename", "set", "add", "copy",
+                    "hard_rename", "hard_copy", "hard_add"):
+                # Duplicate single-valued key in one section
+                # (measured 5.2.2, 2026-12-27): plugin properties
+                # abort the load ("property 'path' is set 2
+                # times"), while Match/Tag/Flush silently
+                # overwrite with the last value (warning only),
+                # so the first value's routing/storage intent
+                # disappears. Either way last-wins merging here
+                # must not look clean: G002.
+                current_props["_duplicate_key"] = key
             if key in ("systemd_filter", "remove", "remove_wildcard",
                        "remove_regex", "rename", "set", "add",
                        "copy") and key in current_props:
@@ -1827,6 +1945,8 @@ def _parse_fluent_yaml(text: str):
             continue
         if in_service:
             if value:
+                if key in service_props:
+                    service_props["_duplicate_key"] = key
                 service_props[key] = value
             continue
         if section is None:
@@ -1886,6 +2006,14 @@ def _parse_fluent_yaml(text: str):
                             current.props[key] = item
                 else:
                     _remember_repeated(current.props, key, value)
+                    if key in current.props and key not in \
+                            _REPEATABLE_FLUENT_KEYS:
+                        # YAML duplicate key in one component:
+                        # measured 5.2.2 -- plugin properties
+                        # abort ("set 2 times"), Match/Tag-style
+                        # keys overwrite silently. G002 either
+                        # way (see classic parser note).
+                        current.props["_duplicate_key"] = key
                     current.props[key] = value
             elif not value and key in _REPEATABLE_FLUENT_KEYS:
                 pending_repeat = (key, indent)
@@ -21946,6 +22074,24 @@ def _f304_f305_findings(comps) -> list[Finding]:
 def _audit_fluent_components(comps) -> list[Finding]:
     f: list[Finding] = []
     for c in comps:
+        if c.props.get("_duplicate_key"):
+            f.append(Finding(
+                "G002", "high",
+                "同一セクション内のキー重複定義（"
+                + str(c.props["_duplicate_key"]) + "）",
+                "同じキーが1つの INPUT/OUTPUT/SERVICE 等に複数回"
+                "定義されている。Fluent Bit 5.2.2 実測（2026-12-27）"
+                "では、Path 等のプラグイン属性は「set 2 times」で"
+                "読み込みを中止し、Match/Tag/Flush 等は警告のみで"
+                "後勝ち上書きされる。どちらの場合も先に書いた値の"
+                "意図（監視対象・配送先・保持設定）が黙って消える"
+                "か、設定自体が起動しない。マージして監査すると"
+                "「問題なし」に見えるため監査不完全として high。",
+                "重複したキーを1つに統合し、意図した値だけを"
+                "残してから再監査する。複数値を列挙したい場合は"
+                "公式の繰り返し可能キー／リスト形式を使う。",
+                OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）",
+                c.label))
         if c.props.get("_merge_unresolved"):
             f.append(Finding(
                 "G002", "high",
