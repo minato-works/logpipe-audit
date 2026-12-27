@@ -487,7 +487,9 @@ class TestEnglishCatalog(unittest.TestCase):
     def test_why_fix_en_covers_examples_in_english(self):
         from logpipe_audit.audit import KNOWN_RULES
         from logpipe_audit.catalog import RULE_WHY_FIX_EN
-        self.assertTrue(set(RULE_WHY_FIX_EN) <= set(KNOWN_RULES))
+        # Full coverage: every rule has English why/fix, so a
+        # new rule without one fails the suite.
+        self.assertEqual(set(RULE_WHY_FIX_EN), set(KNOWN_RULES))
         # Every rule firing on the bundled examples has why/fix.
         import glob as _glob
         import json as _json
@@ -516,6 +518,7 @@ class TestEnglishCatalog(unittest.TestCase):
         core += ['V181', 'V182', 'V183', 'V184', 'V185', 'V186', 'V187', 'V188', 'V189', 'V190', 'V191', 'V192', 'V193', 'V194', 'V195', 'V196', 'V197', 'V198', 'V199', 'V200', 'F181', 'F182', 'F183', 'F184', 'F185', 'F186', 'F187', 'F188', 'F189', 'F190', 'F191', 'F192', 'F193', 'F194', 'F195', 'F196', 'F197', 'F198', 'F199', 'F200']
         core += ['V201', 'V202', 'V203', 'V204', 'V205', 'V206', 'V207', 'V208', 'F201', 'F202', 'F203', 'F204', 'F205', 'F206', 'F207', 'F208', 'F209', 'F210', 'F211', 'F212', 'F213', 'F214', 'F215', 'F216', 'F217', 'F218', 'F219', 'F220', 'F221', 'F222', 'F223', 'F224', 'F225', 'F226', 'F227', 'F228', 'F229', 'F230', 'F231', 'F232']
         core += ['F233', 'F234', 'F235', 'F236', 'F237', 'F238', 'F239', 'F240', 'F241', 'F242', 'F243', 'F244', 'F245', 'F246', 'F247', 'F248', 'F249', 'F250', 'F251', 'F252', 'F253', 'F254', 'F255', 'F256', 'F257', 'F258', 'F259', 'F260', 'F261', 'F262', 'F263', 'F264', 'F265', 'F266', 'F267', 'F268', 'F269', 'F270', 'F271', 'F272']
+        core += ['F273', 'F274', 'F275', 'F276', 'F277', 'F278', 'F279', 'F280', 'F281', 'F282', 'F283', 'F284', 'F285', 'F286', 'F287', 'F288', 'F289', 'F290', 'F291', 'F292', 'F293', 'F294', 'F295', 'F296', 'F297', 'F298', 'F299', 'F300', 'F301', 'F302', 'F303', 'F304', 'F305']
         self.assertTrue(set(core) <= set(RULE_WHY_FIX_EN),
                         set(core) - set(RULE_WHY_FIX_EN))
         for rule, (why, fix) in RULE_WHY_FIX_EN.items():

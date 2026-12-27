@@ -10,6 +10,13 @@ Fluent Bit 5.2.2 binaries.
 
 ### Added
 
+- English why/fix completed for all 515 rules: the final
+  batch F273-F305 brings coverage from 482 to 515, so
+  audit --lang en, JSON and SARIF now explain every rule
+  in English, restated from the Japanese detail/fix with
+  the same measured behaviour. A test now pins full
+  coverage, so a new rule without English why/fix fails.
+
 - English why/fix extended from 442 to 482 rules: F233-F272
   now explain themselves in English under
   audit --lang en, JSON and SARIF, restated from the

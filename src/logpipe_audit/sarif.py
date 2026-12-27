@@ -53,11 +53,10 @@ def _rule_metadata(findings) -> list[dict]:
             "id": f.rule,
             "name": f.rule,
             # English catalogue title: SARIF viewers (GitHub code
-            # scanning) are the English-facing surface; the
-            # Japanese detail/fix stay in fullDescription/help.
+            # scanning) are the English-facing surface.
             "shortDescription": {"text": f.title_en},
-            # English why/fix where the catalogue has it (the
-            # example/demo rules); Japanese detail/fix otherwise.
+            # English why/fix from the catalogue (every rule has
+            # one); Japanese detail/fix is only a fallback.
             "fullDescription": {"text": f.why_en or f.detail},
             "help": ({"text": f"{f.why_en}\n\nfix: {f.fix_en}",
                       "markdown": (f"{f.why_en}\n\n**fix:** {f.fix_en}"

@@ -105,9 +105,8 @@ def main(argv=None) -> int:
     a.add_argument("--lang", choices=["ja", "en"], default="ja",
                    help="report language (default: ja; en prints "
                         "the English rule title, component and "
-                        "source URL, plus an English why/fix for "
-                        "the rules covered by RULE_WHY_FIX_EN; "
-                        "other detail/fix text is Japanese)")
+                        "source URL, plus an English why/fix "
+                        "for every rule)")
     a.add_argument("--output", default=None, metavar="PATH",
                    help="write the report to PATH instead of stdout "
                         "(e.g. SARIF for MegaLinter cli_sarif_args); "
@@ -318,9 +317,8 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
             if f.source:
                 print(f"      出典: {f.source} / 対象: {f.applies_to}")
         if en and any(not f.why_en for f in findings):
-            print("  (detail/fix text for rules without an English "
-                  "why/fix is Japanese for now; run without "
-                  "--lang en for the full report)")
+            print("  (some findings have no English why/fix; run "
+                  "without --lang en for the full report)")
         if suppressed:
             counts = Counter(f.rule for f, _ in suppressed)
             whole = sum(1 for _, sup in suppressed
