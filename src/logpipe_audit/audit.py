@@ -14375,6 +14375,7 @@ VECTOR_CONSOLE_1930 = ("https://vector.dev/docs/reference/"
 def _v154_v155_findings(comps) -> list[Finding]:
     import re as _re
     f: list[Finding] = []
+    sink_count = sum(1 for x in comps if x.kind == "sink")
     for c in comps:
         ctype = (c.get("type") or "").strip().strip("\"'").lower()
         if c.kind == "source" and ctype == "opentelemetry":
@@ -14404,8 +14405,6 @@ def _v154_v155_findings(comps) -> list[Finding]:
                     + "（decoding.signal_types）／"
                     + OWN_MEASUREMENT_1930_V,
                     VECTOR_APPLIES, c.label))
-        sink_count = sum(1 for x in comps
-                         if x.kind == "sink")
         if c.kind == "sink" and ctype == "console" \
                 and sink_count == 1 \
                 and not (c.get("target") or "").strip():
@@ -25285,12 +25284,55 @@ def tolerance(text: str, bytes_per_minute: float,
     kind = kind or detect_kind(text)
     if kind == "vector":
         parsed = _parse_vector(text)
-        return kind, _tolerance_rows(kind, parsed[0] if parsed else [],
-                                     bytes_per_minute)
+        comps = parsed[0] if parsed else []
+        _tolerance_check(kind, comps)
+        return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     if kind == "fluent-bit":
-        return kind, _tolerance_rows(kind, _parse_fluent(text),
-                                     bytes_per_minute)
-    return kind, []
+        comps = _parse_fluent(text)
+        _tolerance_check(kind, comps)
+        return kind, _tolerance_rows(kind, comps, bytes_per_minute)
+    raise ValueError(
+        "設定種別を判定できないため耐久時間を推定できない"
+        "（--kind で明示するか、設定ファイルを確認する）")
+
+
+def _tolerance_check(kind, comps):
+    """Refuse an estimate whose premise is broken.
+
+    A capacity number for a config that does not start (duplicate
+    Vector component names, measured 2026-12-27: validate exit 78),
+    has no destination, or was only partly read is false assurance --
+    the same failure tolerance_files already raises on for missing
+    inputs. Destination-less and unknown inputs used to return an
+    empty row list with CLI exit 0, indistinguishable from success.
+    """
+    if kind == "vector":
+        seen, dups = set(), set()
+        for c in comps:
+            if c.kind in ("source", "transform", "sink"):
+                name = c.label.split(".", 1)[-1]
+                if name in seen:
+                    dups.add(name)
+                seen.add(name)
+        if dups:
+            raise ValueError(
+                "コンポーネント名が重複しており設定が起動しないため"
+                "推定できない: " + ", ".join(sorted(dups)))
+        broken = [c.label for c in comps
+                  if c.props.get("_duplicate_definition")
+                  or c.props.get("_duplicate_key")
+                  or c.props.get("_merge_unresolved")]
+        if broken:
+            raise ValueError(
+                "重複定義または未解決アンカーがあり設定が起動"
+                "しないため推定できない: "
+                + ", ".join(sorted(set(broken))))
+    dest = "sink" if kind == "vector" else "output"
+    if not any(c.kind == dest for c in comps):
+        raise ValueError(
+            "送信先（" + dest + "）が見つからず耐久時間を推定"
+            "できない（行き先のない設定か、コンポーネントとして"
+            "読めていない）")
 
 
 def _tolerance_rows(kind, comps, bytes_per_minute):
@@ -25865,11 +25907,16 @@ def tolerance_files(paths, bytes_per_minute: float,
     if problems:
         raise FileNotFoundError("; ".join(problems))
     if not files:
-        return kind or "unknown", []
+        raise ValueError("推定対象の設定ファイルが見つからない")
     texts = [p.read_text(encoding="utf-8-sig", errors="replace")
              for p in files]
     if kind is None and len(files) > 1:
-        groups, _unknown = _classify_files(files, texts)
+        groups, unknown = _classify_files(files, texts)
+        if unknown and len(groups) > 1:
+            raise ValueError(
+                "種別不明のファイルを含み推定が部分的にしか"
+                "ならない: "
+                + ", ".join(p.name for p in unknown))
         if len(groups) > 1:
             rows = []
             for group_kind in sorted(groups):
@@ -25881,14 +25928,32 @@ def tolerance_files(paths, bytes_per_minute: float,
     if kind is None:
         kind = _detect_kind_files(files, texts)
     if kind == "fluent-bit":
-        collected, _ = _collect_fluent_files(files)
+        collected, inc_problems = _collect_fluent_files(files)
+        if inc_problems:
+            raise ValueError(
+                "include 先を読めず推定が部分的にしかならない: "
+                + "; ".join(inc_problems))
         comps = _merge_fluent_components(collected)
+        _tolerance_check(kind, comps)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
     if kind == "vector":
         comps = []
+        multi = len(files) > 1
         for path, text in zip(files, texts):
             parsed = _parse_vector_file(path, text)
+            if not parsed and multi:
+                # Split sources.toml + sinks.toml: the source-only
+                # file still belongs to duplicate-name detection.
+                parsed = _parse_vector_file(
+                    path, text, allow_source_only=True)
             if parsed:
                 comps.extend(parsed[0])
+            elif _has(text, r"sinks|transforms"):
+                raise ValueError(
+                    path.name + " のコンポーネントを読めず推定が"
+                    "部分的にしかならない")
+        _tolerance_check(kind, comps)
         return kind, _tolerance_rows(kind, comps, bytes_per_minute)
-    return kind, []
+    raise ValueError(
+        "設定種別を判定できないため耐久時間を推定できない"
+        "（--kind で明示するか、設定ファイルを確認する）")

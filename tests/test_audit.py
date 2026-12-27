@@ -13723,3 +13723,64 @@ class TestBomAndNonFinite20261227(unittest.TestCase):
                 tolerance("[sources.a]\ntype = \"demo_logs\"\n", bad)
             with self.assertRaises(ValueError):
                 tolerance_files(["whatever.toml"], bad)
+
+
+class TestTolerancePremise20261227(unittest.TestCase):
+    """tolerance must not print a confident estimate (exit 0) for a
+    config whose premise is broken: unknown kind, no destination,
+    duplicate Vector component names, unread include, or a mixed
+    input containing an unclassifiable file. Measured 2026-12-27:
+    all of these returned rows or an empty list with CLI exit 0,
+    while audit() reported G001/G002/V013 high for the same input.
+    """
+
+    def test_unknown_and_destination_less_raise(self):
+        with self.assertRaises(ValueError):
+            tolerance("hello world\n", 1024**2)
+        with self.assertRaises(ValueError):
+            tolerance("sources:\n  in:\n    type: stdin\n",
+                      1024**2)
+        with self.assertRaises(ValueError):
+            tolerance("[INPUT]\n    Name dummy\n", 1024**2)
+
+    def test_duplicate_component_name_raises(self):
+        text = ("sources:\n  in:\n    type: stdin\n"
+                "sinks:\n  out:\n    type: file\n"
+                "    inputs: [in]\n    path: /tmp/x.log\n"
+                "    buffer:\n      type: disk\n"
+                "      max_size: 1073741824\n"
+                "  out:\n    type: file\n"
+                "    inputs: [in]\n    path: /tmp/y.log\n")
+        with self.assertRaises(ValueError):
+            tolerance(text, 1024**2)
+
+    def test_files_unread_include_and_unknown_raise(self):
+        with tempfile.TemporaryDirectory() as td:
+            main = Path(td) / "main.conf"
+            main.write_text(
+                "@INCLUDE missing.conf\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+            with self.assertRaises(ValueError):
+                tolerance_files([str(main)], 1024**2)
+            unknown = Path(td) / "notes.yaml"
+            unknown.write_text("hello: world\n")
+            with self.assertRaises(ValueError):
+                tolerance_files([str(unknown)], 1024**2)
+
+    def test_files_cross_file_duplicate_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.yaml"
+            b = Path(td) / "b.yaml"
+            body = ("sources:\n  in:\n    type: stdin\n"
+                    "sinks:\n  out:\n    type: console\n"
+                    "    inputs: [in]\n")
+            a.write_text(body)
+            b.write_text(body)
+            with self.assertRaises(ValueError):
+                tolerance_files([str(a), str(b)], 1024**2)
+
+    def test_sink_only_fragment_still_estimates(self):
+        kind, rows = tolerance(
+            "[sinks.out]\ntype = \"http\"\n", 1024**2)
+        self.assertEqual(kind, "vector")
+        self.assertEqual(len(rows), 1)

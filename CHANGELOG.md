@@ -10,6 +10,17 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- `tolerance` no longer prints a confident estimate (exit 0) for
+  a config whose premise is broken: unclassifiable input, no
+  destination (source-only / input-only), duplicate Vector
+  component names or unresolved YAML anchors (the config does
+  not start), an unreadable Fluent Bit include, or a mixed input
+  containing an unclassifiable file are now usage errors
+  (exit 2), matching the existing missing-input behaviour.
+  Sink-only fragments still estimate. Auditing a large config
+  is also faster: a per-component sink recount (O(n^2)) is
+  hoisted, taking 5,000 sinks from ~6.2s to ~1.7s locally.
+
 - Merged-config false passes fixed: the same Vector component
   name defined in two files now reports G002 high (measured:
   Vector 0.64.0 `validate` rejects duplicate sink/source/

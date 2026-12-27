@@ -112,6 +112,17 @@ class TestCliContract(unittest.TestCase):
         self.assertIn("toleranceエラー", err)
         self.assertNotIn("Traceback", err)
 
+    def test_tolerance_destination_less_is_usage_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "src-only.yaml"
+            cfg.write_text("sources:\n  in:\n    type: stdin\n")
+            code, out, err = run_cli(
+                ["tolerance", str(cfg), "--rate-mib-per-min", "32"])
+        self.assertEqual(code, 2)
+        self.assertIn("toleranceエラー", err)
+        self.assertNotIn("Traceback", err)
+
     def test_python_dash_m_logpipe_audit(self):
         proc = subprocess.run(
             [sys.executable, "-m", "logpipe_audit", "--version"],
