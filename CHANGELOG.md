@@ -10,6 +10,28 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Repo-scan corpus check, continued (Ansible role layout,
+  host/network YAML, dev-tooling JSON and the remaining classic
+  non-log `.conf` files): Ansible defaults/vars/group_vars,
+  requirements/galaxy/molecule, netplan, cloud-init user-data,
+  Codefresh, Suricata, New Relic, APM Server, devcontainer /
+  lerna / vcpkg / pnpm-workspace / pants, Terraform and Nomad
+  JSON syntax, Consul service definitions, and supervisord /
+  logrotate / fail2ban / Samba / BIND / dhcpd / squid /
+  keepalived / chrony / ntp / WireGuard / OpenVPN / journald /
+  resolved / Zabbix agent / Graphite carbon / munin-node /
+  auditd `.conf` files no longer draw a false G002
+  incomplete-audit high each on a directory audit. Two holes in
+  the other direction are closed: a Grafana Alloy `.alloy`
+  config was not scanned at all and passed a repo scan silently
+  (now G002, like the Beats family, syslog-ng, NXLog, collectd
+  and Wazuh), and a Vector / Fluent Bit config embedded in
+  Terraform / Nomad HCL (template / user_data) was invisible to
+  the scan (now audited; plain IaC without an embedded config
+  stays out).
+
+### Fixed
+
 - Repo-scan corpus check, continued (CI / deploy-platform /
   dev-tooling shapes and classic non-log `.conf` files):
   Buildkite / Concourse pipelines, AppVeyor, Render / Fly.io /

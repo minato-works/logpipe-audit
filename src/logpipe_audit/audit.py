@@ -26106,6 +26106,24 @@ def _is_non_config_manifest(text: str, name: str = "") -> bool:
     anything unrecognised -- a broken config must not be skipped.
     Explicitly named files never pass through here: naming a
     manifest on the command line still reports it unaudited."""
+    # Strong project filenames that are never Vector / Fluent Bit
+    # config names bypass the looks-like guard: suricata.yaml has
+    # an `outputs:` key that parses as a Fluent Bit output, so the
+    # guard kept it and the scan reported a false G002 (batch 8).
+    # Real component markers still keep the file in scope.
+    _strong = name.lower().replace("\\", "/").rsplit("/", 1)[-1]
+    if _strong in ("suricata.yaml", "suricata.yml", "molecule.yml",
+                   "molecule.yaml", "galaxy.yml", "galaxy.yaml",
+                   "requirements.yml", "requirements.yaml",
+                   "codefresh.yml", "codefresh.yaml",
+                   "devcontainer.json", "lerna.json", "vcpkg.json",
+                   "pnpm-workspace.yaml", "pnpm-workspace.yml",
+                   "pants.toml", "newrelic.yml", "newrelic.yaml",
+                   "apm-server.yml", "apm-server.yaml") \
+            and not re.search(
+                r"(?m)^(sources|sinks|transforms|pipeline|inputs)"
+                r"\s*:|^\[(INPUT|OUTPUT|FILTER|SERVICE)\]", text):
+        return True
     if _looks_like_config(text) or _FLUENT_OPERATOR_CRD.search(text):
         return False
     def top(pattern):
@@ -26158,7 +26176,9 @@ def _is_non_config_manifest(text: str, name: str = "") -> bool:
     # pipelines (OpenTelemetry Collector, Filebeat, Logstash) are
     # deliberately NOT here: they stay G002 so a repo scan cannot
     # silently pass a pipeline this tool does not audit.
-    lname = name.lower()
+    # `name` may be a root-relative path; filename checks use the
+    # basename (batch 8: nested molecule/default/molecule.yml).
+    lname = name.lower().replace("\\", "/").rsplit("/", 1)[-1]
     if lname in ("package.json", "package-lock.json",
                  "composer.json", "composer.lock", "renovate.json",
                  "jsconfig.json", "angular.json", "nx.json",
@@ -26306,6 +26326,97 @@ def _is_non_config_manifest(text: str, name: str = "") -> bool:
             and re.search(r"(?m)^(datadir|socket|bind-address)\s*=",
                           text)):
         return True  # MySQL / MariaDB .conf
+    # 2026-12-28 corpus batch 8: Ansible role layout, host/network
+    # YAML, dev-tooling JSON and the remaining classic non-log
+    # .conf files each drew a false G002 high on a repo scan.
+    # Unsupported log pipelines (Beats family, syslog-ng, NXLog,
+    # collectd, Wazuh/ossec, Grafana Alloy) are deliberately NOT
+    # here: they stay G002 so a repo scan cannot silently pass a
+    # pipeline this tool does not audit. `name` may be a path
+    # relative to the scanned root (Ansible layout is path-shaped).
+    lpath = name.lower().replace("\\", "/")
+    if lname in ("devcontainer.json", "lerna.json", "vcpkg.json",
+                 "pnpm-workspace.yaml", "pnpm-workspace.yml",
+                 "pants.toml", "codefresh.yml", "codefresh.yaml",
+                 "galaxy.yml", "galaxy.yaml", "molecule.yml",
+                 "molecule.yaml", "requirements.yml",
+                 "requirements.yaml", "application.yml",
+                 "application.yaml", "suricata.yaml",
+                 "suricata.yml", "newrelic.yml", "newrelic.yaml",
+                 "apm-server.yml", "apm-server.yaml"):
+        return True  # dev-tooling / app-server project files
+    if lname.endswith((".tfvars.json", ".tf.json", ".nomad.json")):
+        return True  # Terraform / Nomad JSON syntax
+    if re.search(r"(^|/)(defaults|vars|group_vars|host_vars)/"
+                 r"[^/]+\.ya?ml$", lpath) and not re.search(
+            r"(?m)^(sources|sinks|transforms)\s*:|"
+            r"^\[(INPUT|OUTPUT|FILTER|SERVICE)\]", text):
+        return True  # Ansible role vars (embedded config kept above)
+    if text.lstrip().startswith("#cloud-config"):
+        return True  # cloud-init user-data
+    if top(r"network\s*:") and re.search(
+            r"(?m)^\s+(ethernets|wifis|bonds|bridges|vlans)\s*:",
+            text):
+        return True  # netplan
+    if '"service"' in text and '"check"' in text:
+        return True  # Consul service definition JSON
+    if (re.search(r"(?m)^\[supervisord\]\s*$", text)
+            or (re.search(r"(?m)^\[program:", text)
+                and re.search(r"(?m)^\[(unix_http_server|"
+                              r"supervisorctl)\]", text))):
+        return True  # supervisord.conf
+    if (re.search(r"(?m)^/\S+\s*\{\s*$", text)
+            and re.search(r"(?m)^\s+(daily|weekly|monthly|"
+                          r"rotate\s+\d+|compress)\b", text)):
+        return True  # logrotate.conf
+    if (re.search(r"(?m)^\[DEFAULT\]\s*$", text)
+            and re.search(r"(?m)^(bantime|findtime|maxretry)\s*=",
+                          text)):
+        return True  # fail2ban jail.conf
+    if (re.search(r"(?m)^\[global\]\s*$", text)
+            and re.search(r"(?m)^\s*workgroup\s*=", text)):
+        return True  # Samba smb.conf
+    if (re.search(r"(?m)^options\s*\{", text)
+            and re.search(r'(?m)^\s*directory\s+"', text)):
+        return True  # BIND named.conf
+    if (re.search(r"(?m)^subnet\s+\S+\s+netmask\s", text)
+            and re.search(r"(?m)^\s*(range\s|option\s+routers)",
+                          text)):
+        return True  # dhcpd.conf
+    if (re.search(r"(?m)^http_port\s+\d", text)
+            and re.search(r"(?m)^http_access\s", text)):
+        return True  # squid.conf
+    if (re.search(r"(?m)^vrrp_instance\s", text)
+            and re.search(r"(?m)^\s*(virtual_router_id|"
+                          r"virtual_ipaddress)", text)):
+        return True  # keepalived.conf
+    if (re.search(r"(?m)^(pool|server)\s+\S+.*\biburst\b", text)
+            and re.search(r"(?m)^(makestep|rtcsync|driftfile|"
+                          r"restrict)\b", text)):
+        return True  # chrony.conf / ntp.conf
+    if (re.search(r"(?m)^\[Interface\]\s*$", text)
+            and re.search(r"(?m)^\[Peer\]\s*$", text)
+            and re.search(r"(?m)^(PrivateKey|Address)\s*=", text)):
+        return True  # WireGuard wg*.conf
+    if (re.search(r"(?m)^client\s*$", text)
+            and re.search(r"(?m)^dev\s+tun", text)
+            and re.search(r"(?m)^remote\s+\S+\s+\d+", text)):
+        return True  # OpenVPN client .conf
+    if re.search(r"(?m)^\[(Journal|Resolve)\]\s*$", text):
+        return True  # journald.conf / resolved.conf
+    if re.search(r"(?m)^(ServerActive|PidFile)\s*=.*zabbix", text):
+        return True  # zabbix_agentd.conf
+    if (re.search(r"(?m)^\[cache\]\s*$", text)
+            and re.search(r"(?m)^(LINE_RECEIVER_PORT|STORAGE_DIR)"
+                          r"\s*=", text)):
+        return True  # Graphite carbon.conf
+    if (re.search(r"(?m)^port\s+4949\s*$", text)
+            and "munin" in text):
+        return True  # munin-node.conf
+    if (re.search(r"(?m)^log_file\s*=\s*/var/log/audit/", text)
+            and re.search(r"(?m)^(max_log_file|num_logs)\s*=",
+                          text)):
+        return True  # auditd.conf
     return False
 
 
@@ -26377,7 +26488,10 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
                         if p.stat().st_size <= _MAX_FILE_BYTES:
                             manifest_text = p.read_text(
                                 encoding="utf-8-sig", errors="replace")
-                            if _is_non_config_manifest(manifest_text, p.name):
+                            rel_name = str(p.relative_to(root)) \
+                            if p.is_relative_to(root) else p.name
+                        if _is_non_config_manifest(manifest_text,
+                                                   rel_name):
                                 continue
                     except OSError:
                         pass  # unreadable stays in: G002 downstream
@@ -26396,7 +26510,9 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
                     if detect_kind(hidden_text) == "unknown":
                         continue
                 found.append(p)
-            elif suffix in _EXTRA_CONFIG_EXTENSIONS and not hidden \
+            elif (suffix in _EXTRA_CONFIG_EXTENSIONS
+                    or suffix in (".alloy", ".river", ".tf", ".hcl",
+                                  ".nomad")) and not hidden \
                     and p.name.lower() not in _NON_CONFIG_NAMES:
                 try:
                     if p.stat().st_size > _MAX_FILE_BYTES:
@@ -26405,7 +26521,17 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
                                        errors="replace")
                 except OSError:
                     continue
-                if _looks_like_config(text):
+                # Grafana Alloy / River files are by definition an
+                # unsupported log pipeline: include them so the
+                # audit reports G002 instead of passing silently
+                # (2026-12-28 corpus batch 8, same hole class as
+                # Promtail). Terraform / Nomad / Consul HCL is
+                # included only when a template / user_data block
+                # embeds a recognisable Vector / Fluent Bit
+                # config, which then audits like any config file;
+                # plain IaC stays out of the scan.
+                if suffix in (".alloy", ".river") \
+                        or _looks_like_config(text):
                     found.append(p)
     return sorted(found, key=str), problems
 

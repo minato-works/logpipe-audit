@@ -623,6 +623,148 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertIn("promtail.yaml", out)
         self.assertIn("G002", out)
 
+    def test_ansible_layout_and_classic_conf_in_directory_skipped(self):
+        # 2026-12-28 corpus batch 8: Ansible role layout, host /
+        # network YAML, dev-tooling JSON and the remaining classic
+        # non-log .conf files drew a false G002 high each on a repo
+        # scan. Unsupported pipelines stay G002 -- including
+        # Grafana Alloy, whose .alloy suffix was not scanned at all
+        # and passed silently, and an embedded config inside
+        # Terraform / Nomad HCL, which must audit, not vanish.
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        shapes = {
+            "roles/fluentbit/defaults/main.yml":
+                "fluentbit_flush: 5\nfluentbit_http_port: 2020\n",
+            "roles/fluentbit/vars/main.yml":
+                "fluentbit_packages:\n  - fluent-bit\n",
+            "group_vars/all.yml":
+                "ntp_servers:\n  - pool.ntp.org\n",
+            "requirements.yml":
+                "roles:\n  - name: geerlingguy.docker\n",
+            "galaxy.yml":
+                "namespace: myorg\nname: coll\nversion: 1.0.0\n",
+            "molecule/default/molecule.yml":
+                "driver:\n  name: docker\nplatforms:\n"
+                "  - name: instance\n    image: ubuntu:24.04\n",
+            "netplan.yaml":
+                "network:\n  version: 2\n  ethernets:\n"
+                "    eth0:\n      dhcp4: true\n",
+            "user-data.yaml":
+                "#cloud-config\npackages:\n  - curl\n",
+            "codefresh.yml":
+                "version: '1.0'\nsteps:\n  test:\n"
+                "    image: python:3.12\n",
+            "application.yaml":
+                "server:\n  port: 8080\ndatabase:\n"
+                "  host: db.example.com\n",
+            "devcontainer.json":
+                '{"name": "app", "image": "python:3.12"}',
+            "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+            "terraform.tfvars.json": '{"region": "ap-northeast-1"}',
+            "main.tf.json":
+                '{"resource": {"aws_instance": {"web": {}}}}',
+            "consul-service.json":
+                '{"service": {"name": "web", "port": 80,'
+                ' "check": {"http": "http://localhost/health"}}}',
+            "supervisord.conf":
+                "[unix_http_server]\nfile=/var/run/supervisor.sock\n"
+                "[supervisord]\nlogfile=/var/log/supervisord.log\n"
+                "[program:app]\ncommand=/usr/bin/app\n",
+            "logrotate.conf":
+                "/var/log/app/*.log {\n    daily\n"
+                "    rotate 14\n    compress\n}\n",
+            "jail.conf":
+                "[DEFAULT]\nbantime = 10m\nmaxretry = 5\n"
+                "[sshd]\nenabled = true\n",
+            "smb.conf":
+                "[global]\n   workgroup = WORKGROUP\n"
+                "[homes]\n   browseable = no\n",
+            "named.conf":
+                'options {\n    directory "/var/cache/bind";\n'
+                "    recursion yes;\n};\n",
+            "dhcpd.conf":
+                "subnet 192.168.1.0 netmask 255.255.255.0 {\n"
+                "  range 192.168.1.100 192.168.1.200;\n}\n",
+            "squid.conf":
+                "http_port 3128\nhttp_access deny all\n",
+            "keepalived.conf":
+                "vrrp_instance VI_1 {\n    state MASTER\n"
+                "    virtual_router_id 51\n}\n",
+            "chrony.conf":
+                "pool pool.ntp.org iburst\nmakestep 1.0 3\n"
+                "rtcsync\n",
+            "wg0.conf":
+                "[Interface]\nPrivateKey = REDACTED\n"
+                "Address = 10.0.0.1/24\n[Peer]\n"
+                "PublicKey = REDACTED\n",
+            "journald.conf": "[Journal]\nStorage=persistent\n",
+            "zabbix_agentd.conf":
+                "PidFile=/var/run/zabbix/zabbix_agentd.pid\n"
+                "ServerActive=192.168.1.10\n",
+            "carbon.conf":
+                "[cache]\nSTORAGE_DIR = /var/lib/graphite\n"
+                "LINE_RECEIVER_PORT = 2003\n",
+            "auditd.conf":
+                "log_file = /var/log/audit/audit.log\n"
+                "max_log_file = 8\nnum_logs = 5\n",
+            # Plain IaC without an embedded log config stays out.
+            "main.tf":
+                'resource "aws_instance" "web" {\n'
+                '  ami = "ami-123"\n}\n',
+            "consul.hcl":
+                'datacenter = "dc1"\ndata_dir = "/opt/consul"\n',
+        }
+        for name, text in shapes.items():
+            self.write(name, text)
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("G002", out)
+        # Unsupported log pipelines must not pass silently.
+        self.write("config.alloy",
+                   'loki.source.file "logs" {\n'
+                   "  targets = []\n"
+                   "  forward_to = [loki.write.default.receiver]\n"
+                   "}\n")
+        self.write("metricbeat.yml",
+                   "metricbeat.modules:\n  - module: system\n"
+                   "output.elasticsearch:\n"
+                   "  hosts: ['localhost:9200']\n")
+        self.write("syslog-ng.conf",
+                   "@version: 4.8\n"
+                   "source s_local { system(); };\n"
+                   "destination d_file { file('/var/log/messages'); };"
+                   "\nlog { source(s_local);"
+                   " destination(d_file); };\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("config.alloy", out)
+        self.assertIn("metricbeat.yml", out)
+        self.assertIn("G002", out)
+
+    def test_embedded_hcl_config_in_directory_is_audited(self):
+        # 2026-12-28 corpus batch 8: a Fluent Bit config embedded
+        # in a Nomad template (or Vector in Terraform user_data)
+        # was invisible to the directory scan -- the repo passed
+        # with the embedded pipeline unaudited.
+        self.write("job.hcl",
+                   'job "app" {\n  group "web" {\n'
+                   '    task "fluent-bit" {\n'
+                   "      template {\n"
+                   "        data = <<EOH\n"
+                   "[INPUT]\n    Name tail\n"
+                   "    Path /var/log/app.log\n"
+                   "[OUTPUT]\n    Name stdout\n"
+                   "    Match *\nEOH\n"
+                   '        destination = "local/fluent-bit.conf"\n'
+                   "      }\n    }\n  }\n}\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        # The embedded Fluent Bit config audits (tail without DB),
+        # it does not vanish with the HCL wrapper.
+        self.assertIn("F004", out)
+        self.assertIn("/var/log/app.log", out)
+
     def test_embedded_config_manifest_in_directory_still_audited(self):
         # The skip above must not swallow a ConfigMap that embeds a
         # real (risky) config, nor a Fluent Operator CRD, which stays
