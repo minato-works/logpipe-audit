@@ -765,6 +765,62 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertIn("F004", out)
         self.assertIn("/var/log/app.log", out)
 
+    def test_template_and_accompanying_files_in_directory(self):
+        # 2026-12-28 corpus batch 9: a Vector / Fluent Bit config
+        # kept only as an Ansible template (vector.yaml.j2), the
+        # .vrl drop logic, a Fluent Bit Lua filter, and unsupported
+        # pipelines under .properties / .xml / .pipeline were not
+        # scanned at all, so a repo scan passed with them unaudited.
+        # Generic suffixes need a content signature: an nginx
+        # template, a Neovim init.lua, Spring properties and a
+        # pom.xml beside the real config stay out.
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self.write("nginx.conf.j2",
+                   "server {\n    listen 80;\n}\n")
+        self.write("init.lua", "vim.opt.number = true\n")
+        self.write("application.properties",
+                   "server.port=8080\n"
+                   "spring.application.name=app\n")
+        self.write("pom.xml",
+                   "<project><modelVersion>4.0.0</modelVersion>"
+                   "</project>\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("G002", out)
+        self.write("roles/vector/templates/vector.yaml.j2",
+                   "sources:\n  app_in:\n    type: file\n"
+                   "    include: ['/var/log/app.log']\n"
+                   "sinks:\n  app_out:\n    type: http\n"
+                   "    inputs: [app_in]\n"
+                   "    uri: http://example.com\n")
+        self.write("transform.vrl",
+                   'if .level == "debug" { abort }\n')
+        self.write("filter.lua",
+                   "function cb(tag, ts, record)\n"
+                   "  return -1, ts, record\nend\n")
+        self.write("connect.properties",
+                   "name=file-source\n"
+                   "connector.class=FileStreamSource\n"
+                   "tasks.max=1\n")
+        self.write("logback.xml",
+                   '<configuration><appender name="STDOUT" '
+                   'class="ch.qos.logback.core.ConsoleAppender"/>'
+                   "</configuration>\n")
+        self.write("logstash.pipeline",
+                   "input { beats { port => 5044 } }\n"
+                   "output { stdout {} }\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("G002", out)
+        # The templated Vector config itself audits (http sink
+        # without acknowledgements), it is not just G002'd.
+        self.assertIn("sinks.app_out", out)
+        for name in ("vector.yaml.j2", "transform.vrl",
+                     "filter.lua", "connect.properties",
+                     "logback.xml", "logstash.pipeline"):
+            self.assertIn(name, out)
+
     def test_embedded_config_manifest_in_directory_still_audited(self):
         # The skip above must not swallow a ConfigMap that embeds a
         # real (risky) config, nor a Fluent Operator CRD, which stays

@@ -26420,6 +26420,69 @@ def _is_non_config_manifest(text: str, name: str = "") -> bool:
     return False
 
 
+_TEMPLATE_SUFFIXES = (".j2", ".jinja", ".jinja2", ".tpl", ".tftpl",
+                      ".tmpl", ".erb", ".mustache", ".gotmpl",
+                      ".example", ".sample", ".template")
+_EXTRA_SCAN_SUFFIXES = _TEMPLATE_SUFFIXES + (
+    ".vrl", ".lua", ".properties", ".xml", ".json5", ".jsonc",
+    ".pipeline")
+
+
+def _extra_scan_worthy(suffix: str, name: str, text: str) -> bool:
+    """2026-12-28 corpus batch 9: shapes whose suffix kept them out
+    of a directory scan entirely, so the repo passed with the
+    pipeline unaudited -- an Ansible/Chef/Terraform template of a
+    Vector / Fluent Bit config (vector.yaml.j2,
+    fluent-bit.conf.j2), a Vector Remap .vrl file (the drop logic
+    itself: abort / parse failure), a Fluent Bit Lua filter script
+    (return -1 drops the record), and unsupported pipelines under
+    .properties (Kafka Connect / Log4j2), .xml (Logback / Log4j2 /
+    syslog-ng PatternDB), .json5/.jsonc and Logstash .pipeline.
+    Extension alone is not enough for the generic suffixes
+    (.lua/.xml/.properties/templates also serve nginx, Neovim,
+    Spring, Rails, ...), so those need a content signature; .vrl
+    is Vector-specific and always counts. Included files audit
+    like any config: a templated Vector / Fluent Bit config is
+    audited, the rest stay G002 instead of passing silently."""
+    if suffix == ".vrl":
+        return True
+    if suffix == ".lua":
+        return re.search(
+            r"function\s+[\w.]+\s*\(\s*tag\s*,\s*\w+\s*,"
+            r"\s*record\s*\)", text) is not None
+    if suffix == ".properties":
+        return bool(re.search(r"(?m)^connector\.class\s*=", text)
+                    or (re.search(r"(?m)^appender\.[\w-]+\.type\s*=",
+                                  text)
+                        and re.search(
+                            r"(?m)^(rootLogger|logger\.)", text))
+                    or re.search(
+                        r"(?m)^[\w-]+\.(sources|sinks|channels)\s*=",
+                        text))
+    if suffix == ".xml":
+        return bool(
+            (re.search(r"<configuration\b", text)
+             and re.search(r"<appender\b[^>]*\bclass\s*=", text))
+            or (re.search(r"<Configuration\b", text)
+                and re.search(r"<(Appenders|Loggers)\b", text))
+            or re.search(r"<patterndb\b", text))
+    if suffix == ".pipeline":
+        return bool(re.search(r"(?m)^\s*(input|filter|output)\s*\{",
+                              text) and "=>" in text)
+    if suffix in (".json5", ".jsonc"):
+        return _looks_like_config(text) or bool(re.search(
+            r'["\']?(sources|sinks|transforms|pipeline|inputs)'
+            r'["\']?\s*:', text))
+    if suffix in _TEMPLATE_SUFFIXES:
+        return _looks_like_config(text) or bool(re.search(
+            r"(?m)^(sources|sinks|transforms|pipeline|receivers|"
+            r"exporters)\s*:|^\[(INPUT|OUTPUT|FILTER|SERVICE)\]"
+            r"|^\[(sources|sinks|transforms)\.|^\[\[(inputs|"
+            r"outputs)\.|^<(source|match|filter)\b"
+            r"|^connector\.class\s*=", text))
+    return False
+
+
 def _walk_config_dir(root: Path, lang: str = "ja"):
     """All config files under root. Symlinked directories are
     followed (a config tree reached through a link is still the
@@ -26512,7 +26575,9 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
                 found.append(p)
             elif (suffix in _EXTRA_CONFIG_EXTENSIONS
                     or suffix in (".alloy", ".river", ".tf", ".hcl",
-                                  ".nomad")) and not hidden \
+                                  ".nomad")
+                    or suffix in _EXTRA_SCAN_SUFFIXES) \
+                    and not hidden \
                     and p.name.lower() not in _NON_CONFIG_NAMES:
                 try:
                     if p.stat().st_size > _MAX_FILE_BYTES:
@@ -26531,6 +26596,7 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
                 # config, which then audits like any config file;
                 # plain IaC stays out of the scan.
                 if suffix in (".alloy", ".river") \
+                        or _extra_scan_worthy(suffix, p.name, text) \
                         or _looks_like_config(text):
                     found.append(p)
     return sorted(found, key=str), problems

@@ -10,6 +10,24 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Repo-scan corpus check, continued (templated configs and
+  accompanying files): a Vector / Fluent Bit config kept only as
+  an Ansible/Chef/Terraform template (`vector.yaml.j2`,
+  `fluent-bit.conf.j2`, `.tpl`/`.erb`/`.tmpl` and similar), a
+  Vector Remap `.vrl` file (the drop logic itself), a Fluent Bit
+  Lua filter script (`.lua` with the `function f(tag, timestamp,
+  record)` signature), and unsupported pipelines under Kafka
+  Connect / Log4j2 `.properties`, Logback / Log4j2 `.xml`,
+  Logstash `.pipeline` and `.json5`/`.jsonc` were not scanned at
+  all, so a repo scan passed with them unaudited. They are now
+  pulled into the scan when the content signature matches --
+  templated Vector / Fluent Bit configs audit like any config,
+  the rest stay G002 -- while generic files without the
+  signature (an nginx template, a Neovim `init.lua`, Spring
+  `application.properties`, `pom.xml`) stay out.
+
+### Fixed
+
 - Repo-scan corpus check, continued (Ansible role layout,
   host/network YAML, dev-tooling JSON and the remaining classic
   non-log `.conf` files): Ansible defaults/vars/group_vars,
