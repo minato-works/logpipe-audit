@@ -10,6 +10,19 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Referenced script files are now followed: a Vector remap
+  `file:` / Fluent Bit Lua filter `script` reference is resolved
+  beside the config (or the working directory) and its content
+  audited by the existing drop-logic rules (remap `abort`, Lua
+  `return -1`, undefined `call`). Previously a missing
+  `drop.vrl` audited clean while Vector 0.64.0 validate exits
+  78, a missing Lua script drew no specific finding while
+  Fluent Bit 5.2.2 `--dry-run` exits 1, and a present script's
+  drop logic drew only a generic unknown-file G002. A relative
+  reference that resolves nowhere is now G002; absolute
+  container mount paths (Helm chart script locations) are not
+  reported missing.
+
 - Repo-scan corpus check, continued (templated configs and
   accompanying files): a Vector / Fluent Bit config kept only as
   an Ansible/Chef/Terraform template (`vector.yaml.j2`,

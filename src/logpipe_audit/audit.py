@@ -26020,6 +26020,7 @@ def _merge_fluent_components(collected):
                 continue
             if via == "streams":
                 c.props["_from_streams_file"] = "1"
+            c.props["_origin"] = str(path)
             if multi:
                 c.label = path.name + ": " + c.label
             comps.append(c)
@@ -26737,6 +26738,12 @@ def _classify_files(files, texts):
             kind = "empty"  # comment-only file: a no-op fragment
         if kind == "unknown":
             kind = _fragment_kind(text)
+        if kind == "unknown" and path.suffix.lower() == ".vrl":
+            kind = "vector"  # remap program: audited via its
+            # referencing transform (see _referenced_script_findings)
+        if kind == "unknown" and path.suffix.lower() == ".lua" \
+                and _extra_scan_worthy(".lua", path.name, text):
+            kind = "fluent-bit"  # lua filter script, same route
         if kind == "unknown":
             unknown.append(path)
         else:
@@ -26771,6 +26778,134 @@ def _decode_config_bytes(raw: bytes):
         text = raw.decode("utf-8-sig", errors="replace")
         problem = problem or "UTF-8 として読めないバイト列"
     return text, problem
+
+
+
+def _resolve_referenced_file(ref: str, origin: str):
+    """Resolve a config's reference to an accompanying script file
+    (Vector remap `file:`, Fluent Bit lua `script`). Returns
+    (path_or_None, is_relative). Measured 2026-12-28: Vector
+    0.64.0 resolves a relative remap `file:` against the process
+    working directory, not the config file's directory, and
+    validate exits 78 when it cannot open it; Fluent Bit 5.2.2
+    resolves a relative lua `script` against the config file's
+    directory and --dry-run exits 1 when it is missing. A repo
+    audit cannot know the deployment working directory, so a
+    relative reference counts as present when the file exists
+    beside the referencing config or under the audit's working
+    directory; missing from both, the drop logic in that file
+    was never audited and the config does not start as-is.
+    Absolute paths (container mount points such as
+    /fluent-bit/scripts/drop.lua from a Helm chart) and
+    placeholder/template values are not reported missing: the
+    file legitimately lives outside the audited tree."""
+    ref = (ref or "").strip().strip("\"'")
+    if not ref or _is_placeholder(ref) or "{{" in ref or "${" in ref:
+        return None, False
+    cand = Path(ref)
+    if cand.is_absolute():
+        return (cand if cand.is_file() else None), False
+    bases = []
+    if origin and origin != "-":
+        bases.append(Path(origin).parent)
+    bases.append(Path.cwd())
+    for base in bases:
+        target = base / cand
+        if target.is_file():
+            return target, True
+    return None, True
+
+
+def _referenced_script_findings(comps, lang: str = "ja"):
+    """Follow remap `file:` / lua `script` references: inject the
+    referenced file's content as the component's inline source so
+    the existing drop-logic rules (V016 abort, F281 lua return
+    codes, F290 undefined call) see it, and report a relative
+    reference that resolves nowhere as G002 instead of passing
+    with the drop logic unaudited (2026-12-28 corpus batch 10:
+    `file: drop.vrl` with no drop.vrl audited clean, exit 0,
+    while Vector validate exits 78; a present drop.vrl with
+    `abort` drew only a generic unknown-file G002)."""
+    findings = []
+    referenced = set()
+    for c in comps:
+        ctype = (c.get("type") or c.get("name") or "").strip().lower()
+        ref = None
+        inject_key = None
+        if c.kind == "transform" and ctype == "remap" \
+                and not (c.get("source") or "").strip():
+            ref, inject_key = c.get("file"), "source"
+        elif c.kind == "filter" and ctype == "lua" \
+                and not (c.get("code") or "").strip().strip("|>"):
+            ref, inject_key = c.get("script"), "code"
+        if not ref:
+            continue
+        target, is_relative = _resolve_referenced_file(
+            ref, c.props.get("_origin", ""))
+        if target is not None:
+            try:
+                c.props[inject_key] = target.read_text(
+                    encoding="utf-8-sig", errors="replace")
+                referenced.add(target.resolve())
+                continue
+            except OSError:
+                pass
+        if is_relative:
+            findings.append(_g002(
+                "参照先スクリプトファイルが無く破棄ロジックを"
+                "監査できていない",
+                c.label + " references " + ref.strip()
+                + ", which exists neither beside the config nor "
+                "under the working directory; the referenced "
+                "drop logic was not audited, and the pipeline "
+                "does not start as-is (measured 2026-12-28: "
+                "Vector 0.64.0 validate exits 78 on a missing "
+                "remap file, Fluent Bit 5.2.2 --dry-run exits 1 "
+                "on a missing lua script)."
+                if lang == "en" else
+                c.label + " が参照する " + ref.strip()
+                + " が設定ファイルの隣にも作業ディレクトリ"
+                "配下にも無く、参照先の破棄ロジックを監査"
+                "できていない。このままでは起動もしない"
+                "（2026-12-28 実測: remap file 欠落で Vector "
+                "0.64.0 validate 終了コード78、lua script "
+                "欠落で Fluent Bit 5.2.2 --dry-run 終了"
+                "コード1）。",
+                "参照先ファイルを設定と一緒に監査対象へ含める"
+                "か、パスを直す。",
+                c.label))
+    return findings, referenced
+
+
+def _unreferenced_script_findings(files, referenced, suffix,
+                                  lang: str = "ja"):
+    """An accompanying script file in the scan that no component
+    references: its drop logic (abort / return -1) cannot be
+    judged without the referencing transform/filter context
+    (drop_on_abort, call target), so it stays G002 naming the
+    file instead of being silently absorbed into the group."""
+    findings = []
+    for path in files:
+        if str(path) == "-" or path.suffix.lower() != suffix:
+            continue
+        try:
+            if path.resolve() in referenced:
+                continue
+        except OSError:
+            pass
+        findings.append(_g002(
+            "参照されていない付随スクリプトを監査できていない",
+            str(path) + " is in the scan but no component "
+            "references it, so its drop logic could not be "
+            "audited in context."
+            if lang == "en" else
+            str(path) + " は走査対象にあるが、どの"
+            "コンポーネントからも参照されておらず、破棄"
+            "ロジックを文脈付きで監査できていない。",
+            "参照する設定と一緒に監査するか、不要なら"
+            "監査対象から外す。",
+            path.name))
+    return findings
 
 
 def audit_files(paths, kind: str | None = None,
@@ -26841,6 +26976,12 @@ def audit_files(paths, kind: str | None = None,
                            "読めていない部分の指摘は出ていない。")
                      for prob in inc_problems]
         comps = _merge_fluent_components(collected)
+        ref_findings, referenced = _referenced_script_findings(
+            comps, lang)
+        findings += ref_findings
+        findings += _unreferenced_script_findings(
+            [p for p, _t, _v in collected], referenced,
+            ".lua", lang)
         if any(c.kind in ("input", "output", "parser",
                           "multiline_parser") for c in comps):
             findings += _audit_fluent_components(comps)
@@ -26913,6 +27054,7 @@ def audit_files(paths, kind: str | None = None,
                         seen_components.setdefault(comp_name, (str(path), path.name))
                     if multi:
                         c.label = path.name + ": " + c.label
+                    c.props["_origin"] = str(path)
                     comps.append(c)
                 continue
             ack, ack_bool = _vector_globals(text)
@@ -26925,6 +27067,11 @@ def audit_files(paths, kind: str | None = None,
                     f.component = path.name
                     findings.append(f)
         if comps:
+            ref_findings, referenced = \
+                _referenced_script_findings(comps, lang)
+            findings += ref_findings
+            findings += _unreferenced_script_findings(
+                files, referenced, ".vrl", lang)
             findings += _audit_vector_components(
                 comps, global_ack, global_ack_bool,
                 wildcard_relaxed=any(

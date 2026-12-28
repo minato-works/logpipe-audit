@@ -1181,5 +1181,80 @@ class TestStdinConfig(unittest.TestCase):
         self.assertIn("kind=vector", out)
 
 
+
+class TestReferencedScriptFiles(unittest.TestCase):
+    """2026-12-28 corpus batch 10: a remap `file:` / lua `script`
+    reference was never followed -- a missing drop.vrl audited
+    clean (exit 0) while Vector 0.64.0 validate exits 78, a
+    missing lua script drew no specific finding while Fluent
+    Bit 5.2.2 --dry-run exits 1, and a present script's drop
+    logic (abort / return -1) drew only a generic unknown-file
+    G002. References are now resolved beside the config (or the
+    working directory), injected as inline source for the
+    existing rules, and reported G002 when a relative reference
+    resolves nowhere. Absolute container paths stay unreported."""
+
+    VEC = ("sources:\n  in:\n    type: stdin\n"
+           "transforms:\n  t:\n    type: remap\n"
+           "    inputs: [in]\n    file: drop.vrl\n"
+           "sinks:\n  out:\n    type: console\n"
+           "    inputs: [t]\n    encoding:\n      codec: json\n")
+    FB = ("[INPUT]\n    Name dummy\n    Dummy {\"msg\":\"x\"}\n"
+          "    Rate 1\n    Samples 1\n"
+          "[FILTER]\n    Name lua\n    Match *\n"
+          "    script drop.lua\n    call drop\n"
+          "[OUTPUT]\n    Name stdout\n    Match *\n")
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, name, body):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        return str(path)
+
+    def test_missing_remap_file_is_g002(self):
+        self.write("vector.yaml", self.VEC)
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("G002", out)
+        self.assertIn("drop.vrl", out)
+
+    def test_present_remap_file_abort_is_v016_not_g002(self):
+        self.write("vector.yaml", self.VEC)
+        self.write("drop.vrl", "abort\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertIn("V016", out)
+        self.assertNotIn("G002", out)
+
+    def test_missing_lua_script_is_g002(self):
+        self.write("fluent-bit.conf", self.FB)
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("G002", out)
+        self.assertIn("drop.lua", out)
+
+    def test_present_lua_script_return_minus1_is_f281(self):
+        self.write("fluent-bit.conf", self.FB)
+        self.write("drop.lua",
+                   "function drop(tag, timestamp, record)\n"
+                   "  return -1, timestamp, record\nend\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("F281", out)
+        self.assertNotIn("G002", out)
+
+    def test_absolute_lua_script_path_not_reported_missing(self):
+        self.write("fluent-bit.conf", self.FB.replace(
+            "script drop.lua", "script /fluent-bit/scripts/drop.lua"))
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertNotIn("参照先スクリプト", out)
+
 if __name__ == "__main__":
     unittest.main()
