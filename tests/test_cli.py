@@ -520,6 +520,109 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertIn("otel.yml", out)
         self.assertIn("filebeat.yml", out)
 
+    def test_platform_and_classic_conf_in_directory_are_skipped(self):
+        # 2026-12-28 corpus batch 7: CI / deploy-platform /
+        # dev-tooling shapes and classic non-log .conf files
+        # (nginx / Redis / PostgreSQL) sharing a repo with log
+        # configs each drew a false G002 high on a repo scan.
+        # Unsupported log pipelines stay G002 on purpose --
+        # including Promtail, which shares scrape_configs with
+        # Prometheus and previously passed silently.
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        shapes = {
+            "pipeline.yml": "steps:\n  - label: test\n"
+                "    command: make test\n",
+            "concourse.yml": "jobs:\n  - name: build\n"
+                "    plan:\n      - task: test\n"
+                "resources:\n  - name: src\n    type: git\n",
+            "appveyor.yml": "image: Visual Studio 2022\n"
+                "build_script:\n  - msbuild\n",
+            "render.yaml": "services:\n  - type: web\n"
+                "    name: app\n    env: python\n",
+            "fly.toml": 'app = "myapp"\nprimary_region = "nrt"\n',
+            "wrangler.toml": 'name = "worker"\n'
+                'main = "src/index.js"\n',
+            "netlify.toml": '[build]\n  command = "npm run build"\n',
+            "deno.json": '{"tasks": {"dev": "deno run main.ts"}}',
+            "cdk.json": '{"app": "python3 app.py", "context": {}}',
+            "ruff.toml": 'line-length = 88\n[lint]\n'
+                'select = ["E", "F"]\n',
+            "uv.toml": 'python-preference = "only-managed"\n',
+            "semgrep.yml": "rules:\n  - id: no-eval\n"
+                "    pattern: eval(...)\n"
+                "    languages: [python]\n    severity: ERROR\n",
+            "falco_rules.yaml": "- rule: Shell in container\n"
+                "  condition: spawned_process\n"
+                "  output: shell\n  priority: NOTICE\n",
+            "trivy.yaml": "format: table\n"
+                "severity: [HIGH, CRITICAL]\n",
+            "hugo.yaml": "baseURL: https://example.org/\n"
+                "title: My Site\n",
+            "_config.yml": "title: My Site\npermalink: pretty\n",
+            "config.toml": 'base_url = "https://example.org"\n'
+                "compile_sass = true\n",
+            "application.yml": "spring:\n  datasource:\n"
+                "    url: jdbc:postgresql://db/app\n",
+            "database.yml": "default: &default\n"
+                "  adapter: postgresql\nproduction:\n"
+                "  <<: *default\n  database: app_prod\n",
+            "changelog.yaml": "databaseChangeLog:\n"
+                "  - changeSet:\n      id: 1\n",
+            "meltano.yml": "version: 1\nproject_id: my-project\n"
+                "plugins:\n  extractors: []\n",
+            "atlantis.yaml": "version: 3\nprojects:\n  - dir: .\n",
+            "devspace.yaml": "version: v2beta1\nname: app\n"
+                "deployments:\n  app:\n    helm: {}\n",
+            "project.garden.yml": "kind: Project\nname: app\n"
+                "environments:\n  - name: local\n",
+            "app.yaml": "runtime: python312\nservice: default\n"
+                "instance_class: F2\n",
+            "elasticsearch.yml": "cluster.name: prod\n"
+                "node.name: node-1\n",
+            "kibana.yml": "server.port: 5601\n"
+                "elasticsearch.hosts: ['http://es:9200']\n",
+            "consul.json": '{"datacenter": "dc1", '
+                '"data_dir": "/opt/consul", "server": true, '
+                '"bootstrap_expect": 3}',
+            "vault.json": '{"storage": {"file": '
+                '{"path": "/opt/vault"}}, "listener": {"tcp": '
+                '{"address": "0.0.0.0:8200"}}}',
+            "nginx.conf": "user nginx;\nworker_processes auto;\n"
+                "events { worker_connections 1024; }\n"
+                "http {\n  server {\n    listen 80;\n  }\n}\n",
+            "redis.conf": "bind 127.0.0.1\nport 6379\n"
+                "daemonize yes\ndir /var/lib/redis\n",
+            "postgresql.conf": "listen_addresses = 'localhost'\n"
+                "port = 5432\nmax_connections = 100\n",
+            "haproxy.conf": "global\n    maxconn 4096\n"
+                "frontend web\n    bind *:80\n",
+        }
+        for name, text in shapes.items():
+            self.write(name, text)
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("G002", out)
+        # Unsupported log pipelines must not pass silently.
+        self.write("promtail.yaml",
+                   "server:\n  http_listen_port: 9080\n"
+                   "positions:\n  filename: /tmp/positions.yaml\n"
+                   "clients:\n  - url: http://loki:3100/push\n"
+                   "scrape_configs:\n  - job_name: system\n"
+                   "    static_configs:\n"
+                   "      - targets: [localhost]\n"
+                   "        labels:\n          __path__: /var/log/*.log\n")
+        self.write("fluentd.conf",
+                   "<source>\n  @type tail\n"
+                   "  path /var/log/app.log\n  tag app\n</source>\n"
+                   "<match app>\n  @type stdout\n</match>\n")
+        self.write("datadog.yaml",
+                   "api_key: PLACEHOLDER\nlogs_enabled: true\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("promtail.yaml", out)
+        self.assertIn("G002", out)
+
     def test_embedded_config_manifest_in_directory_still_audited(self):
         # The skip above must not swallow a ConfigMap that embeds a
         # real (risky) config, nor a Fluent Operator CRD, which stays

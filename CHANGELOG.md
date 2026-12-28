@@ -10,6 +10,23 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Repo-scan corpus check, continued (CI / deploy-platform /
+  dev-tooling shapes and classic non-log `.conf` files):
+  Buildkite / Concourse pipelines, AppVeyor, Render / Fly.io /
+  Wrangler / Netlify deploy configs, Deno / CDK / Ruff / uv /
+  Semgrep / Falco / Trivy, Hugo / Jekyll / Zola, Spring Boot,
+  Rails database.yml, Liquibase, Meltano, Atlantis, DevSpace,
+  Garden, App Engine, Elasticsearch / Kibana, Consul / Vault
+  JSON, and nginx / Redis / PostgreSQL / Apache / HAProxy /
+  MariaDB `.conf` files no longer draw a false G002
+  incomplete-audit high each on a directory audit. And a hole
+  in the other direction is closed: Promtail shares
+  `scrape_configs` with Prometheus and was silently skipped as
+  a non-config manifest, so an unsupported log pipeline passed
+  a repo scan clean; with its `clients` / `positions` /
+  `__path__` markers it now stays G002, like Fluentd, rsyslog,
+  Telegraf, Splunk inputs.conf and the Datadog Agent.
+
 - Repo-scan corpus check, continued (observability and
   dev-tooling shapes): Prometheus / Alertmanager / Grafana
   provisioning / Loki / Traefik / Envoy / Kong YAML,

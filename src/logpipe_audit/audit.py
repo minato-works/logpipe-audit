@@ -26175,8 +26175,12 @@ def _is_non_config_manifest(text: str, name: str = "") -> bool:
         return True  # JSON Schema / schema-referencing tool config
     if re.search(r"(?m)^\[(build-system|project|tool)\b", text):
         return True  # pyproject.toml shape under another name
-    if top(r"scrape_configs\s*:"):
-        return True  # Prometheus
+    if top(r"scrape_configs\s*:") and not (
+            top(r"(clients|positions)\s*:")
+            or "__path__" in text):
+        return True  # Prometheus (Promtail shares scrape_configs
+        # but adds clients/positions/__path__: an unsupported log
+        # pipeline, so it stays G002 instead of passing silently)
     if top(r"route\s*:") and top(r"receivers\s*:"):
         return True  # Alertmanager
     if top(r"apiVersion\s*:\s*1\s*$") and top(
@@ -26226,6 +26230,82 @@ def _is_non_config_manifest(text: str, name: str = "") -> bool:
     if top(r"(pre-commit|pre-push|commit-msg)\s*:") and re.search(
             r"(?m)^\s+commands\s*:", text):
         return True  # Lefthook
+    # 2026-12-28 corpus batch 7: more CI / deploy-platform /
+    # dev-tooling shapes, plus the classic non-log .conf files
+    # (nginx / Redis / PostgreSQL / Apache / HAProxy) that share a
+    # repo with log configs. Each drew a false G002 high on a repo
+    # scan. Unsupported log pipelines (Promtail, Fluentd, rsyslog,
+    # Telegraf, Splunk inputs.conf, Datadog Agent) are deliberately
+    # NOT here: they stay G002 so a repo scan cannot silently pass
+    # a pipeline this tool does not audit.
+    if lname in ("fly.toml", "wrangler.toml", "netlify.toml",
+                 "ruff.toml", "uv.toml", "deno.json", "cdk.json",
+                 "biome.json", "render.yaml", "render.yml",
+                 "appveyor.yml", "appveyor.yaml", "atlantis.yaml",
+                 "atlantis.yml", "devspace.yaml", "devspace.yml",
+                 "meltano.yml", "meltano.yaml",
+                 "great_expectations.yml", "great_expectations.yaml",
+                 "trivy.yaml", "trivy.yml", "hugo.yaml", "hugo.yml",
+                 "hugo.toml", "hugo.json", "_config.yml",
+                 "_config.yaml", "elasticsearch.yml",
+                 "elasticsearch.yaml", "kibana.yml", "kibana.yaml"):
+        return True  # deploy-platform / dev-tooling project files
+    if top(r"steps\s*:") and re.search(
+            r"(?m)^\s+-?\s*(label|command|wait|block)\s*:", text):
+        return True  # Buildkite pipeline
+    if top(r"jobs\s*:") and re.search(r"(?m)^\s+plan\s*:", text):
+        return True  # Concourse pipeline
+    if top(r"rules\s*:") and re.search(
+            r"(?m)^\s+(pattern|languages|severity)\s*:", text):
+        return True  # Semgrep rules
+    if re.search(r"(?m)^-\s+rule\s*:", text) and re.search(
+            r"(?m)^\s+condition\s*:", text):
+        return True  # Falco rules
+    if top(r"spring\s*:") and re.search(
+            r"(?m)^\s+(datasource|application)\s*:", text):
+        return True  # Spring Boot application.yml
+    if top(r"databaseChangeLog\s*:"):
+        return True  # Liquibase changelog
+    if top(r"kind\s*:\s*Project\s*$"):
+        return True  # Garden project
+    if (top(r"runtime\s*:\s*(python|nodejs|go|java|ruby|php)")
+            and top(r"(service|instance_class|entrypoint)\s*:")):
+        return True  # Google App Engine app.yaml
+    if top(r"base_url\s*=") and re.search(
+            r"(?m)^(compile_sass|taxonomies|generate_feeds)\s*=",
+            text):
+        return True  # Zola config.toml
+    if top(r"(default|production|development|test)\s*:") and \
+            re.search(r"(?m)^\s+adapter\s*:", text):
+        return True  # Rails database.yml
+    if '"datacenter"' in text and re.search(
+            r'"(bootstrap_expect|retry_join|encrypt)"\s*:', text):
+        return True  # Consul agent JSON
+    if '"storage"' in text and '"listener"' in text:
+        return True  # Vault server JSON
+    if (re.search(r"(?m)^\s*worker_processes\s", text)
+            and re.search(r"(?m)^\s*(events|http)\s*\{", text)):
+        return True  # nginx.conf
+    if (re.search(r"(?m)^bind\s+\S", text)
+            and re.search(r"(?m)^port\s+\d", text)
+            and re.search(r"(?m)^(dir|dbfilename|appendonly)\s",
+                          text)):
+        return True  # redis.conf
+    if (re.search(r"(?m)^listen_addresses\s*=", text)
+            and re.search(r"(?m)^(max_connections|shared_buffers)"
+                          r"\s*=", text)):
+        return True  # postgresql.conf
+    if (re.search(r"(?m)^(ServerRoot|ServerName)\s", text)
+            and re.search(r"(?m)^(<VirtualHost|Listen\s)", text)):
+        return True  # Apache httpd.conf
+    if (re.search(r"(?m)^(global|defaults|frontend|backend)\s*$",
+                  text)
+            and re.search(r"(?m)^\s+bind\s", text)):
+        return True  # haproxy.conf
+    if (re.search(r"(?m)^\[(mysqld|mariadb)\]\s*$", text)
+            and re.search(r"(?m)^(datadir|socket|bind-address)\s*=",
+                          text)):
+        return True  # MySQL / MariaDB .conf
     return False
 
 
@@ -26291,7 +26371,8 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
             if not p.is_file():
                 continue
             if suffix in CONFIG_EXTENSIONS:
-                if not hidden and suffix in (".yaml", ".yml", ".json", ".toml"):
+                if not hidden and suffix in (".yaml", ".yml", ".json",
+                                     ".toml", ".conf"):
                     try:
                         if p.stat().st_size <= _MAX_FILE_BYTES:
                             manifest_text = p.read_text(
