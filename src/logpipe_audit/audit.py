@@ -26126,6 +26126,32 @@ def _is_non_config_manifest(text: str) -> bool:
             r"(replicaCount|resources|serviceAccount|nodeSelector|"
             r"tolerations|affinity|podAnnotations)\s*:"):
         return True  # Helm values without embedded config
+    # 2026-12-28 corpus batch 5: the other YAML that shares a repo
+    # with log configs. Each drew a false G002 high (or, beside a
+    # Fluent Bit .conf, one G002 per top-level key) on a repo scan.
+    if re.search(r"(?m)^-?\s*hosts\s*:", text) and re.search(
+            r"(?m)^\s*(tasks|roles|handlers|pre_tasks|post_tasks)\s*:",
+            text):
+        return True  # Ansible playbook
+    if re.search(r"(?m)^-\s+name\s*:", text) and re.search(
+            r"ansible\.(builtin|posix|windows)\.", text):
+        return True  # Ansible tasks file
+    if top(r"stages\s*:") and re.search(r"(?m)^\s*script\s*:", text):
+        return True  # GitLab CI
+    if top(r"pipelines\s*:"):
+        return True  # Bitbucket Pipelines
+    if (top(r"(trigger|pr|pool)\s*:")
+            and top(r"(steps|jobs|stages)\s*:")):
+        return True  # Azure Pipelines
+    if top(r"version\s*:\s*2(\.1)?\s*$") and top(r"workflows\s*:"):
+        return True  # CircleCI
+    if (top(r"service\s*:") and top(r"provider\s*:")
+            and top(r"functions\s*:")):
+        return True  # Serverless Framework
+    if top(r"AWSTemplateFormatVersion\s*:"):
+        return True  # CloudFormation / SAM
+    if top(r"name\s*:") and top(r"runtime\s*:"):
+        return True  # Pulumi
     return False
 
 
@@ -26380,6 +26406,10 @@ def audit_files(paths, kind: str | None = None,
             for path in unknown:
                 findings.append(_g002(
                     "異種混在入力で種別不明のファイルを監査できていない",
+                    str(path) + " has no Vector / Fluent Bit markers, "
+                    "so it could not be assigned to either config "
+                    "kind; no findings were produced for this file."
+                    if lang == "en" else
                     str(path) + " は Vector / Fluent Bit の特徴がなく、"
                     "どちらの設定として監査すべきか決められない。"
                     "このファイルへの指摘は出ていない。",
@@ -26453,6 +26483,13 @@ def audit_files(paths, kind: str | None = None,
                             findings.append(_g002(
                                 "コンポーネント名がファイル跨ぎで重複"
                                 "（Vector が読み込み拒否）",
+                                comp_name + " is defined in both "
+                                + prev[1] + " and " + path.name
+                                + "; Vector 0.64.0 validate rejects "
+                                "the merged config as a duplicate id "
+                                "(measured, exit code 78), so this "
+                                "config does not start as-is."
+                                if lang == "en" else
                                 comp_name + " が " + prev[1] + " と "
                                 + path.name + " の両方に定義されて"
                                 "いる。Vector 0.64.0 の validate は"

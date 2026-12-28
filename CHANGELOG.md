@@ -10,6 +10,15 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Repo-scan corpus check, continued (Ansible / GitLab CI / Azure /
+  Bitbucket Pipelines shapes): playbooks and non-GitHub CI YAML
+  sharing a repo with log configs no longer draw a false G002
+  incomplete-audit high each on a directory audit (beside a Fluent
+  Bit .conf they drew one G002 per top-level key). English G002
+  findings for mixed-input unknown files and duplicate Vector
+  component ids now name the file / component instead of only the
+  generic catalogue explanation.
+
 - Repo-scan corpus check (DaemonSet / Chart.yaml / kustomization /
   docker-compose / workflow shapes): non-config manifests that
   merely mention fluent-bit no longer draw a false G002

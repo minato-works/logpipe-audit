@@ -387,6 +387,57 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("G002", out)
 
+    def test_ci_and_ansible_yaml_in_directory_are_skipped(self):
+        # 2026-12-28 corpus batch 5: Ansible playbooks and the
+        # non-GitHub CI files that share a repo with log configs
+        # drew a false G002 high each on a repo scan (beside a
+        # Fluent Bit .conf, one G002 per top-level key).
+        self.write("fluent-bit.conf",
+                   "[INPUT]\n    Name tail\n"
+                   "    Path /var/log/app.log\n    Tag app\n"
+                   "    DB /var/log/flb.db\n"
+                   "    storage.type filesystem\n"
+                   "    Skip_Long_Lines On\n"
+                   "    Mem_Buf_Limit 10MB\n"
+                   "[OUTPUT]\n    Name stdout\n    Match app\n"
+                   "    Retry_Limit 5\n")
+        self.write("playbook.yml",
+                   "- hosts: logservers\n  tasks:\n"
+                   "    - name: deploy fluent-bit config\n"
+                   "      ansible.builtin.template:\n"
+                   "        src: fluent-bit.conf.j2\n"
+                   "        dest: /etc/fluent-bit/fluent-bit.conf\n")
+        self.write("gitlab-ci.yml",
+                   "stages: [lint]\naudit:\n  image: python:3.12\n"
+                   "  script: [logpipe-audit audit fluent-bit.conf]\n")
+        self.write("azure-pipelines.yml",
+                   "trigger: [main]\npool: {vmImage: ubuntu-latest}\n"
+                   "steps:\n  - script: logpipe-audit audit .\n")
+        self.write("bitbucket-pipelines.yml",
+                   "image: python:3.12\npipelines:\n  default:\n"
+                   "    - step:\n        script: [logpipe-audit audit .]\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertNotIn("G002", out)
+        self.assertNotIn("playbook.yml", out)
+        self.assertNotIn("gitlab-ci.yml", out)
+        # English G002 must name the unaudited file and the
+        # duplicate component, not just the generic catalogue why.
+        self.write("vector-a.yaml",
+                   "sources:\n  in: {type: stdin}\n"
+                   "sinks:\n  out:\n    type: blackhole\n"
+                   "    inputs: [in]\n")
+        self.write("vector-b.yaml",
+                   "sources:\n  in: {type: stdin}\n"
+                   "sinks:\n  out2:\n    type: blackhole\n"
+                   "    inputs: [in]\n")
+        self.write("mystery.yaml", "just: some\nplain: yaml\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config",
+                                "--lang", "en"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("mystery.yaml", out)
+        self.assertIn("no Vector / Fluent Bit markers", out)
+        self.assertIn("defined in both", out)
+
     def test_embedded_config_manifest_in_directory_still_audited(self):
         # The skip above must not swallow a ConfigMap that embeds a
         # real (risky) config, nor a Fluent Operator CRD, which stays
