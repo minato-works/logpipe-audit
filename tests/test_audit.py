@@ -14136,3 +14136,142 @@ class TestTolerancePremise20261227(unittest.TestCase):
                           b'inputs = ["in"]\n')
             with self.assertRaises(ValueError):
                 tolerance_files([str(p)], 1024)
+
+
+class HelmEmbeddedScriptsAndDeadConfig20261228Test(unittest.TestCase):
+    """2026-12-28 corpus batch 11: Helm values shapes. The Fluent
+    Bit chart mounts luaScripts bodies at /fluent-bit/scripts/
+    (official fluent/helm-charts README, checked 2026-12-28) but
+    the embedded body was never audited, so `return -1` in
+    luaScripts passed with only the generic lua note. And a
+    non-empty existingConfigMap (Fluent Bit) / existingConfigMaps
+    (Vector, takes precedence over customConfig per official
+    vectordotdev/helm-charts values) makes the values-embedded
+    config dead: auditing it as live invents findings and hides
+    the effective config, so it is G002."""
+
+    FB = (
+        "luaScripts:\n"
+        "  drop.lua: |\n"
+        "    function cb(tag, timestamp, record)\n"
+        "      return -1, timestamp, record\n"
+        "    end\n"
+        "config:\n"
+        "  inputs: |\n"
+        "    [INPUT]\n"
+        "        Name tail\n"
+        "        Path /var/log/app.log\n"
+        "        Tag app.*\n"
+        "        DB /var/log/flb.db\n"
+        "        storage.type filesystem\n"
+        "  filters: |\n"
+        "    [FILTER]\n"
+        "        Name lua\n"
+        "        Match *\n"
+        "        script /fluent-bit/scripts/drop.lua\n"
+        "        call cb\n"
+        "  outputs: |\n"
+        "    [OUTPUT]\n"
+        "        Name stdout\n"
+        "        Match *\n")
+
+    def _run(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "values.yaml"
+            p.write_text(text)
+            return audit_files([str(p)])
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    def test_luascripts_body_audited(self):
+        kind, findings = self._run(self.FB)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertEqual(self._sev(findings, "F281"), ["high"])
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_luascripts_safe_body_no_f281(self):
+        _, findings = self._run(self.FB.replace("return -1",
+                                                "return 1"))
+        self.assertEqual(self._sev(findings, "F281"), [])
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_luascripts_missing_name_g002(self):
+        _, findings = self._run(self.FB.replace(
+            "scripts/drop.lua", "scripts/typo.lua"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_existing_configmap_dead_config_g002(self):
+        _, findings = self._run(
+            "existingConfigMap: my-config\n"
+            "config:\n"
+            "  inputs: |\n"
+            "    [INPUT]\n"
+            "        Name tail\n"
+            "        Path /var/log/app.log\n"
+            "        Tag app.*\n"
+            "  outputs: |\n"
+            "    [OUTPUT]\n"
+            "        Name stdout\n"
+            "        Match *\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_existing_configmap_empty_no_g002(self):
+        _, findings = self._run(
+            'existingConfigMap: ""\n' + self.FB.split(
+                "config:", 1)[1].join(["config:", ""]))
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_vector_existing_configmaps_dead_g002(self):
+        kind, findings = self._run(
+            "existingConfigMaps:\n"
+            "  - my-vector-config\n"
+            "customConfig:\n"
+            "  sources:\n"
+            "    in:\n"
+            "      type: stdin\n"
+            "  sinks:\n"
+            "    out:\n"
+            "      type: console\n"
+            "      inputs: [in]\n")
+        self.assertEqual(kind, "vector")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_vector_existing_configmaps_empty_no_g002(self):
+        _, findings = self._run(
+            "existingConfigMaps: []\n"
+            "customConfig:\n"
+            "  sources:\n"
+            "    in:\n"
+            "      type: stdin\n"
+            "  sinks:\n"
+            "    out:\n"
+            "      type: console\n"
+            "      inputs: [in]\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_configmap_embedded_vrl_audited(self):
+        kind, findings = self._run(
+            "apiVersion: v1\n"
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: vector\n"
+            "data:\n"
+            "  drop.vrl: |\n"
+            "    abort\n"
+            "  vector.yaml: |\n"
+            "    sources:\n"
+            "      in:\n"
+            "        type: stdin\n"
+            "    transforms:\n"
+            "      t:\n"
+            "        type: remap\n"
+            "        inputs: [in]\n"
+            "        file: /etc/vector/drop.vrl\n"
+            "    sinks:\n"
+            "      out:\n"
+            "        type: console\n"
+            "        inputs: [t]\n")
+        self.assertEqual(kind, "vector")
+        self.assertTrue(self._sev(findings, "V016"))
+        self.assertEqual(self._sev(findings, "G002"), [])

@@ -26816,7 +26816,123 @@ def _resolve_referenced_file(ref: str, origin: str):
     return None, True
 
 
-def _referenced_script_findings(comps, lang: str = "ja"):
+def _embedded_script_bodies(texts):
+    """{basename: code} for .lua/.vrl bodies embedded as YAML
+    block scalars in the audited files themselves: the Fluent
+    Bit Helm chart's `luaScripts:` map (mounted by the chart at
+    /fluent-bit/scripts/<name>, official fluent/helm-charts
+    chart README, checked 2026-12-28), `config.extraFiles:`
+    entries, and ConfigMap `data:` script keys. Without this
+    the chart-standard layout audited the filter but never the
+    script it calls: a luaScripts body with `return -1` drew
+    only the generic lua-error note (2026-12-28 corpus)."""
+    bodies = {}
+    for text in texts:
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            m = re.match(
+                r"^([ ]*)['\"]?([\w./-]+\.(?:lua|vrl))['\"]?"
+                r"\s*:\s*[|>][+-]?\s*$", line)
+            if not m:
+                continue
+            indent = len(m.group(1))
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.strip() and \
+                        len(nxt) - len(nxt.lstrip(" ")) <= indent:
+                    break
+                body.append(nxt)
+            nonblank = [len(x) - len(x.lstrip(" "))
+                        for x in body if x.strip()]
+            if not nonblank:
+                continue
+            cut = min(nonblank)
+            bodies[m.group(2).rsplit("/", 1)[-1]] = "\n".join(
+                x[cut:] if len(x) >= cut else "" for x in body)
+    return bodies
+
+
+def _existing_configmap_dead_config(texts, lang: str = "ja"):
+    """G002 when a Helm values file points at an existing
+    ConfigMap, so the config embedded in the values themselves
+    is dead and the effective config was not audited. Fluent
+    Bit chart: non-empty `existingConfigMap` means config.*
+    is not rendered (official fluent/helm-charts values,
+    checked 2026-12-28; luaScripts stays live). Vector chart:
+    non-empty `existingConfigMaps` takes precedence over
+    customConfig and the chart defaults (official
+    vectordotdev/helm-charts values, checked 2026-12-28).
+    Auditing the dead copy as if live both invents findings
+    and hides the real config, so the values audit must say
+    so instead of passing or failing on the wrong text."""
+    findings = []
+    for text in texts:
+        m = re.search(
+            r"(?m)^existingConfigMap\s*:\s*['\"]?([^\s'\"#{]+)",
+            text)
+        if m and m.group(1) not in ("", "null", "~"):
+            findings.append(_g002(
+                "existingConfigMap 指定で values 内の config は"
+                "死に設定（実効設定未監査）",
+                "existingConfigMap=" + m.group(1) + " is set, so "
+                "the Fluent Bit Helm chart does not render "
+                "config.* from these values; the effective "
+                "config lives in that existing ConfigMap and "
+                "was not audited here (luaScripts, if any, "
+                "stays live). Findings below on the embedded "
+                "copy describe dead configuration."
+                if lang == "en" else
+                "existingConfigMap=" + m.group(1) + " が指定"
+                "されているため、Fluent Bit Helm chart はこの"
+                " values の config.* をレンダリングしない。"
+                "実効設定は既存 ConfigMap 側にあり、ここでは"
+                "監査できていない（luaScripts があればそちら"
+                "は生きている）。以下の埋め込み設定への指摘は"
+                "死に設定に対するもの。",
+                "既存 ConfigMap の中身（fluent-bit.conf 等）を"
+                "監査対象に含めるか、config.* を削除して誤解を"
+                "なくす。",
+                "existingConfigMap"))
+            continue
+        m = re.search(
+            r"(?m)^existingConfigMaps\s*:\s*\[([^\]]+)\]", text)
+        names = []
+        if m:
+            names = [x.strip().strip("'\"")
+                     for x in m.group(1).split(",") if x.strip()]
+        else:
+            m = re.search(
+                r"(?m)^existingConfigMaps\s*:\s*$\n"
+                r"((?:[ ]+-\s*\S+\s*$\n?)+)", text)
+            if m:
+                names = re.findall(r"-\s*(\S+)", m.group(1))
+        names = [n for n in names if "{{" not in n]
+        if names:
+            findings.append(_g002(
+                "existingConfigMaps 指定で customConfig は"
+                "死に設定（実効設定未監査）",
+                "existingConfigMaps=" + ",".join(names) + " is "
+                "set, so the Vector Helm chart uses those "
+                "existing ConfigMaps instead of customConfig "
+                "and its defaults; the effective config was "
+                "not audited here. Findings below on the "
+                "embedded copy describe dead configuration."
+                if lang == "en" else
+                "existingConfigMaps=" + ",".join(names) + " が"
+                "指定されているため、Vector Helm chart は "
+                "customConfig や既定設定ではなく既存 "
+                "ConfigMap を使う。実効設定はここでは監査"
+                "できていない。以下の埋め込み設定への指摘は"
+                "死に設定に対するもの。",
+                "既存 ConfigMap の中身を監査対象に含めるか、"
+                "customConfig を削除して誤解をなくす。",
+                "existingConfigMaps"))
+    return findings
+
+
+def _referenced_script_findings(comps, lang: str = "ja",
+                                embedded=None,
+                                chart_scripts=False):
     """Follow remap `file:`/`files:` / lua `script` references:
     inject the referenced files' content as the component's
     inline source so the existing drop-logic rules (V016 abort,
@@ -26852,6 +26968,39 @@ def _referenced_script_findings(comps, lang: str = "ja"):
                 refs = [c.get("script")]
         injected = []
         for ref in refs:
+            base = ref.strip().strip("\"'").rsplit("/", 1)[-1]
+            if embedded and base in embedded:
+                # Chart/ConfigMap-embedded body (luaScripts etc.):
+                # audit the code the reference will actually run.
+                injected.append(embedded[base])
+                continue
+            if chart_scripts and ref.strip().startswith(
+                    "/fluent-bit/scripts/"):
+                # The values declare luaScripts (possibly empty)
+                # but not this name: the chart mounts only the
+                # declared keys at /fluent-bit/scripts/, so the
+                # filter's script does not exist as deployed.
+                findings.append(_g002(
+                    "luaScripts に無いスクリプトを参照している",
+                    c.label + " references " + ref.strip()
+                    + ", but the audited values declare no such "
+                    "luaScripts entry; the Fluent Bit Helm chart "
+                    "mounts only declared luaScripts keys at "
+                    "/fluent-bit/scripts/, so this script is "
+                    "missing as deployed and its drop logic was "
+                    "not audited."
+                    if lang == "en" else
+                    c.label + " が参照する " + ref.strip()
+                    + " が、監査した values の luaScripts に"
+                    "無い。Fluent Bit Helm chart は宣言された"
+                    " luaScripts のキーだけを "
+                    "/fluent-bit/scripts/ にマウントするため、"
+                    "このスクリプトは配備状態では存在せず、"
+                    "破棄ロジックも監査できていない。",
+                    "luaScripts にスクリプトを追加するか、"
+                    "script パスを直す。",
+                    c.label))
+                continue
             target, is_relative = _resolve_referenced_file(
                 ref, c.props.get("_origin", ""))
             if target is not None:
@@ -26990,8 +27139,14 @@ def audit_files(paths, kind: str | None = None,
                            "読めていない部分の指摘は出ていない。")
                      for prob in inc_problems]
         comps = _merge_fluent_components(collected)
+        findings += _existing_configmap_dead_config(texts, lang)
         ref_findings, referenced = _referenced_script_findings(
-            comps, lang)
+            comps, lang,
+            embedded=_embedded_script_bodies(
+                [t for _p, t, _v in collected]),
+            chart_scripts=any(
+                re.search(r"(?m)^luaScripts\s*:", t)
+                for _p, t, _v in collected))
         findings += ref_findings
         findings += _unreferenced_script_findings(
             [p for p, _t, _v in collected], referenced,
@@ -27080,9 +27235,12 @@ def audit_files(paths, kind: str | None = None,
                 for f in _audit_vector_whole(text):
                     f.component = path.name
                     findings.append(f)
+        findings += _existing_configmap_dead_config(texts, lang)
         if comps:
             ref_findings, referenced = \
-                _referenced_script_findings(comps, lang)
+                _referenced_script_findings(
+                    comps, lang,
+                    embedded=_embedded_script_bodies(texts))
             findings += ref_findings
             findings += _unreferenced_script_findings(
                 files, referenced, ".vrl", lang)

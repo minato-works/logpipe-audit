@@ -10,6 +10,20 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Helm values shapes: script bodies embedded in the audited
+  file itself are now audited -- the Fluent Bit chart's
+  `luaScripts:` map (mounted at `/fluent-bit/scripts/<name>`),
+  `config.extraFiles:` entries, and ConfigMap `.lua` / `.vrl`
+  keys are resolved by the referencing filter/transform, so a
+  `return -1` inside `luaScripts` no longer passes with only
+  the generic Lua note, and a `/fluent-bit/scripts/` reference
+  to a name the declared `luaScripts` does not contain is
+  G002. A non-empty `existingConfigMap` (Fluent Bit chart) or
+  `existingConfigMaps` (Vector chart, takes precedence over
+  `customConfig`) makes the config embedded in the values
+  dead; the audit now reports G002 for the unaudited effective
+  config instead of treating the dead copy as live.
+
 - Referenced script files are now followed: a Vector remap
   `file:` / Fluent Bit Lua filter `script` reference is resolved
   beside the config (or the working directory) and its content
