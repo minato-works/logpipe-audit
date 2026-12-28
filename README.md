@@ -39,15 +39,17 @@ Cribl / Bindplane はパイプライン自体の置換・管理が本体で、�
 故障の形を挙げる:
 
 - 再起動・デプロイ後にエラーなくログが欠けている
-  （メモリバッファ、ack無効、チェックポイント読み飛ばし）。
+  （メモリバッファ、ack無効、チェックポイント読み飛ばし。
+  例: V001、V002、F003、F004）。
 - 送信先が短時間落ちただけで Fluent Bit がログを捨てる
-  （`Retry_Limit` 既定1回）、`Mem_Buf_Limit` 到達で入力が
-  pause して消失する。
-- バッファ満杯で Vector が捨てる（`drop_newest`）、`route` の
-  `_unmatched` がどこにも接続されていない、Fluent Bit の Tag が
-  どの OUTPUT の `Match` にも一致しない。
+  （`Retry_Limit` 既定1回。F001）、`Mem_Buf_Limit` 到達で入力が
+  障害中ずっと pause する（F258）。
+- バッファ満杯で Vector が捨てる（`drop_newest`。V003）、`route` の
+  `_unmatched` がどこにも接続されていない（V013）、Fluent Bit の
+  Tag がどの OUTPUT の `Match` にも一致しない（F011）。
 - 別リージョンへ配送される、時刻がずれて保存される
-  （リージョン既定値、タイムゾーンなし `Time_Format`）。
+  （リージョン既定値。例: F167、F182、V116。タイムゾーンなし
+  `Time_Format` は F091）。
 - `vector validate` / `fluent-bit --dry-run` は通るのに、
   障害時にログが消える設定。
 

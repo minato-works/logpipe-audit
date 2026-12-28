@@ -8,6 +8,13 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+### Changed
+
+- README symptom sections (Japanese and English) now name
+  representative rule IDs per symptom (e.g. V001/V002/F003/F004
+  for logs missing after a restart), so a visitor arriving
+  from a symptom can find the covering rule directly.
+
 ### Fixed
 
 - English report text for 14 Fluent Bit rules (F073, F075,

@@ -269,6 +269,15 @@ class DiscoverabilityDocsTest(unittest.TestCase):
         self.assertIn("## Symptoms this checks for", en)
         self.assertIn("Retry_Limit", en)
         self.assertIn("## こんな症状を検査する", ja)
+        # Symptom bullets name representative rule IDs so a visitor
+        # arriving from a symptom can find the rule; pin them in both
+        # languages (IDs verified against the rules catalogue).
+        for rule_id in ("V001", "V002", "F003", "F004", "F001", "F258",
+                        "V003", "V013", "F011", "F167", "F182", "V116",
+                        "F091"):
+            self.assertIn(rule_id, en.split("## Install")[0]
+                          if "## Install" in en else en[:4000])
+            self.assertIn(rule_id, ja[:4000])
         self.assertIn("actions/workflows/ci.yml/badge.svg", ja)
         sec = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
         self.assertIn("never sends your", sec)

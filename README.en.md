@@ -53,15 +53,17 @@ If you arrived here from a symptom rather than a tool name, these are
 the failure shapes the rules cover:
 
 - Logs missing after a restart or deploy, with no error in the agent log
-  (memory buffers, acknowledgements off, checkpoints skipped).
+  (memory buffers, acknowledgements off, checkpoints skipped;
+  e.g. V001, V002, F003, F004).
 - Fluent Bit dropping logs when the destination is briefly down
-  (`Retry_Limit` defaults to 1), or inputs paused and data lost at
-  `Mem_Buf_Limit`.
-- Vector dropping events when a buffer fills (`drop_newest`), a `route`
-  `_unmatched` output wired nowhere, or a Fluent Bit Tag that matches
-  no OUTPUT `Match`.
+  (`Retry_Limit` defaults to 1; F001), or inputs paused for the whole
+  outage at `Mem_Buf_Limit` (F258).
+- Vector dropping events when a buffer fills (`drop_newest`; V003), a
+  `route` `_unmatched` output wired nowhere (V013), or a Fluent Bit Tag
+  that matches no OUTPUT `Match` (F011).
 - Logs delivered to the wrong place or with the wrong timestamp
-  (region defaults, `Time_Format` without a timezone).
+  (region defaults, e.g. F167, F182, V116; `Time_Format` without a
+  timezone, F091).
 - A config that passes `vector validate` / `fluent-bit --dry-run`
   but loses logs during an outage.
 
