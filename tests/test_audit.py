@@ -14955,3 +14955,82 @@ pipeline:
         self.assertNotIn("F003", rules)
         self.assertEqual(
             [f.severity for f in findings if f.rule == "F001"], ["high"])
+
+
+class TestOfficialHelmValues20261229(unittest.TestCase):
+    """Official Helm values files fetched 2026-12-29 (FP check).
+
+    vectordotdev/helm-charts datadog-values.yaml: probe httpGet
+    blocks after customConfig became fake sinks (duplicate
+    sinks.httpget G002 + V001/V002). fluent/helm-charts
+    fluent-bit values.yaml: YAML after config.customParsers was
+    absorbed into [PARSER] (invented Tag + duplicate G002).
+    """
+
+    def test_vector_probe_blocks_are_not_sinks(self):
+        text = (
+            "customConfig:\n"
+            "  sources:\n"
+            "    in:\n"
+            "      type: demo_logs\n"
+            "  sinks:\n"
+            "    out:\n"
+            "      type: console\n"
+            "      inputs: [in]\n"
+            "livenessProbe:\n"
+            "  httpGet:\n"
+            "    path: /health\n"
+            "    port: api\n"
+            "readinessProbe:\n"
+            "  httpGet:\n"
+            "    path: /health\n"
+            "    port: api\n")
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if "httpget" in f.component
+                          or "livenessprobe" in f.component
+                          or "readinessprobe" in f.component])
+        self.assertNotIn("G002", {f.rule for f in findings})
+
+    def test_fluent_trailing_yaml_not_parser_props(self):
+        text = (
+            "config:\n"
+            "  inputs: |\n"
+            "    [INPUT]\n"
+            "        Name tail\n"
+            "        Path /var/log/containers/*.log\n"
+            "        Tag kube.*\n"
+            "  outputs: |\n"
+            "    [OUTPUT]\n"
+            "        Name es\n"
+            "        Match kube.*\n"
+            "        Host elasticsearch-master\n"
+            "  customParsers: |\n"
+            "    [PARSER]\n"
+            "        Name docker_no_time\n"
+            "        Format json\n"
+            "        Time_Key time\n"
+            "extraFiles: {}\n"
+            "volumeMounts:\n"
+            "  - name: config\n"
+            "    mountPath: /fluent-bit/etc/conf\n"
+            "hotReload:\n"
+            "  image:\n"
+            "    tag: v0.15.0\n")
+        _, findings = audit(text)
+        self.assertFalse([f for f in findings
+                          if "v0.15.0" in f.component])
+        self.assertNotIn("G002", {f.rule for f in findings})
+
+    def test_fluent_plain_conf_column0_props_still_parse(self):
+        text = (
+            "[INPUT]\n"
+            "Name tail\n"
+            "Path /var/log/app.log\n"
+            "Tag app\n"
+            "[OUTPUT]\n"
+            "Name stdout\n"
+            "Match app\n")
+        kind, findings = audit(text)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertIn("F004", {f.rule for f in findings})

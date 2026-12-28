@@ -1171,6 +1171,18 @@ def _vector_components_fallback(text: str,
             continue
         if yaml_section:
             indent = len(line) - len(line.lstrip())
+            if indent == 0 and not stripped.startswith("-"):
+                # A top-level key ends the sources/transforms/sinks
+                # mapping: in Helm values the keys after
+                # customConfig (livenessProbe/readinessProbe with
+                # httpGet, haproxy, ...) are chart settings, not
+                # Vector components. Without this they became fake
+                # sinks (official datadog-values.yaml drew a
+                # duplicate sinks.httpget G002 plus V001/V002,
+                # measured 2026-12-29). Indentless block sequences
+                # ("- in" under inputs:) stay in the section.
+                yaml_section, current, yaml_stack = None, None, []
+                continue
             if (stripped == "-" or stripped.startswith("- ")) \
                     and current is not None:
                 # Block-list items the key:value scan cannot see:
@@ -1644,6 +1656,8 @@ _FLUENT_SCALAR_KEYS = frozenset({
 def _parse_fluent_classic(text: str):
     comps, seen = [], {}
     current_section, current_props = None, None
+    section_indent = 0
+    seen_deeper_prop = False
 
     def flush():
         if current_section is None:
@@ -1689,9 +1703,27 @@ def _parse_fluent_classic(text: str):
         if m:
             flush()
             current_section, current_props = m.group(1).upper(), {}
+            section_indent = len(raw) - len(raw.lstrip(" "))
+            seen_deeper_prop = False
             continue
         if current_section is None:
             continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if seen_deeper_prop and indent <= section_indent:
+            # Embedded classic block (Helm values block scalar)
+            # ended: following YAML at or above the header indent
+            # is chart settings, not section properties. Official
+            # fluent-bit values.yaml absorbed extraFiles /
+            # volumeMounts / hotReload tag into [PARSER], inventing
+            # a Tag and duplicate-key G002 (measured 2026-12-29).
+            # Only applied once a deeper-indented property proved
+            # the embedded shape, so plain .conf files with
+            # column-0 properties keep parsing.
+            flush()
+            current_section, current_props = None, None
+            continue
+        if indent > section_indent:
+            seen_deeper_prop = True
         # Hyphenated keys are real Fluent Bit properties
         # (k8s-logging.exclude, measured 5.2.2); without the
         # hyphen in the key class they were silently dropped
