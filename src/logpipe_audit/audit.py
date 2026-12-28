@@ -32,6 +32,7 @@ info note instead of durability findings, and debug side-outputs (console
 """
 from __future__ import annotations
 
+import fnmatch
 import glob as _glob
 import json
 import math
@@ -1876,7 +1877,8 @@ def _parse_fluent_yaml(text: str):
             m = re.match(
                 r"(service|pipeline|inputs|outputs|filters|env|"
                 r"defaults|multiline_parsers|parsers|"
-                r"stream_processor|includes|plugins)"
+                r"stream_processor|includes|plugins|"
+                r"upstream_servers)"
                 r"\s*:\s*(.*)$",
                 stripped)
             in_service = bool(m and m.group(1) == "service")
@@ -2238,6 +2240,149 @@ def _parse_fluent_yaml(text: str):
     return comps
 
 
+def _collector_includes(text):
+    """config.includes entries in collector chart values."""
+    mi = re.search(r"(?m)^[ ]+includes\s*:\s*\[([^\]]*)\]", text)
+    if mi:
+        return [x.strip().strip("'\"")
+                for x in mi.group(1).split(",") if x.strip()]
+    mi = re.search(r"(?m)^[ ]+includes\s*:\s*$\n"
+                   r"((?:[ ]+-\s*\S+\s*$\n?)+)", text)
+    if mi:
+        return re.findall(r"-\s*(\S+)", mi.group(1))
+    return []
+
+
+def _collector_parsers_file(text):
+    m = re.search(r"(?m)^[ ]+parsersFile\s*:\s*['\"]?"
+                  r"([^\s'\"]+)['\"]?\s*$", text)
+    return m.group(1) if m else None
+
+
+def _extra_config_live(key, includes, parsers_file):
+    """True when an extraConfig entry is actually read: listed in
+    config.includes (bare, ./-prefixed, absolute, or wildcard) or
+    pointed at by config.parsersFile (service parsers_file loads
+    it directly; no includes entry needed). Official
+    fluent/helm-charts fluent-bit-collector 1.2.1 templates,
+    checked 2026-12-28."""
+    fname = key + ".yaml"
+    if parsers_file and parsers_file.rsplit("/", 1)[-1] == fname:
+        return True
+    for inc in includes:
+        base = inc.rsplit("/", 1)[-1]
+        if base == fname:
+            return True
+        if "*" in base and fnmatch.fnmatch(fname, base):
+            return True
+    return False
+
+
+def _collector_extra_config(text):
+    """[(key, body_or_None, is_string)] for top-level extraConfig
+    in collector chart values. The chart renders each value with
+    toYaml into /fluent-bit/etc/conf/<key>.yaml, so the value
+    must be a structured mapping; a block-scalar string renders
+    as a YAML string document, which Fluent Bit cannot load as
+    a config mapping (official template, checked 2026-12-28)."""
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if re.match(r"^extraConfig\s*:\s*(\{\}\s*)?$", line):
+            start = i
+            break
+    if start is None:
+        return []
+    block = []
+    for line in lines[start + 1:]:
+        if line.strip() and not line.startswith((" ", "\t")):
+            break
+        block.append(line)
+    child = [len(x) - len(x.lstrip(" "))
+             for x in block if x.strip()]
+    if not child:
+        return []
+    cut = min(child)
+    entries = []
+    current = None
+    for line in block:
+        if line.strip() and len(line) - len(line.lstrip(" ")) == cut:
+            m = re.match(r"^[ ]*['\"]?([\w.-]+)['\"]?\s*:\s*(.*)$",
+                         line)
+            if m:
+                rest = m.group(2).strip()
+                current = [m.group(1), [],
+                           bool(rest) and rest != "{}"]
+                entries.append(current)
+                continue
+        if current is not None:
+            current[1].append(line)
+    out = []
+    for key, body_lines, is_string in entries:
+        if is_string:
+            out.append((key, None, True))
+            continue
+        nonblank = [len(x) - len(x.lstrip(" "))
+                    for x in body_lines if x.strip()]
+        if not nonblank:
+            out.append((key, "", False))
+            continue
+        bcut = min(nonblank)
+        body = "\n".join(x[bcut:] if len(x) >= bcut else ""
+                         for x in body_lines)
+        out.append((key, body, False))
+    return out
+
+
+def _vector_custom_config(text):
+    """(child_keys, api_enabled) for top-level customConfig in
+    Vector chart values, or (None, None) when absent/empty.
+    customConfig replaces the chart default config wholesale
+    (official vectordotdev/helm-charts values: "if used all
+    options need to be specified", checked 2026-12-28), so a
+    partial map silently drops the default sources/sinks/api."""
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        m = re.match(r"^customConfig\s*:\s*(.*)$", line)
+        if m:
+            if m.group(1).strip() in ("{}", "null", "~"):
+                return None, None
+            start = i
+            break
+    if start is None:
+        return None, None
+    block = []
+    for line in lines[start + 1:]:
+        if line.strip() and not line.startswith((" ", "\t")):
+            break
+        block.append(line)
+    child = [len(x) - len(x.lstrip(" "))
+             for x in block if x.strip()]
+    if not child:
+        return None, None
+    cut = min(child)
+    keys = []
+    api_enabled = None
+    in_api = False
+    for line in block:
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == cut:
+            m = re.match(r"^[ ]*['\"]?([\w.-]+)['\"]?\s*:", line)
+            if m:
+                keys.append(m.group(1))
+                in_api = m.group(1) == "api"
+            continue
+        if in_api:
+            m = re.match(r"^[ ]*enabled\s*:\s*(\S+)", line)
+            if m:
+                api_enabled = m.group(1).strip("'\"").lower() \
+                    in ("true", "yes", "on")
+    return keys, api_enabled
+
+
 def _collector_chart_yaml(text: str):
     """fluent-bit-collector chart values -> the Fluent Bit YAML
     the chart renders, or None. The chart builds fluent-bit.yaml
@@ -2292,6 +2437,27 @@ def _parse_fluent(text: str):
     if collector is not None:
         comps = _parse_fluent_yaml(collector)
         if any(c.kind in ("input", "output") for c in comps):
+            # Live extraConfig entries are part of the effective
+            # config (included, or loaded via parsers_file):
+            # audit their pipeline/parsers bodies merged with
+            # the main pipeline instead of passing them
+            # unaudited (2026-12-28 corpus batch 14: an included
+            # http output drew no findings at all). Dead entries
+            # stay out; _helm_dead_config reports them as G002.
+            # A service: body is a duplicate-service load error,
+            # also reported there, so it is not merged.
+            includes = _collector_includes(text)
+            parsers_file = _collector_parsers_file(text)
+            for key, body, is_string in \
+                    _collector_extra_config(text):
+                if is_string or not body:
+                    continue
+                if not _extra_config_live(key, includes,
+                                          parsers_file):
+                    continue
+                for c in _parse_fluent_yaml(body):
+                    if c.kind != "service":
+                        comps.append(c)
             return comps
     comps = _parse_fluent_classic(text)
     if not any(c.kind in ("input", "output") for c in comps):
@@ -14260,7 +14426,8 @@ def _f202_f207_findings(comps) -> list[Finding]:
             continue
         name = (c.get("name") or "").strip().lower()
         if name == "forward" and \
-                not (c.get("host") or "").strip():
+                not (c.get("host") or "").strip() and \
+                not (c.get("upstream") or "").strip():
             f.append(Finding(
                 "F202", "medium",
                 "forward 出力 host 未設定で既定 127.0.0.1:24224 "
@@ -17063,7 +17230,7 @@ def _f260_findings(comps) -> list[Finding]:
     f: list[Finding] = []
     known_top = ("service", "pipeline", "env", "defaults",
                  "parsers", "multiline_parsers", "stream_processor",
-                 "includes", "plugins")
+                 "includes", "plugins", "upstream_servers")
     for c in comps:
         if c.kind != "unknown_section":
             continue
@@ -27184,9 +27351,107 @@ def _helm_dead_config(texts, lang: str = "ja"):
                 if mi:
                     includes = re.findall(r"-\s*(\S+)",
                                           mi.group(1))
+            parsers_file = _collector_parsers_file(text)
+            entries = {k: (b, s) for k, b, s in
+                       _collector_extra_config(text)}
+            if any("*" in x and fnmatch.fnmatch(
+                    "fluent-bit.yaml", x.rsplit("/", 1)[-1])
+                   for x in includes):
+                findings.append(_g002(
+                    "config.includes のワイルドカードが本体 "
+                    "fluent-bit.yaml 自身にも一致する",
+                    "config.includes contains a wildcard that "
+                    "also matches fluent-bit.yaml itself; the "
+                    "collector chart renders the main config "
+                    "beside the extraConfig files in "
+                    "/fluent-bit/etc/conf/, and Fluent Bit "
+                    "rejects including the same file twice, so "
+                    "this values file does not start as "
+                    "deployed."
+                    if lang == "en" else
+                    "config.includes のワイルドカードが本体 "
+                    "fluent-bit.yaml 自身にも一致する。後継 "
+                    "chart は本体設定を extraConfig と同じ "
+                    "/fluent-bit/etc/conf/ に描画し、Fluent "
+                    "Bit は同一ファイルの二重 include を拒否"
+                    "するため、この values は配備状態では"
+                    "起動しない。",
+                    "ワイルドカードをやめ、extraConfig の "
+                    "<key>.yaml を個別に列挙する。",
+                    "config.includes"))
             if not any("{{" in x for x in includes):
                 for key in extra_keys:
-                    if key + ".yaml" not in includes:
+                    body, is_string = entries.get(key, (None, False))
+                    live = _extra_config_live(
+                        key, includes, parsers_file)
+                    if key == "fluent-bit":
+                        findings.append(_g002(
+                            "extraConfig.fluent-bit が本体 "
+                            "fluent-bit.yaml と衝突する",
+                            "extraConfig.fluent-bit renders to "
+                            "fluent-bit.yaml, the same ConfigMap "
+                            "key as the chart-rendered main "
+                            "config, so one of the two silently "
+                            "wins and the audited pipeline may "
+                            "not be the deployed one."
+                            if lang == "en" else
+                            "extraConfig.fluent-bit は本体設定と"
+                            "同じ ConfigMap キー fluent-bit.yaml "
+                            "に描画されるため、どちらか一方が"
+                            "静かに勝ち、監査した pipeline が"
+                            "配備状態と一致しない可能性がある。",
+                            "extraConfig のキー名を変える。",
+                            "extraConfig.fluent-bit"))
+                    elif live and is_string:
+                        findings.append(_g002(
+                            "extraConfig の文字列値が YAML "
+                            "文字列として描画され読み込めない",
+                            "extraConfig." + key + " is a string, "
+                            "but the fluent-bit-collector chart "
+                            "renders extraConfig values with "
+                            "toYaml, so a string becomes a YAML "
+                            "string document, not a config "
+                            "mapping; Fluent Bit cannot load it "
+                            "as included configuration and the "
+                            "body was not audited as live config."
+                            if lang == "en" else
+                            "extraConfig." + key + " が文字列だが、"
+                            "fluent-bit-collector chart は "
+                            "extraConfig の値を toYaml で描画"
+                            "するため、文字列は設定マッピング"
+                            "ではなく YAML 文字列文書になり、"
+                            "Fluent Bit は include 先として"
+                            "読み込めない。本文は生きた設定"
+                            "として監査できていない。",
+                            "extraConfig." + key + " を構造化 "
+                            "YAML マッピング（pipeline: / "
+                            "parsers: 等）で書く。",
+                            "extraConfig." + key))
+                    elif live and body and re.search(
+                            r"(?m)^service\s*:", body):
+                        findings.append(_g002(
+                            "extraConfig 内の service: が本体と"
+                            "重複し起動エラーになる",
+                            "extraConfig." + key + " defines a "
+                            "top-level service: section, but the "
+                            "collector chart always renders its "
+                            "own service: in fluent-bit.yaml and "
+                            "Fluent Bit rejects a second service "
+                            "definition across included files, "
+                            "so this values file does not start "
+                            "as deployed."
+                            if lang == "en" else
+                            "extraConfig." + key + " にトップ"
+                            "レベル service: があるが、後継 "
+                            "chart は fluent-bit.yaml に必ず "
+                            "service: を描画し、Fluent Bit は "
+                            "include 跨ぎの service 二重定義を"
+                            "拒否するため、この values は配備"
+                            "状態では起動しない。",
+                            "service 設定は config.service へ"
+                            "移し、extraConfig から削除する。",
+                            "extraConfig." + key))
+                    if not live:
                         findings.append(_g002(
                             "extraConfig が config.includes "
                             "未列挙で死にファイル",
@@ -27353,6 +27618,83 @@ def _helm_dead_config(texts, lang: str = "ja"):
                         "残すか、実効設定を監査対象に含めて"
                         "customConfig を削除する。",
                         "args"))
+        # Batch 14 (2026-12-28): customConfig replaces the
+        # Vector chart default config wholesale (official
+        # vectordotdev/helm-charts values, checked 2026-12-28),
+        # so a partial map drops the default sources/sinks/api
+        # instead of merging with them. Sinks-only / sources-only
+        # values audited clean (exit 0) before this check.
+        # existingConfigMaps takes precedence and is already
+        # reported as dead customConfig, so it is skipped here.
+        if not re.search(r"(?m)^existingConfigMaps\s*:\s*"
+                         r"(\[[^\]]+\]|$\n[ ]+-)", text):
+            keys, api_enabled = _vector_custom_config(text)
+            if keys:
+                missing = [k for k in ("sources", "sinks")
+                           if k not in keys]
+                if missing:
+                    findings.append(_g002(
+                        "customConfig 部分指定で "
+                        + " / ".join(missing)
+                        + " が無く既定設定も消える",
+                        "customConfig replaces the Vector "
+                        "chart default config wholesale (it is "
+                        "not merged), and this customConfig "
+                        "has no " + " or ".join(missing) +
+                        "; the chart-default sources/sinks "
+                        "(kubernetes_logs, prom_exporter, "
+                        "console, ...) do not exist as "
+                        "deployed, so Vector has no complete "
+                        "topology and does not start, or "
+                        "collects nothing."
+                        if lang == "en" else
+                        "customConfig は Vector chart の既定"
+                        "設定とマージされず丸ごと置き換わり、"
+                        "この customConfig には "
+                        + " / ".join(missing) + " が無い。"
+                        "chart 既定の sources/sinks"
+                        "（kubernetes_logs、prom_exporter、"
+                        "console 等）は配備状態では存在せず、"
+                        "トポロジが完結しないため起動しない"
+                        "か、何も収集しない。",
+                        "customConfig に sources と sinks の"
+                        "両方を完全な設定として書くか、"
+                        "customConfig を外して chart 既定を"
+                        "使う。",
+                        "customConfig"))
+                probe = re.search(
+                    r"(?m)^(readinessProbe|livenessProbe|"
+                    r"startupProbe)\s*:\s*$\n"
+                    r"((?:[ ]+.*\n?)+)", text)
+                if probe and re.search(r"httpGet|grpc",
+                                       probe.group(2)) \
+                        and api_enabled is not True:
+                    findings.append(_g002(
+                        "probe があるのに customConfig.api が"
+                        "有効でない",
+                        probe.group(1) + " probes the Vector "
+                        "API, but customConfig does not set "
+                        "api.enabled: true; customConfig "
+                        "replaces the chart defaults (whose "
+                        "api is enabled on 0.0.0.0:8686) and "
+                        "the Vector API defaults to disabled, "
+                        "so the probe never succeeds and the "
+                        "Pod stays NotReady or restarts, "
+                        "dropping buffered events."
+                        if lang == "en" else
+                        probe.group(1) + " が Vector API を"
+                        "probe しているが、customConfig に "
+                        "api.enabled: true が無い。"
+                        "customConfig は api 有効"
+                        "（0.0.0.0:8686）の chart 既定を"
+                        "置き換え、Vector API の既定は無効"
+                        "なため probe は成功せず、Pod は "
+                        "NotReady のままか再起動を繰り返して"
+                        "バッファ中のイベントを落とす。",
+                        "customConfig.api.enabled: true と "
+                        "probe の届く address（0.0.0.0:8686 "
+                        "等）を設定するか、probe を外す。",
+                        "customConfig.api"))
     return findings
 
 

@@ -14583,3 +14583,236 @@ class HelmDeadConfigBatch13_20261228Test(unittest.TestCase):
             "  - /etc/other/extra.yaml\n"
             + self.VECTOR)
         self.assertEqual(self._sev(findings, "G002"), [])
+
+
+class HelmBatch14_20261228Test(unittest.TestCase):
+    """2026-12-28 corpus batch 14: collector extraConfig bodies
+    and Vector customConfig partial shapes. The collector chart
+    renders extraConfig values with toYaml into
+    /fluent-bit/etc/conf/<key>.yaml (official fluent/helm-charts
+    fluent-bit-collector 1.2.1 templates), so a structured body
+    is live config when included (or loaded via parsers_file)
+    and must be audited merged with the main pipeline; a string
+    value renders as a YAML string document Fluent Bit cannot
+    load, a service: body duplicates the chart-rendered
+    service, and key fluent-bit collides with the main config.
+    upstream_servers is a real YAML section (the chart's own
+    extraConfig example) and forward upstream: is a real
+    destination. Vector customConfig replaces the chart
+    defaults wholesale (official vectordotdev/helm-charts
+    values), so sinks-only / sources-only values and a probe
+    without api.enabled are G002, while a complete customConfig
+    and empty customConfig stay clean."""
+
+    def _run(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "values.yaml"
+            p.write_text(text)
+            return audit_files([str(p)])
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    COLLECTOR = (
+        "config:\n"
+        "  includes: [extra.yaml]\n"
+        "  pipeline:\n"
+        "    inputs:\n"
+        "      - name: dummy\n"
+        "        dummy: '{\"msg\": \"hi\"}'\n"
+        "        rate: 1\n"
+        "    outputs:\n"
+        "      - name: stdout\n"
+        "        match: \"*\"\n"
+        "        retry_limit: 'False'\n")
+
+    def test_extraconfig_structured_body_audited(self):
+        _, findings = self._run(
+            self.COLLECTOR
+            + "extraConfig:\n"
+              "  extra:\n"
+              "    pipeline:\n"
+              "      outputs:\n"
+              "        - name: http\n"
+              "          match: \"*\"\n"
+              "          host: example.com\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+        self.assertIn("high", self._sev(findings, "F001"))
+
+    def test_extraconfig_string_value_g002(self):
+        _, findings = self._run(
+            self.COLLECTOR
+            + "extraConfig:\n"
+              "  extra: |\n"
+              "    pipeline:\n"
+              "      outputs:\n"
+              "        - name: http\n"
+              "          match: \"*\"\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_extraconfig_service_body_g002(self):
+        _, findings = self._run(
+            self.COLLECTOR
+            + "extraConfig:\n"
+              "  extra:\n"
+              "    service:\n"
+              "      flush: 5\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_extraconfig_fluent_bit_key_collision_g002(self):
+        text = self.COLLECTOR.replace(
+            "includes: [extra.yaml]", "includes: [fluent-bit.yaml]")
+        _, findings = self._run(
+            text
+            + "extraConfig:\n"
+              "  fluent-bit:\n"
+              "    pipeline:\n"
+              "      outputs:\n"
+              "        - name: stdout\n"
+              "          match: \"*\"\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_extraconfig_parsersfile_only_live_no_g002(self):
+        text = (
+            "config:\n"
+            "  parsersFile: /fluent-bit/etc/conf/myparsers.yaml\n"
+            "  pipeline:\n"
+            "    inputs:\n"
+            "      - name: tail\n"
+            "        path: /var/log/app.log\n"
+            "        parser: myparser\n"
+            "        db: /var/log/flb.db\n"
+            "    outputs:\n"
+            "      - name: stdout\n"
+            "        match: \"*\"\n"
+            "extraConfig:\n"
+            "  myparsers:\n"
+            "    parsers:\n"
+            "      - name: myparser\n"
+            "        format: regex\n"
+            "        regex: '^(?<msg>.*)$'\n")
+        _, findings = self._run(text)
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_extraconfig_upstream_included_clean(self):
+        text = self.COLLECTOR.replace(
+            "includes: [extra.yaml]", "includes: [upstream.yaml]")
+        _, findings = self._run(
+            text
+            + "extraConfig:\n"
+              "  upstream:\n"
+              "    upstream_servers:\n"
+              "      - name: up1\n"
+              "        nodes:\n"
+              "          - name: node-1\n"
+              "            host: 127.0.0.1\n"
+              "            port: 43000\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_includes_wildcard_self_include_g002(self):
+        text = self.COLLECTOR.replace(
+            "includes: [extra.yaml]", "includes: ['*.yaml']")
+        _, findings = self._run(
+            text
+            + "extraConfig:\n"
+              "  extra:\n"
+              "    pipeline:\n"
+              "      outputs:\n"
+              "        - name: stdout\n"
+              "          match: \"*\"\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_upstream_servers_yaml_section_clean(self):
+        text = (
+            "service:\n"
+            "  flush: 1\n"
+            "upstream_servers:\n"
+            "  - name: up1\n"
+            "    nodes:\n"
+            "      - name: n1\n"
+            "        host: 127.0.0.1\n"
+            "        port: 43000\n"
+            "pipeline:\n"
+            "  inputs:\n"
+            "    - name: dummy\n"
+            "      dummy: x\n"
+            "      rate: 1\n"
+            "  outputs:\n"
+            "    - name: forward\n"
+            "      match: \"*\"\n"
+            "      upstream: up1\n")
+        _, findings = self._run(text)
+        self.assertEqual(self._sev(findings, "G002"), [])
+        self.assertEqual(self._sev(findings, "F202"), [])
+
+    VECTOR_SINKS = (
+        "role: Agent\n"
+        "customConfig:\n"
+        "  sinks:\n"
+        "    out:\n"
+        "      type: console\n"
+        "      inputs: [kubernetes_logs]\n"
+        "      encoding:\n"
+        "        codec: json\n"
+        "      target: stdout\n")
+
+    VECTOR_FULL = (
+        "role: Agent\n"
+        "customConfig:\n"
+        "  data_dir: /vector-data-dir\n"
+        "  api:\n"
+        "    enabled: true\n"
+        "    address: 0.0.0.0:8686\n"
+        "  sources:\n"
+        "    in:\n"
+        "      type: stdin\n"
+        "  sinks:\n"
+        "    out:\n"
+        "      type: console\n"
+        "      inputs: [in]\n"
+        "      encoding:\n"
+        "        codec: json\n"
+        "      target: stdout\n")
+
+    def test_vector_customconfig_sinks_only_g002(self):
+        _, findings = self._run(self.VECTOR_SINKS)
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_vector_customconfig_sources_only_g002(self):
+        _, findings = self._run(
+            "role: Agent\n"
+            "customConfig:\n"
+            "  sources:\n"
+            "    in:\n"
+            "      type: stdin\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_vector_customconfig_complete_clean(self):
+        _, findings = self._run(self.VECTOR_FULL)
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_vector_customconfig_empty_clean(self):
+        _, findings = self._run(
+            "role: Agent\ncustomConfig: {}\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_vector_probe_without_api_g002(self):
+        text = self.VECTOR_FULL.replace(
+            "  api:\n    enabled: true\n"
+            "    address: 0.0.0.0:8686\n", "")
+        text += (
+            "readinessProbe:\n"
+            "  httpGet:\n"
+            "    path: /health\n"
+            "    port: 8686\n")
+        _, findings = self._run(text)
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_vector_probe_with_api_clean(self):
+        text = self.VECTOR_FULL + (
+            "readinessProbe:\n"
+            "  httpGet:\n"
+            "    path: /health\n"
+            "    port: 8686\n")
+        _, findings = self._run(text)
+        self.assertEqual(self._sev(findings, "G002"), [])

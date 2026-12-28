@@ -10,6 +10,23 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Helm values, continued: on the fluent-bit-collector chart,
+  a structured `extraConfig` body that is included (or
+  pointed at by `config.parsersFile`, which loads it
+  directly) is now audited merged with the main pipeline
+  instead of passing unaudited; a string `extraConfig`
+  value (rendered by `toYaml` as a YAML string document),
+  a duplicate `service:` body, the colliding key
+  `fluent-bit`, and an includes wildcard matching the main
+  `fluent-bit.yaml` itself are G002, and a
+  `parsersFile`-only entry is no longer reported dead.
+  `upstream_servers:` is a real YAML section and forward
+  `upstream:` a real destination, so neither draws a false
+  G002/F202. On the Vector chart, `customConfig` replaces
+  the defaults wholesale, so a map missing sources or
+  sinks, and a probe without `api.enabled: true`, are
+  G002.
+
 - Helm values dead configuration, continued: on the
   fluent-bit-collector chart, `config.extraFiles` is
   not a chart key (top-level `extraConfig` is), an
