@@ -26093,7 +26093,7 @@ def _looks_like_config(text: str) -> bool:
                for c in _parse_fluent(text))
 
 
-def _is_non_config_manifest(text: str) -> bool:
+def _is_non_config_manifest(text: str, name: str = "") -> bool:
     """Recognisably non-config YAML that shares a repo with the real
     configs: Kubernetes / kustomize / Argo CD manifests, Helm
     Chart.yaml and image-only values, docker-compose, GitHub
@@ -26152,6 +26152,80 @@ def _is_non_config_manifest(text: str) -> bool:
         return True  # CloudFormation / SAM
     if top(r"name\s*:") and top(r"runtime\s*:"):
         return True  # Pulumi
+    # 2026-12-28 corpus batch 6: observability neighbours and the
+    # dev-tooling YAML/JSON/TOML that share a repo with log configs
+    # each drew a false G002 high on a repo scan. Unsupported log
+    # pipelines (OpenTelemetry Collector, Filebeat, Logstash) are
+    # deliberately NOT here: they stay G002 so a repo scan cannot
+    # silently pass a pipeline this tool does not audit.
+    lname = name.lower()
+    if lname in ("package.json", "package-lock.json",
+                 "composer.json", "composer.lock", "renovate.json",
+                 "jsconfig.json", "angular.json", "nx.json",
+                 "turbo.json", "vercel.json", "firebase.json",
+                 "pyproject.toml", "cargo.toml", "rustfmt.toml",
+                 "taplo.toml", "deny.toml", "clippy.toml"):
+        return True  # JS/PHP/Python/Rust project files
+    if lname.startswith("tsconfig") and lname.endswith(".json"):
+        return True  # TypeScript config
+    if lname.endswith(".schema.json"):
+        return True  # JSON Schema
+    if re.search(r'"\$schema"\s*:', text) and not re.search(
+            r'"\$schema"\s*:\s*"[^"]*(vector|fluent)', text, re.I):
+        return True  # JSON Schema / schema-referencing tool config
+    if re.search(r"(?m)^\[(build-system|project|tool)\b", text):
+        return True  # pyproject.toml shape under another name
+    if top(r"scrape_configs\s*:"):
+        return True  # Prometheus
+    if top(r"route\s*:") and top(r"receivers\s*:"):
+        return True  # Alertmanager
+    if top(r"apiVersion\s*:\s*1\s*$") and top(
+            r"(datasources|providers)\s*:"):
+        return True  # Grafana provisioning
+    if top(r"auth_enabled\s*:") and top(
+            r"(server|ingester|schema_config|compactor)\s*:"):
+        return True  # Loki / Mimir / Tempo backend config
+    if top(r"(http|tcp|udp)\s*:") and re.search(
+            r"(?m)^\s+routers\s*:", text):
+        return True  # Traefik dynamic config
+    if top(r"repos\s*:") and re.search(r"(?m)^\s*-?\s*repo\s*:", text):
+        return True  # pre-commit config
+    if top(r"site_name\s*:"):
+        return True  # MkDocs
+    if top(r"version\s*:") and top(r"tasks\s*:") and re.search(
+            r"(?m)^\s+cmds\s*:", text):
+        return True  # Taskfile
+    if top(r"(openapi|asyncapi)\s*:") and top(r"info\s*:"):
+        return True  # OpenAPI / AsyncAPI description
+    if top(r"releases\s*:") and (top(r"repositories\s*:")
+                                  or re.search(r"(?m)^\s+chart\s*:", text)):
+        return True  # Helmfile
+    if top(r"coverage\s*:") and re.search(r"(?m)^\s+status\s*:", text):
+        return True  # Codecov
+    if top(r"version\s*:") and top(r"build\s*:") and top(
+            r"(mkdocs|sphinx|formats)\s*:"):
+        return True  # Read the Docs
+    if top(r"profile\s*:") and top(r"models\s*:"):
+        return True  # dbt project
+    if re.search(r"(?m)^version\s*:\s*v[12]\s*$", text) and top(
+            r"(modules|lint|breaking)\s*:"):
+        return True  # buf
+    if top(r"sources\s*:") and re.search(
+            r"(?m)^\s+kind\s*:\s*(postgres|mysql|mssql|bigquery)\b",
+            text):
+        return True  # Hasura metadata (sources: is not Vector here)
+    if top(r"_format_version\s*:"):
+        return True  # Kong declarative config
+    if top(r"(static_resources|dynamic_resources)\s*:"):
+        return True  # Envoy bootstrap config
+    if top(r"all\s*:") and re.search(
+            r"(?m)^\s+(children|hosts)\s*:", text):
+        return True  # Ansible inventory
+    if top(r"modules\s*:") and re.search(r"(?m)^\s+prober\s*:", text):
+        return True  # Prometheus blackbox exporter
+    if top(r"(pre-commit|pre-push|commit-msg)\s*:") and re.search(
+            r"(?m)^\s+commands\s*:", text):
+        return True  # Lefthook
     return False
 
 
@@ -26217,12 +26291,12 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
             if not p.is_file():
                 continue
             if suffix in CONFIG_EXTENSIONS:
-                if not hidden and suffix in (".yaml", ".yml"):
+                if not hidden and suffix in (".yaml", ".yml", ".json", ".toml"):
                     try:
                         if p.stat().st_size <= _MAX_FILE_BYTES:
                             manifest_text = p.read_text(
                                 encoding="utf-8-sig", errors="replace")
-                            if _is_non_config_manifest(manifest_text):
+                            if _is_non_config_manifest(manifest_text, p.name):
                                 continue
                     except OSError:
                         pass  # unreadable stays in: G002 downstream
@@ -26320,6 +26394,59 @@ def _detect_kind_files(files, texts) -> str:
     return "unknown"
 
 
+
+_VECTOR_TOP_KEYS = {"sources", "transforms", "sinks",
+                    "enrichment_tables", "data_dir", "api",
+                    "healthchecks", "schema", "log_schema",
+                    "secret", "providers", "acknowledgements"}
+_FLUENT_TOP_KEYS = {"service", "env", "defaults", "parsers",
+                    "multiline_parsers", "pipeline", "custom"}
+
+
+def _top_level_keys(text: str) -> set:
+    keys = set(re.findall(r"(?m)^([A-Za-z_][\w-]*)\s*:", text))
+    keys |= {k.split(".")[0] for k in
+             re.findall(r"(?m)^\[([A-Za-z_][\w.-]*)\]", text)}
+    if text.lstrip().startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            keys |= set(data)
+    return keys
+
+
+def _fragment_kind(text: str) -> str:
+    """Kind of a split-config fragment with no strong markers:
+    a transforms-only or globals-only Vector file, a FILTER-only
+    or service-only Fluent Bit file. Anything else (an unsupported
+    pipeline such as OpenTelemetry Collector / Filebeat, or a
+    plain unknown file) is not a fragment of either kind, so a
+    merged audit must report it instead of dropping it silently
+    (2026-12-28 corpus batch 6: otel.yml beside a Vector config
+    audited clean, exit 0)."""
+    parsed = _parse_vector(text, allow_source_only=True)
+    if parsed and any(c.kind in ("source", "transform", "sink",
+                                 "enrichment_table", "api")
+                      for c in parsed[0]):
+        return "vector"
+    keys = _top_level_keys(text)
+    if keys and keys <= _VECTOR_TOP_KEYS:
+        return "vector"
+    comps = _parse_fluent(text)
+    if comps and all(c.kind != "unknown_section" for c in comps) \
+            and any(c.kind in ("input", "output", "filter", "parser",
+                               "multiline_parser", "service",
+                               "custom", "defaults_anchor")
+                    for c in comps):
+        return "fluent-bit"
+    if keys and keys <= _FLUENT_TOP_KEYS \
+            and not re.search(r"(?m)^\s+pipelines\s*:", text):
+        return "fluent-bit"
+    return "unknown"
+
+
 def _classify_files(files, texts):
     """Per-file kind for mixed inputs. Returns (groups, unknown_paths)
     where groups maps kind -> [paths]. A file with no strong markers
@@ -26332,10 +26459,20 @@ def _classify_files(files, texts):
         kind = detect_kind(text)
         if kind == "unknown":
             kind = _detect_kind_files([path], [text])
+        if kind == "unknown" and not re.search(
+                r"(?m)^\s*[^#\s]", text):
+            kind = "empty"  # comment-only file: a no-op fragment
+        if kind == "unknown":
+            kind = _fragment_kind(text)
         if kind == "unknown":
             unknown.append(path)
         else:
             groups.setdefault(kind, []).append(path)
+    empties = groups.pop("empty", [])
+    if empties and groups:
+        groups[sorted(groups)[0]].extend(empties)
+    elif empties:
+        unknown.extend(empties)
     return groups, unknown
 
 
@@ -26393,7 +26530,7 @@ def audit_files(paths, kind: str | None = None,
             decode_problems.append(None)
     if kind is None and len(files) > 1:
         groups, unknown = _classify_files(files, texts)
-        if len(groups) > 1:
+        if groups and (len(groups) > 1 or unknown):
             # Mixed Vector + Fluent Bit inputs (e.g. a repo scan or a
             # MegaLinter-style file list): audit each kind as its own
             # merged configuration. Unknown files cannot be assigned
@@ -26415,7 +26552,8 @@ def audit_files(paths, kind: str | None = None,
                     "このファイルへの指摘は出ていない。",
                     "ファイル単体で --kind を明示して監査するか、"
                     "監査対象から外す。", path.name))
-            return "mixed", findings
+            return ("mixed" if len(groups) > 1
+                    else next(iter(groups))), findings
     if kind is None:
         kind = _detect_kind_files(files, texts)
 
@@ -26552,7 +26690,7 @@ def tolerance_files(paths, bytes_per_minute: float,
     decode_problems = [prob for _, prob in read]
     if kind is None and len(files) > 1:
         groups, unknown = _classify_files(files, texts)
-        if unknown and len(groups) > 1:
+        if unknown and groups:
             raise ValueError(
                 "includes files of unknown kind, so the "
                 "estimate would be partial: "

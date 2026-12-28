@@ -10,6 +10,25 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Repo-scan corpus check, continued (observability and
+  dev-tooling shapes): Prometheus / Alertmanager / Grafana
+  provisioning / Loki / Traefik / Envoy / Kong YAML,
+  OpenAPI, mkdocs, Taskfile, pre-commit, Helmfile and
+  similar non-config YAML, plus package.json / tsconfig /
+  pyproject.toml / Cargo.toml and other project JSON/TOML,
+  no longer draw a false G002 incomplete-audit high each
+  on a directory audit. Unsupported log pipelines
+  (OpenTelemetry Collector, Filebeat, Logstash) deliberately
+  stay G002 so a repo scan cannot silently pass a pipeline
+  this tool does not audit -- and beside a single-kind
+  config they no longer audit clean either: an unknown
+  file next to a Vector-only (or Fluent Bit-only) config
+  was silently dropped (exit 0), where a mixed input
+  already reported it G002. Split-config fragments
+  (transforms-only / globals-only Vector files,
+  FILTER-only Fluent Bit files, comment-only files)
+  still merge without G002.
+
 - Repo-scan corpus check, continued (Ansible / GitLab CI / Azure /
   Bitbucket Pipelines shapes): playbooks and non-GitHub CI YAML
   sharing a repo with log configs no longer draw a false G002

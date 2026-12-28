@@ -438,6 +438,88 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertIn("no Vector / Fluent Bit markers", out)
         self.assertIn("defined in both", out)
 
+    def test_observability_and_devtooling_in_directory_are_skipped(self):
+        # 2026-12-28 corpus batch 6: the observability neighbours
+        # and dev-tooling YAML/JSON/TOML sharing a repo with log
+        # configs each drew a false G002 high on a repo scan.
+        # Unsupported log pipelines stay G002 on purpose.
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        shapes = {
+            "prometheus.yml": "global:\n  scrape_interval: 15s\n"
+                "scrape_configs:\n  - job_name: prometheus\n",
+            "alertmanager.yml": "route:\n  receiver: default\n"
+                "receivers:\n  - name: default\n",
+            "datasources.yml": "apiVersion: 1\ndatasources:\n"
+                "  - name: Prometheus\n    type: prometheus\n",
+            "loki.yml": "auth_enabled: false\nserver:\n"
+                "  http_listen_port: 3100\nschema_config:\n"
+                "  configs: []\n",
+            "traefik.yml": "http:\n  routers:\n    app:\n"
+                "      rule: Host(`example.com`)\n",
+            "envoy.yml": "static_resources:\n  listeners: []\n",
+            "kong.yml": "_format_version: '3.0'\nservices:\n"
+                "  - name: app\n",
+            "openapi.yml": "openapi: 3.0.3\ninfo:\n"
+                "  title: Sample\n  version: 1.0.0\npaths: {}\n",
+            "mkdocs.yml": "site_name: Docs\nnav:\n  - Home: index.md\n",
+            "Taskfile.yml": "version: '3'\ntasks:\n  build:\n"
+                "    cmds: [go build ./...]\n",
+            "pre-commit.yml": "repos:\n  - repo: https://example.com\n"
+                "    hooks:\n      - id: trailing-whitespace\n",
+            "helmfile.yaml": "repositories:\n  - name: bitnami\n"
+                "releases:\n  - name: app\n    chart: bitnami/nginx\n",
+            "inventory.yml": "all:\n  children:\n    web:\n"
+                "      hosts:\n        web1:\n",
+            "package.json": '{"name": "app", "scripts": {"test": "jest"}}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "schema.json": '{"$schema": "http://json-schema.org/'
+                'draft-07/schema#", "type": "object"}',
+            "pyproject.toml": '[build-system]\nrequires = ["setuptools"]\n'
+                '[project]\nname = "app"\n',
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+        }
+        for name, text in shapes.items():
+            self.write(name, text)
+        # Split-config fragments with no strong markers still
+        # belong to the merged config, not to G002.
+        self.write("transforms.yaml",
+                   "transforms:\n  t:\n    type: remap\n"
+                   "    inputs: [in]\n    source: '.x = 1'\n")
+        self.write("globals.yaml", "data_dir: /tmp/vector\n"
+                   "api:\n  enabled: true\n")
+        self.write("empty.yaml", "# nothing here yet\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("G002", out)
+        # Same on the Fluent Bit side: a FILTER-only fragment.
+        self.write("flb/fluent-bit.conf",
+                   "[INPUT]\n    Name dummy\n    Tag test\n"
+                   "    storage.type filesystem\n"
+                   "    Mem_Buf_Limit 10MB\n"
+                   "[OUTPUT]\n    Name stdout\n    Match test\n"
+                   "    Retry_Limit 5\n")
+        self.write("flb/filter.conf",
+                   "[FILTER]\n    Name grep\n    Match *\n"
+                   "    Exclude log debug\n")
+        code, out, _ = run_cli(["audit", str(self.dir / "flb"),
+                                "--no-config"])
+        self.assertNotIn("G002", out)
+        # An unsupported log pipeline must not pass silently: it is
+        # a pipeline this tool does not audit, not a non-config.
+        self.write("otel.yml",
+                   "receivers:\n  otlp:\nexporters:\n  debug:\n"
+                   "service:\n  pipelines:\n    logs:\n"
+                   "      receivers: [otlp]\n      exporters: [debug]\n")
+        self.write("filebeat.yml",
+                   "filebeat.inputs:\n  - type: filestream\n"
+                   "    paths: [/var/log/*.log]\n"
+                   "output.elasticsearch:\n  hosts: ['localhost:9200']\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("otel.yml", out)
+        self.assertIn("filebeat.yml", out)
+
     def test_embedded_config_manifest_in_directory_still_audited(self):
         # The skip above must not swallow a ConfigMap that embeds a
         # real (risky) config, nor a Fluent Operator CRD, which stays
