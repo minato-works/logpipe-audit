@@ -6,6 +6,18 @@ Rule additions are grounded in official documentation and, where the
 entry says "measured", in runs against the real Vector 0.64.0 /
 Fluent Bit 5.2.2 binaries.
 
+## [Unreleased]
+
+### Fixed
+
+- English report text for 14 Fluent Bit rules (F073, F075,
+  F077, F085, F086, F088, F090, F091, F092, F095, F098,
+  F101, F102, F114) now matches the finding: an explicitly
+  risky value no longer gets a "placeholder of unknown
+  effect" explanation (for F073/F075/F077 that was the
+  whole text), and the placeholder (info) firing keeps its
+  check-the-expanded-value guidance.
+
 ## [0.2.0] - 2026-12-29
 
 First announced-track release: 513 rules (up from 86 in 0.1.0)

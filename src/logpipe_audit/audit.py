@@ -603,10 +603,21 @@ class Finding:
     component: str = ""  # e.g. "sinks.risky", "OUTPUT http (Match risky.*)"
     detail_en: str = ""  # instance-specific English detail, appended to why_en
 
+    def _why_fix_en(self) -> tuple[str, str]:
+        from .catalog import RULE_WHY_FIX_EN, RULE_WHY_FIX_EN_INFO
+        # Rules in the INFO table fire at info only when the
+        # deciding value is a placeholder of unknown effect,
+        # and above info when it is explicit; pick the text
+        # that matches this finding instead of concatenating
+        # both cases into one sentence.
+        if self.severity == "info" and \
+                self.rule in RULE_WHY_FIX_EN_INFO:
+            return RULE_WHY_FIX_EN_INFO[self.rule]
+        return RULE_WHY_FIX_EN.get(self.rule, ("", ""))
+
     @property
     def why_en(self) -> str:
-        from .catalog import RULE_WHY_FIX_EN
-        why = RULE_WHY_FIX_EN.get(self.rule, ("", ""))[0]
+        why = self._why_fix_en()[0]
         if self.detail_en:
             return why + " " + self.detail_en if why else self.detail_en
         # G001/G002 detail is instance-specific (which include
@@ -621,8 +632,7 @@ class Finding:
 
     @property
     def fix_en(self) -> str:
-        from .catalog import RULE_WHY_FIX_EN
-        return RULE_WHY_FIX_EN.get(self.rule, ("", ""))[1]
+        return self._why_fix_en()[1]
 
     @property
     def source_url(self) -> str:

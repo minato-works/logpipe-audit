@@ -1066,6 +1066,33 @@ class TestEnglishCatalog(unittest.TestCase):
             self.assertTrue(all(ord(c) < 0x3000 for c in why + fix),
                             rule)
 
+    def test_why_fix_en_info_placeholder_variant(self):
+        # Rules whose info firing means "placeholder of unknown
+        # effect" and whose above-info firing means the explicit
+        # risky value get matching English text per severity:
+        # explicit findings must not be told their value is a
+        # placeholder, and info findings must say so.
+        from logpipe_audit.audit import Finding, KNOWN_RULES
+        from logpipe_audit.catalog import RULE_WHY_FIX_EN, RULE_WHY_FIX_EN_INFO
+        self.assertTrue(RULE_WHY_FIX_EN_INFO)
+        self.assertTrue(set(RULE_WHY_FIX_EN_INFO) <= set(KNOWN_RULES))
+        for rule, (why, fix) in RULE_WHY_FIX_EN_INFO.items():
+            self.assertTrue(why.strip() and fix.strip(), rule)
+            self.assertTrue(all(ord(c) < 0x3000 for c in why + fix),
+                            rule)
+            info = Finding(rule, "info", "t", "d", "f")
+            self.assertEqual(info.why_en, why, rule)
+            self.assertEqual(info.fix_en, fix, rule)
+            self.assertIn("placeholder", info.why_en.lower(), rule)
+            explicit = Finding(rule, "low", "t", "d", "f")
+            self.assertEqual(explicit.why_en,
+                             RULE_WHY_FIX_EN[rule][0], rule)
+            self.assertEqual(explicit.fix_en,
+                             RULE_WHY_FIX_EN[rule][1], rule)
+            self.assertNotIn("placeholder",
+                             (explicit.why_en
+                              + explicit.fix_en).lower(), rule)
+
     def test_lang_en_json_primary_fields_are_english(self):
         import json as _json
         code, out, _ = run_cli(
