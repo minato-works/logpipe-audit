@@ -7,10 +7,11 @@ pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
 every rule. Config files never leave your machine. [Japanese](README.md)
 
-> Status: alpha. Rules are grounded in official documentation and in
-> measurements against the real Vector 0.64.0 / Fluent Bit 5.2.2 binaries.
-> The PyPI release may lag `main`; [CHANGELOG.md](CHANGELOG.md) lists
-> what is not released yet.
+> Status: alpha (v0.2.0, 513 rules + G001/G002). Rules are grounded
+> in official documentation and in measurements against the real
+> Vector 0.64.0 / Fluent Bit 5.2.2 binaries. When `main` is ahead of
+> the PyPI release, [CHANGELOG.md](CHANGELOG.md) lists what is not
+> released yet.
 
 ## Why
 
@@ -120,7 +121,7 @@ GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: minato-works/logpipe-audit@v0.1.0
+- uses: minato-works/logpipe-audit@v0.2.0
   with:
     paths: config/vector.yaml
     fail-on: high
@@ -139,7 +140,7 @@ pre-commit:
 ```yaml
 repos:
   - repo: https://github.com/minato-works/logpipe-audit
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: logpipe-audit
 ```

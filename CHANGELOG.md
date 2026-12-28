@@ -6,7 +6,14 @@ Rule additions are grounded in official documentation and, where the
 entry says "measured", in runs against the real Vector 0.64.0 /
 Fluent Bit 5.2.2 binaries.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-29
+
+First announced-track release: 513 rules (up from 86 in 0.1.0)
+plus G001/G002, English report output (`--lang en` with an
+English title, why/fix, and source for every rule), symptom-based
+README sections, and extensive false-positive hardening against
+official example configs, Helm chart defaults/values shapes, and
+realistic production-style configurations. Details below.
 
 ### Fixed
 

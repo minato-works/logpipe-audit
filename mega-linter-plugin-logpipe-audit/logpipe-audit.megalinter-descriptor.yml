@@ -1,15 +1,13 @@
 # MegaLinter external plugin descriptor for logpipe-audit.
 #
-# logpipe-audit 0.1.0 is published on PyPI (2026-12-23), so the
+# logpipe-audit is published on PyPI (0.1.0 on 2026-12-23), so the
 install / native_install blocks are active. Version pins must
 # match the package version; tests/test_cli.py enforces this.
 # Usage:
 #   PLUGINS:
 #     - https://raw.githubusercontent.com/minato-works/logpipe-audit/main/mega-linter-plugin-logpipe-audit/logpipe-audit.megalinter-descriptor.yml
-# (main, not the v0.1.0 tag: that tag predates descriptor
-# activation and its install blocks are commented out. The
-# descriptor pins the PyPI package version itself; move this
-# URL to the release tag once a tag carries the active form.)
+# (main: the descriptor pins the PyPI package version itself,
+# so it stays correct as releases move.)
 descriptor_id: LOGPIPE_AUDIT
 descriptor_type: tooling_format
 descriptor_flavors:
@@ -88,12 +86,12 @@ linters:
       - "logpipe-audit audit --format sarif --output report.sarif -- vector.toml fluent-bit.conf"
     install:
       dockerfile:
-        - RUN pip install --no-cache-dir "logpipe-audit==0.1.0"
+        - RUN pip install --no-cache-dir "logpipe-audit==0.2.0"
     native_install:
       method: pip
-      version: "0.1.0"
+      version: "0.2.0"
       packages:
-        - "logpipe-audit==0.1.0"
+        - "logpipe-audit==0.2.0"
       requires:
         - runtime: python
           version: ">=3.11"

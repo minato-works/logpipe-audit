@@ -6,10 +6,10 @@ Vector / Fluent Bit のログパイプライン設定を静的解析し、エラ
 「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
 設定ファイルは外部送信せず、ローカルで完結する。[English](README.en.md)
 
-> 状態: alpha。ルールは公式ドキュメントと実バイナリ（Vector 0.64.0 /
-> Fluent Bit 5.2.2）での実測に基づく。PyPI 版（0.1.0、86ルール）は
-> `main`（513ルール、未リリース）より古い。未リリース分は
-> [CHANGELOG.md](CHANGELOG.md) に一覧がある。
+> 状態: alpha（v0.2.0、513ルール＋G001/G002）。ルールは公式
+> ドキュメントと実バイナリ（Vector 0.64.0 / Fluent Bit 5.2.2）での
+> 実測に基づく。`main` が PyPI 版より新しい場合は、未リリース分が
+> [CHANGELOG.md](CHANGELOG.md) に一覧されている。
 
 ## なぜ必要か
 
@@ -100,7 +100,7 @@ GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: minato-works/logpipe-audit@v0.1.0
+- uses: minato-works/logpipe-audit@v0.2.0
   with:
     paths: config/vector.yaml
     fail-on: high
@@ -117,7 +117,7 @@ pre-commit:
 ```yaml
 repos:
   - repo: https://github.com/minato-works/logpipe-audit
-    rev: v0.1.0
+    rev: v0.2.0
     hooks:
       - id: logpipe-audit
 ```
