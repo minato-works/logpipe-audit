@@ -344,6 +344,101 @@ class TestMergedConfigIntegrity(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("G002", out)
 
+    def test_non_config_manifests_in_directory_are_skipped(self):
+        # 2026-12-28 corpus: a repo scan pulled in the DaemonSet,
+        # Chart.yaml, kustomization, compose and workflow files that
+        # merely mention fluent-bit and reported a false G002 high
+        # for each. They carry no auditable config, so the directory
+        # scan skips them; the real config beside them still audits.
+        self.write("main.toml", '[sources.in]\ntype = "stdin"\n'
+                   + self.SAFE_SINK)
+        self.write("daemonset.yaml",
+                   "apiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n"
+                   "  name: fluent-bit\nspec:\n  template:\n"
+                   "    spec:\n      containers:\n"
+                   "        - name: fluent-bit\n"
+                   "          image: fluent/fluent-bit:5.2\n"
+                   "          args: ['-c',"
+                   " '/fluent-bit/etc/fluent-bit.conf']\n")
+        self.write("Chart.yaml",
+                   "apiVersion: v2\nname: fluent-bit\n"
+                   "description: Fluent Bit log processor\n"
+                   "type: application\nversion: 0.49.0\n"
+                   "appVersion: 5.2.2\n")
+        self.write("kustomization.yaml",
+                   "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                   "kind: Kustomization\nconfigMapGenerator:\n"
+                   "  - name: fluent-bit-config\n    files:\n"
+                   "      - fluent-bit.conf\n      - parsers.conf\n")
+        self.write("docker-compose.yaml",
+                   "services:\n  fluent-bit:\n"
+                   "    image: fluent/fluent-bit:5.2\n"
+                   "    volumes:\n"
+                   "      - ./fluent-bit.conf:"
+                   "/fluent-bit/etc/fluent-bit.conf:ro\n")
+        self.write("ci.yaml",
+                   "name: ci\non: [push]\njobs:\n  audit:\n"
+                   "    runs-on: ubuntu-latest\n    steps:\n"
+                   "      - run: logpipe-audit audit fluent-bit.conf\n")
+        self.write("values.yaml",
+                   "image:\n  repository: fluent/fluent-bit\n"
+                   "  tag: 5.2\nreplicaCount: 1\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("G002", out)
+
+    def test_embedded_config_manifest_in_directory_still_audited(self):
+        # The skip above must not swallow a ConfigMap that embeds a
+        # real (risky) config, nor a Fluent Operator CRD, which stays
+        # G002 because it is recognised but unsupported.
+        self.write("configmap.yaml",
+                   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n"
+                   "  name: fluent-bit-config\ndata:\n"
+                   "  fluent-bit.conf: |\n"
+                   "    [INPUT]\n"
+                   "        Name tail\n"
+                   "        Path /var/log/app.log\n"
+                   "        Tag app\n"
+                   "    [OUTPUT]\n"
+                   "        Name stdout\n"
+                   "        Match app\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("F003", out)
+        self.write("clusteroutput.yaml",
+                   "apiVersion: fluentbit.fluent.io/v1alpha2\n"
+                   "kind: ClusterOutput\nmetadata:\n  name: es\n"
+                   "spec:\n  es:\n    host: elasticsearch\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("G002", out)
+
+    def test_explicit_manifest_file_is_still_unaudited_g001(self):
+        # Naming a manifest explicitly is a targeting mistake, not a
+        # clean audit: it must not pass silently.
+        ds = self.write("daemonset.yaml",
+                        "apiVersion: apps/v1\nkind: DaemonSet\n"
+                        "metadata:\n  name: fluent-bit\n")
+        code, out, _ = run_cli(["audit", ds, "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("G001", out)
+        # resources: contains sources: as a substring; that must not
+        # classify a kustomization as a Vector config with no
+        # findings (false clean pass, 2026-12-28 corpus).
+        kust = self.write("kustomization.yaml",
+                          "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                          "kind: Kustomization\nresources:\n"
+                          "  - daemonset.yaml\n")
+        code, out, _ = run_cli(["audit", kust, "--no-config"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("G001", out)
+        # Flow-style Vector YAML on one line is still Vector.
+        flow = self.write("flow.yaml",
+                          "{sources: {in: {type: stdin}}, sinks: "
+                          "{out: {type: blackhole, inputs: [in]}}}\n")
+        code, out, _ = run_cli(["audit", flow, "--no-config"])
+        self.assertIn("kind=vector", out)
+
     def test_output_refuses_to_overwrite_input_or_suppression(self):
         cfg = self.write("cfg.toml", '[sources.in]\ntype = "stdin"\n'
                          + self.SAFE_SINK)

@@ -836,9 +836,17 @@ def _strip_bom(text: str) -> str:
 
 def detect_kind(text: str) -> str:
     text = _strip_bom(text)
-    if _has(text, r"\[SERVICE\]|\[INPUT\]|\[OUTPUT\]|\[MULTILINE_PARSER\]|\[PARSER\]|fluent-bit|mem_buf_limit|Retry_Limit"):
+    # No bare "fluent-bit" marker: DaemonSet / Chart.yaml / compose /
+    # kustomization files merely mention the name and were classified
+    # as configs, drawing a false G002 high on every repo scan
+    # (2026-12-28 corpus). Real configs carry section or key markers.
+    if _has(text, r"\[SERVICE\]|\[INPUT\]|\[OUTPUT\]|\[MULTILINE_PARSER\]|\[PARSER\]|mem_buf_limit|Retry_Limit"):
         return "fluent-bit"
-    if _has(text, r"\[sources\.|\[sinks\.|sources:|sinks:|acknowledgements|when_full"):
+    # Anchored: a bare sources: also matches inside resources:, so a
+    # kustomization / Helm values file was classified Vector and
+    # passed with no findings at all (2026-12-28 corpus). Flow-style
+    # {sources: ...} on one line still counts.
+    if _has(text, r"\[sources\.|\[sinks\.|(?:^\s*|[{,]\s*)(?:sources|sinks)\s*:|\backnowledgements\b|\bwhen_full\b"):
         return "vector"
     # Fluent Bit YAML has no classic markers; pipeline + inputs/outputs is
     # distinctive enough (Vector YAML uses sources/sinks/transforms).
@@ -26085,6 +26093,42 @@ def _looks_like_config(text: str) -> bool:
                for c in _parse_fluent(text))
 
 
+def _is_non_config_manifest(text: str) -> bool:
+    """Recognisably non-config YAML that shares a repo with the real
+    configs: Kubernetes / kustomize / Argo CD manifests, Helm
+    Chart.yaml and image-only values, docker-compose, GitHub
+    workflow / action files. A directory scan that pulled these in
+    reported a false G002 high per file (2026-12-28 corpus:
+    DaemonSet, Chart.yaml, kustomization, compose, workflow), which
+    fails CI on the standard repo layout. Anything carrying an
+    auditable embedded config (ConfigMap / Argo CD values) or a
+    Fluent Operator CRD (unsupported, must stay G002) is kept, as is
+    anything unrecognised -- a broken config must not be skipped.
+    Explicitly named files never pass through here: naming a
+    manifest on the command line still reports it unaudited."""
+    if _looks_like_config(text) or _FLUENT_OPERATOR_CRD.search(text):
+        return False
+    def top(pattern):
+        return re.search(r"(?m)^" + pattern, text) is not None
+    if top(r"apiVersion\s*:") and top(r"kind\s*:"):
+        return True
+    if (top(r"apiVersion\s*:\s*v[12]\s*$") and top(r"name\s*:")
+            and top(r"version\s*:") and not top(r"kind\s*:")):
+        return True  # Helm Chart.yaml
+    if top(r"services\s*:") and re.search(
+            r"(?m)^\s+(image|build)\s*:", text):
+        return True  # docker-compose
+    if top(r"jobs\s*:") and top(r"['\"]?on['\"]?\s*:"):
+        return True  # GitHub workflow
+    if top(r"runs\s*:") and re.search(r"(?m)^\s+using\s*:", text):
+        return True  # GitHub action
+    if top(r"image\s*:") and top(
+            r"(replicaCount|resources|serviceAccount|nodeSelector|"
+            r"tolerations|affinity|podAnnotations)\s*:"):
+        return True  # Helm values without embedded config
+    return False
+
+
 def _walk_config_dir(root: Path, lang: str = "ja"):
     """All config files under root. Symlinked directories are
     followed (a config tree reached through a link is still the
@@ -26147,6 +26191,15 @@ def _walk_config_dir(root: Path, lang: str = "ja"):
             if not p.is_file():
                 continue
             if suffix in CONFIG_EXTENSIONS:
+                if not hidden and suffix in (".yaml", ".yml"):
+                    try:
+                        if p.stat().st_size <= _MAX_FILE_BYTES:
+                            manifest_text = p.read_text(
+                                encoding="utf-8-sig", errors="replace")
+                            if _is_non_config_manifest(manifest_text):
+                                continue
+                    except OSError:
+                        pass  # unreadable stays in: G002 downstream
                 if hidden:
                     # Hidden entries are skipped in a repo scan
                     # (.github/, suppression config), but Vector

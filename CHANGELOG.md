@@ -10,6 +10,16 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Repo-scan corpus check (DaemonSet / Chart.yaml / kustomization /
+  docker-compose / workflow shapes): non-config manifests that
+  merely mention fluent-bit no longer draw a false G002
+  incomplete-audit high each when a whole directory is audited --
+  the bare `fluent-bit` string is no longer a kind marker, and the
+  directory scan skips recognisable non-config manifests. A
+  ConfigMap or Argo CD Application embedding a real config, and
+  the unsupported Fluent Operator CRD, stay in scope; naming a
+  manifest explicitly still reports it unaudited (G001/G002).
+
 - Embedded-config corpus check, continued (Fluent Bit Helm values shape): `config.parsers: |` / `config.customParsers: |` blocks now satisfy the `Parsers_File parsers.conf` / `custom_parsers.conf` references in `config.service` instead of drawing a false G002 incomplete-audit high -- the chart renders those blocks into exactly those files and the embedded copy was already being audited; repeated classic `Parsers_File` lines (each loads, measured on Fluent Bit 5.2.2) no longer draw a duplicate-key G002 either. The English V004 explanation now covers both stagings (below the ~256MiB official minimum, and the effective-capacity note at or below 512MiB) instead of only the former.
 
 - Embedded-config corpus check (Helm values / Kubernetes
