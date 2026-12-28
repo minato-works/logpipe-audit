@@ -854,6 +854,14 @@ def detect_kind(text: str) -> str:
         return "fluent-bit"
     if _has(text, r"^pipeline\s*:") and _has(text, r"^\s+(inputs|outputs)\s*:"):
         return "fluent-bit"
+    # fluent-bit-collector chart values (official fluent/helm-charts,
+    # checked 2026-12-28): structured YAML under config.pipeline,
+    # no classic markers. Without this the successor chart's
+    # standard values audited as unknown (G001, unaudited).
+    if _has(text, r"(?m)^config\s*:\s*$") and _has(
+            text, r"(?m)^[ ]+pipeline\s*:\s*$") and _has(
+            text, r"(?m)^[ ]+(inputs|outputs)\s*:"):
+        return "fluent-bit"
     # Vector also loads JSON configs (0.64.0 validate accepts them,
     # measured 2026-12-27); "sources": does not match the sources:
     # marker above, so a JSON config fell through to G001 unaudited
@@ -2230,7 +2238,61 @@ def _parse_fluent_yaml(text: str):
     return comps
 
 
+def _collector_chart_yaml(text: str):
+    """fluent-bit-collector chart values -> the Fluent Bit YAML
+    the chart renders, or None. The chart builds fluent-bit.yaml
+    from config.service (map), config.parsers /
+    config.multilineParsers (lists) and config.pipeline
+    (official fluent/helm-charts templates, checked
+    2026-12-28). Extract those blocks, dedented, so the YAML
+    parser audits the effective pipeline instead of reporting
+    the whole values file unknown. Other config.* keys (env,
+    plugins, parsersFile, includes, upstreamServers) are chart
+    plumbing, not pipeline components."""
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if re.match(r"^config\s*:\s*$", line):
+            start = i
+            break
+    if start is None:
+        return None
+    block = []
+    for line in lines[start + 1:]:
+        if line.strip() and not line.startswith((" ", "\t")):
+            break
+        block.append(line)
+    child = [len(x) - len(x.lstrip(" "))
+             for x in block if x.strip()]
+    if not child:
+        return None
+    cut = min(child)
+    dedented = [x[cut:] if len(x) >= cut else "" for x in block]
+    keep = {"service", "parsers", "pipeline"}
+    rename = {"multilineparsers": "multiline_parsers",
+              "multiline_parsers": "multiline_parsers"}
+    out, keeping = [], False
+    for line in dedented:
+        m = re.match(r"^([A-Za-z_]+)\s*:(.*)$", line)
+        if m and not line.startswith(" "):
+            key = m.group(1).lower()
+            keeping = key in keep or key in rename
+            if keeping:
+                out.append(rename.get(key, key) + ":" + m.group(2))
+            continue
+        if keeping:
+            out.append(line)
+    if not any(x.startswith("pipeline:") for x in out):
+        return None
+    return "\n".join(out)
+
+
 def _parse_fluent(text: str):
+    collector = _collector_chart_yaml(text)
+    if collector is not None:
+        comps = _parse_fluent_yaml(collector)
+        if any(c.kind in ("input", "output") for c in comps):
+            return comps
     comps = _parse_fluent_classic(text)
     if not any(c.kind in ("input", "output") for c in comps):
         yaml_comps = _parse_fluent_yaml(text)
@@ -25911,6 +25973,19 @@ def _embedded_sibling_keys(text: str) -> set:
         mapped = _HELM_EMBEDDED_KEYS.get(m.group(1).lower())
         if mapped:
             keys.add(mapped)
+    # Fluent Bit Helm values shape (config.* classic blocks):
+    # the chart renders custom_parsers.conf from
+    # config.customParsers (chart default when the override
+    # omits it -- Helm merges defaults) and the image bundles
+    # /fluent-bit/etc/parsers.conf, which the chart's default
+    # config.service references by absolute path (official
+    # fluent/helm-charts values, checked 2026-12-28). Auditing
+    # a partial override therefore drew a false G002 high on
+    # the chart-default service block verbatim.
+    if re.search(r"(?m)^config\s*:\s*$", text) and re.search(
+            r"(?m)^[ ]+(service|inputs|filters|outputs|"
+            r"customParsers)\s*:\s*[|>]", text):
+        keys.update({"parsers.conf", "custom_parsers.conf"})
     return keys
 
 
@@ -26930,6 +27005,103 @@ def _existing_configmap_dead_config(texts, lang: str = "ja"):
     return findings
 
 
+def _block_scalar_body(text, key):
+    """Body of `key: |` block scalar (any indent), or None."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^([ ]*)" + re.escape(key)
+                     + r"\s*:\s*[|>][+-]?\s*$", line)
+        if not m:
+            continue
+        indent = len(m.group(1))
+        body = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and \
+                    len(nxt) - len(nxt.lstrip(" ")) <= indent:
+                break
+            body.append(nxt)
+        return "\n".join(body)
+    return None
+
+
+def _helm_dead_config(texts, lang: str = "ja"):
+    """G002 for Helm values that look configured but never take
+    effect (official fluent/helm-charts, checked 2026-12-28):
+    - config.customParsers defines parsers, but an overridden
+      config.service (string, replaced not merged) dropped the
+      `Parsers_File .../custom_parsers.conf` line the chart
+      default carries, so the definitions are never loaded.
+      No service override means the chart default applies and
+      the line is present, so that shape stays clean.
+    - config.luaScripts in fluent-bit-collector values: the
+      chart reads top-level luaScripts only (a leftover
+      daemonset env condition references the nested key, but
+      no script is rendered or mounted from it), so scripts
+      placed there do not exist as deployed."""
+    findings = []
+    for text in texts:
+        custom = _block_scalar_body(text, "customParsers")
+        service = _block_scalar_body(text, "service")
+        if (custom and re.search(r"\[(?:MULTILINE_)?PARSER\]",
+                                 custom)
+                and service and "[SERVICE]" in service
+                and "{{" not in service
+                and not re.search(
+                    r"(?im)^\s*Parsers_File\s+\S*"
+                    r"custom_parsers\.conf\s*$", service)):
+            findings.append(_g002(
+                "customParsers が Parsers_File 行の欠落で"
+                "死に設定",
+                "config.customParsers defines parsers, but the "
+                "overridden config.service has no Parsers_File "
+                "line for custom_parsers.conf; the Fluent Bit "
+                "Helm chart renders the file but does not "
+                "insert the line (its default service carries "
+                "Parsers_File /fluent-bit/etc/conf/"
+                "custom_parsers.conf, and a service override "
+                "replaces that string wholesale), so these "
+                "parser definitions are never loaded."
+                if lang == "en" else
+                "config.customParsers にパーサ定義があるが、"
+                "上書きされた config.service に "
+                "custom_parsers.conf の Parsers_File 行が"
+                "無い。Fluent Bit Helm chart はファイルは"
+                "描画するが行は挿入せず（既定 service には "
+                "Parsers_File /fluent-bit/etc/conf/"
+                "custom_parsers.conf があり、service 上書き"
+                "は文字列ごと置換）、このパーサ定義は読み"
+                "込まれない。",
+                "config.service に Parsers_File "
+                "/fluent-bit/etc/conf/custom_parsers.conf を"
+                "追加するか、customParsers を削除する。",
+                "customParsers"))
+        if (re.search(r"(?m)^config\s*:\s*$", text)
+                and re.search(r"(?m)^[ ]+pipeline\s*:\s*$",
+                              text)
+                and re.search(r"(?m)^[ ]+luaScripts\s*:", text)
+                and not re.search(r"(?m)^luaScripts\s*:", text)):
+            findings.append(_g002(
+                "config.luaScripts は後継 chart では死にキー"
+                "（トップレベル luaScripts が正）",
+                "luaScripts is nested under config:, but the "
+                "fluent-bit-collector chart renders and mounts "
+                "only top-level luaScripts at "
+                "/fluent-bit/scripts/; scripts under "
+                "config.luaScripts do not exist as deployed, "
+                "so a filter referencing them does not run "
+                "the audited code."
+                if lang == "en" else
+                "luaScripts が config: 配下にあるが、"
+                "fluent-bit-collector chart が描画・マウント"
+                "するのはトップレベル luaScripts だけ"
+                "（/fluent-bit/scripts/）。config.luaScripts "
+                "のスクリプトは配備状態では存在せず、参照"
+                "するフィルタは監査したコードを実行しない。",
+                "luaScripts をトップレベルへ移す。",
+                "config.luaScripts"))
+    return findings
+
+
 def _referenced_script_findings(comps, lang: str = "ja",
                                 embedded=None,
                                 chart_scripts=False):
@@ -27140,6 +27312,7 @@ def audit_files(paths, kind: str | None = None,
                      for prob in inc_problems]
         comps = _merge_fluent_components(collected)
         findings += _existing_configmap_dead_config(texts, lang)
+        findings += _helm_dead_config(texts, lang)
         ref_findings, referenced = _referenced_script_findings(
             comps, lang,
             embedded=_embedded_script_bodies(

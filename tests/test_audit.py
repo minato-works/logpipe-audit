@@ -6390,10 +6390,12 @@ class Session1730RulesTest(unittest.TestCase):
             self.assertEqual(self._sev(findings, "G002"), [])
             p.write_text(values.split("  parsers:")[0])
             _, findings = audit_files([str(p)])
-            # Both parsers.conf and custom_parsers.conf are
-            # now unresolved: one G002 each.
-            self.assertEqual(self._sev(findings, "G002"),
-                             ["high", "high"])
+            # Partial override: Helm merges chart defaults, so
+            # custom_parsers.conf is still rendered and the
+            # image-bundled parsers.conf still exists; neither
+            # reference is unresolved (2026-12-28, official
+            # fluent/helm-charts values).
+            self.assertEqual(self._sev(findings, "G002"), [])
 
     def test_g002_english_detail_names_missing_include(self):
         # --lang en G002 must name the missing include target,
@@ -14275,3 +14277,114 @@ class HelmEmbeddedScriptsAndDeadConfig20261228Test(unittest.TestCase):
         self.assertEqual(kind, "vector")
         self.assertTrue(self._sev(findings, "V016"))
         self.assertEqual(self._sev(findings, "G002"), [])
+
+
+class HelmChartDefaultsAndCollector20261228Test(unittest.TestCase):
+    """2026-12-28 corpus batch 12: chart-default shapes.
+    The Fluent Bit chart's default config.service references
+    Parsers_File /fluent-bit/etc/parsers.conf (image-bundled)
+    and /fluent-bit/etc/conf/custom_parsers.conf (rendered
+    from config.customParsers, chart default merged in), so a
+    partial values override copying that service drew a false
+    G002. Dropping the custom_parsers line from an overridden
+    service kills customParsers silently (string replaced, not
+    merged; chart inserts no line). The successor
+    fluent-bit-collector chart uses config.pipeline structured
+    YAML and top-level luaScripts; its values audited as
+    unknown (G001) and config.luaScripts is a dead key.
+    Source: official fluent/helm-charts values/templates,
+    checked 2026-12-28."""
+
+    def _run(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "values.yaml"
+            p.write_text(text)
+            return audit_files([str(p)])
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    FB = (
+        "config:\n"
+        "  service: |\n"
+        "    [SERVICE]\n"
+        "        Flush 1\n"
+        "        Parsers_File /fluent-bit/etc/parsers.conf\n"
+        "        Parsers_File /fluent-bit/etc/conf/"
+        "custom_parsers.conf\n"
+        "  customParsers: |\n"
+        "    [PARSER]\n"
+        "        Name myjson\n"
+        "        Format json\n"
+        "  inputs: |\n"
+        "    [INPUT]\n"
+        "        Name tail\n"
+        "        Path /var/log/app.log\n"
+        "        Tag app.*\n"
+        "  outputs: |\n"
+        "    [OUTPUT]\n"
+        "        Name stdout\n"
+        "        Match *\n")
+
+    def test_chart_default_service_no_g002(self):
+        kind, findings = self._run(self.FB)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_custom_parsers_dead_without_parsers_file(self):
+        _, findings = self._run(self.FB.replace(
+            "        Parsers_File /fluent-bit/etc/conf/"
+            "custom_parsers.conf\n", ""))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_custom_parsers_no_service_override_clean(self):
+        text = self.FB.split("  customParsers:")[0].split(
+            "config:\n")[0] + "config:\n  customParsers:" \
+            + self.FB.split("  customParsers:", 1)[1]
+        _, findings = self._run(text)
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    COLLECTOR = (
+        "config:\n"
+        "  pipeline:\n"
+        "    inputs:\n"
+        "      - name: tail\n"
+        "        path: /var/log/app.log\n"
+        "        tag: app.*\n"
+        "    filters:\n"
+        "      - name: lua\n"
+        "        match: \"*\"\n"
+        "        script: /fluent-bit/scripts/drop.lua\n"
+        "        call: cb\n"
+        "    outputs:\n"
+        "      - name: stdout\n"
+        "        match: \"*\"\n"
+        "luaScripts:\n"
+        "  drop.lua: |\n"
+        "    function cb(tag, timestamp, record)\n"
+        "      return -1, timestamp, record\n"
+        "    end\n")
+
+    def test_collector_chart_values_audited(self):
+        kind, findings = self._run(self.COLLECTOR)
+        self.assertEqual(kind, "fluent-bit")
+        self.assertEqual(self._sev(findings, "F281"), ["high"])
+        self.assertEqual(self._sev(findings, "G001"), [])
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_collector_config_luascripts_dead_key(self):
+        text = self.COLLECTOR.replace(
+            "luaScripts:\n  drop.lua: |\n"
+            "    function cb(tag, timestamp, record)\n"
+            "      return -1, timestamp, record\n"
+            "    end\n", "")
+        text = text.replace(
+            "config:\n",
+            "config:\n"
+            "  luaScripts:\n"
+            "    drop.lua: |\n"
+            "      function cb(tag, timestamp, record)\n"
+            "        return -1, timestamp, record\n"
+            "      end\n", 1)
+        _, findings = self._run(text)
+        self.assertEqual(self._sev(findings, "G002"), ["high"])

@@ -10,6 +10,19 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Helm chart-default shapes: a partial Fluent Bit values
+  override copying the chart-default `config.service` no
+  longer draws a false G002 for the image-bundled
+  `/fluent-bit/etc/parsers.conf` or the chart-rendered
+  `custom_parsers.conf` (Helm merges chart defaults), while
+  a `config.service` override that drops the
+  `custom_parsers.conf` Parsers_File line leaves
+  `config.customParsers` dead and is now G002. The
+  successor fluent-bit-collector chart's structured
+  `config.pipeline` values are audited instead of
+  reporting unknown (G001), and `config.luaScripts`
+  (dead key; top-level `luaScripts` is rendered) is G002.
+
 - Helm values shapes: script bodies embedded in the audited
   file itself are now audited -- the Fluent Bit chart's
   `luaScripts:` map (mounted at `/fluent-bit/scripts/<name>`),
