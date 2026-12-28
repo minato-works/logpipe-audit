@@ -1,14 +1,15 @@
 ---
-name: False positive / missed detection report
-about: A finding that should not fire, or a silent-loss pattern we miss
+name: False positive report / 誤検知報告
+about: A finding that should not fire on this config
+title: "[false-positive] "
 labels: ["false-positive"]
 ---
 
-## What happened
+## Finding / 指摘内容
 
-<!-- The finding (rule id, severity) or the pattern that was missed. -->
+<!-- Rule id and severity, and the exact message if possible. -->
 
-## Config shape
+## Config shape / 設定の形
 
 <!-- Minimal config that reproduces it. Redact secrets, hosts, and
      tenant names; the shape is what matters. -->
@@ -17,11 +18,12 @@ labels: ["false-positive"]
 # paste minimal config here
 ```
 
-## Expected
+## Why it is safe / 安全な理由
 
-<!-- What logpipe-audit should have reported, and why. -->
+<!-- Why logs are not actually lost or misrouted in this setup
+     (e.g. another component guarantees delivery). -->
 
-## Environment
+## Environment / 環境
 
 - logpipe-audit version (`logpipe-audit --version`):
 - Vector / Fluent Bit version the config targets:
