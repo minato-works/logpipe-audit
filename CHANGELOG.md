@@ -10,6 +10,15 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Embedded-config corpus check (Helm values / Kubernetes
+  ConfigMap shapes): a Fluent Bit ConfigMap whose
+  `fluent-bit.conf` references `Parsers_File parsers.conf`
+  with `parsers.conf` as a sibling `data:` key no longer
+  draws a false G002 incomplete-audit high -- the embedded
+  copy was already being audited. And `--lang en` G002
+  findings now name the unresolved include target instead
+  of only the generic catalogue explanation.
+
 - Real-config corpus check (production-style Vector /
   Fluent Bit configs): V018 no longer flags `{{ host }}`
   templates fed by a journald source (measured on Vector

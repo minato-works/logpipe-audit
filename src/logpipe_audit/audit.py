@@ -604,7 +604,16 @@ class Finding:
     @property
     def why_en(self) -> str:
         from .catalog import RULE_WHY_FIX_EN
-        return RULE_WHY_FIX_EN.get(self.rule, ("", ""))[0]
+        why = RULE_WHY_FIX_EN.get(self.rule, ("", ""))[0]
+        # G001/G002 detail is instance-specific (which include
+        # target was not found, which file was unreadable); the
+        # generic catalogue why alone left --lang en users unable
+        # to act (2026-12-28 corpus). Append it when it is
+        # already English (lang threaded through audit_files).
+        if self.rule in ("G001", "G002") and self.detail and not re.search(
+                r"[\u3040-\u30ff\u4e00-\u9fff]", self.detail):
+            return why + " " + self.detail if why else self.detail
+        return why
 
     @property
     def fix_en(self) -> str:
@@ -25859,6 +25868,24 @@ def _resolve_include(ref: str, base_dir: Path, style: str,
                 + "（基準ディレクトリ: " + str(base_dir) + "）")
 
 
+def _embedded_sibling_keys(text: str) -> set:
+    """Basenames of YAML block-scalar keys in this same file
+    (`  parsers.conf: |` under a ConfigMap `data:`). A
+    Parsers_File / @INCLUDE reference to such a key is already
+    satisfied by the embedded copy in this file -- it is parsed
+    as part of the whole text -- so resolving it against the
+    filesystem and reporting G002 was a false incomplete-audit
+    high on the standard ConfigMap layout (measured
+    2026-12-28 corpus: parsers.conf sibling present and its
+    [PARSER] audited, yet G002 fired)."""
+    keys = set()
+    for m in re.finditer(
+            r"(?m)^[ ]+['\"]?([\w.\-/]+\.(?:conf|yaml|yml|toml|json))"
+            r"['\"]?\s*:\s*[|>][+-]?\s*$", text):
+        keys.add(m.group(1).rsplit("/", 1)[-1])
+    return keys
+
+
 def _collect_fluent_files(roots, stdin_text=None, lang: str = "ja"):
     """Follow @INCLUDE / includes: recursively.
     Returns ([(path, text, via)], [problem strings]) where via is
@@ -25877,7 +25904,11 @@ def _collect_fluent_files(roots, stdin_text=None, lang: str = "ja"):
                     "include が循環している: -")
                 return
             collected.append((path, stdin_text, via))
+            siblings = _embedded_sibling_keys(stdin_text)
             for ref, style in _fluent_include_refs(stdin_text):
+                if ref.rsplit("/", 1)[-1] in siblings and not any(
+                        ch in ref for ch in "*?["):
+                    continue  # embedded sibling, already audited
                 paths, problem = _resolve_include(
                     ref, Path.cwd(), style, lang)
                 if problem:
@@ -25917,7 +25948,11 @@ def _collect_fluent_files(roots, stdin_text=None, lang: str = "ja"):
                 + " (" + str(e) + ")")
             return
         collected.append((path, text, via))
+        siblings = _embedded_sibling_keys(text)
         for ref, style in _fluent_include_refs(text):
+            if ref.rsplit("/", 1)[-1] in siblings and not any(
+                    ch in ref for ch in "*?["):
+                continue  # embedded sibling, already audited
             paths, problem = _resolve_include(
                 ref, path.parent, style, lang)
             if problem:
@@ -26218,11 +26253,12 @@ def _decode_config_bytes(raw: bytes):
 
 
 def audit_files(paths, kind: str | None = None,
-                stdin_bytes: bytes | None = None) -> tuple[str, list[Finding]]:
+                stdin_bytes: bytes | None = None,
+                lang: str = "ja") -> tuple[str, list[Finding]]:
     """Audit one or more config files (or directories) as one merged
     configuration, following Fluent Bit includes. Unresolved includes
     and unreadable inputs are G002 high findings, never a clean pass."""
-    files, problems = expand_config_paths(paths, stdin_bytes)
+    files, problems = expand_config_paths(paths, stdin_bytes, lang)
     findings = [_g002("監査対象を読み切れていない", prob,
                       "パスを確認し、監査対象に含める。")
                 for prob in problems]
@@ -26254,7 +26290,7 @@ def audit_files(paths, kind: str | None = None,
             for group_kind in sorted(groups):
                 _, group_findings = audit_files(
                     [str(p) for p in groups[group_kind]], group_kind,
-                    stdin_bytes=stdin_bytes)
+                    stdin_bytes=stdin_bytes, lang=lang)
                 findings += group_findings
             for path in unknown:
                 findings.append(_g002(
@@ -26272,7 +26308,8 @@ def audit_files(paths, kind: str | None = None,
         collected, inc_problems = _collect_fluent_files(
             files,
             stdin_text=(texts[files.index(Path("-"))]
-                        if Path("-") in files else None))
+                        if Path("-") in files else None),
+            lang=lang)
         findings += [_g002("include 先を監査できていない", prob,
                            "include 先を監査対象に含めるか、パスを直す。"
                            "読めていない部分の指摘は出ていない。")

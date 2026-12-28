@@ -6300,6 +6300,69 @@ class Session1730RulesTest(unittest.TestCase):
             _, findings = audit_files([str(main)])
             self.assertEqual(self._sev(findings, "G002"), ["high"])
 
+    def test_configmap_parsers_file_sibling_no_g002(self):
+        # 2026-12-28 corpus: standard ConfigMap layout where
+        # fluent-bit.conf references Parsers_File parsers.conf
+        # and parsers.conf is a sibling data key. The parser was
+        # audited from the embedded copy, yet G002 high fired
+        # because the reference was resolved on the filesystem.
+        import tempfile
+        from pathlib import Path
+        from logpipe_audit.audit import audit_files
+        cm = (
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n"
+            "  name: fluent-bit-config\ndata:\n"
+            "  fluent-bit.conf: |\n"
+            "    [SERVICE]\n"
+            "        Parsers_File parsers.conf\n"
+            "        storage.path /var/log/flb-storage/\n"
+            "    [INPUT]\n"
+            "        Name tail\n"
+            "        Path /var/log/containers/*.log\n"
+            "        Tag kube.*\n"
+            "        DB /var/log/flb.db\n"
+            "        storage.type filesystem\n"
+            "        Refresh_Interval 5\n"
+            "    [OUTPUT]\n"
+            "        Name stdout\n"
+            "        Match kube.*\n"
+            "  parsers.conf: |\n"
+            "    [PARSER]\n"
+            "        Name docker\n"
+            "        Format json\n"
+            "        Time_Key time\n")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "fluent-bit-configmap.yaml"
+            p.write_text(cm)
+            kind, findings = audit_files([str(p)])
+            self.assertEqual(kind, "fluent-bit")
+            self.assertEqual(self._sev(findings, "G002"), [])
+            # Without the sibling key the reference is genuinely
+            # unresolved and G002 must still fire.
+            p.write_text(cm.split("  parsers.conf:")[0])
+            _, findings = audit_files([str(p)])
+            self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_g002_english_detail_names_missing_include(self):
+        # --lang en G002 must name the missing include target,
+        # not only the generic catalogue why (2026-12-28 corpus:
+        # Helm values referencing the chart-mounted parsers.conf).
+        import tempfile
+        from pathlib import Path
+        from logpipe_audit.audit import audit_files
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "fluent-bit.conf"
+            p.write_text(
+                "[SERVICE]\n    Parsers_File /fluent-bit/etc/parsers.conf\n"
+                "[INPUT]\n    Name tail\n    Path /x.log\n"
+                "    Tag app\n"
+                "[OUTPUT]\n    Name stdout\n    Match *\n")
+            _, findings = audit_files([str(p)], lang="en")
+            g002 = [f for f in findings if f.rule == "G002"]
+            self.assertEqual(len(g002), 1)
+            self.assertIn("/fluent-bit/etc/parsers.conf", g002[0].why_en)
+            self.assertIn("not found", g002[0].why_en)
+
     def test_known_rules_cover_f084_f085_f086(self):
         from logpipe_audit.audit import KNOWN_RULES
         for rule in ("F084", "F085", "F086"):

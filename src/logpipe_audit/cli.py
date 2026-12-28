@@ -240,7 +240,7 @@ def main(argv=None) -> int:
                 "（出力形式は1つだけ指定する）")
     kind, findings = audit_files(
         args.config, args.kind,
-        stdin_bytes=_stdin_bytes(args.config))
+        stdin_bytes=_stdin_bytes(args.config), lang=args.lang)
     findings.sort(key=lambda f: SEV_ORDER[f.severity])
 
     suppressions = []
