@@ -2,7 +2,6 @@
 name: Usage report / 利用報告
 about: Tell us you use logpipe-audit (helps us judge demand)
 title: "[usage] "
-labels: ["usage-report"]
 ---
 
 ## How you use it / 使い方

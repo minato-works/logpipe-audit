@@ -601,11 +601,14 @@ class Finding:
     source: str = ""
     applies_to: str = ""
     component: str = ""  # e.g. "sinks.risky", "OUTPUT http (Match risky.*)"
+    detail_en: str = ""  # instance-specific English detail, appended to why_en
 
     @property
     def why_en(self) -> str:
         from .catalog import RULE_WHY_FIX_EN
         why = RULE_WHY_FIX_EN.get(self.rule, ("", ""))[0]
+        if self.detail_en:
+            return why + " " + self.detail_en if why else self.detail_en
         # G001/G002 detail is instance-specific (which include
         # target was not found, which file was unreadable); the
         # generic catalogue why alone left --lang en users unable
@@ -642,6 +645,8 @@ class Finding:
 
     def to_dict(self, lang: str = "ja"):
         d = asdict(self)
+        if not d.get("detail_en"):
+            d.pop("detail_en", None)
         d["title_en"] = self.title_en
         if self.why_en:
             d["why_en"] = self.why_en
@@ -6960,7 +6965,12 @@ def _audit_vector_components(comps, global_ack: bool,
                 "監査不完全として high にする。",
                 "重複した定義を1つに統合し、意図した値だけを残して"
                 "から再監査する。",
-                OWN_MEASUREMENT_DUP, "Vector 0.64（実測）", c.label))
+                OWN_MEASUREMENT_DUP, "Vector 0.64（実測）", c.label,
+                detail_en=("Duplicate definition in " + c.label
+                           + (": key " + str(c.props["_duplicate_key"])
+                              if c.props.get("_duplicate_key")
+                              not in (None, "true") else "")
+                           + ". Vector rejects the config at load.")))
     for c in comps:
         if c.props.get("_merge_unresolved"):
             f.append(Finding(
@@ -6974,7 +6984,11 @@ def _audit_vector_components(comps, global_ack: bool,
                 "「問題なし」に見えるため監査不完全として high にする。",
                 "アンカー定義を追加するか、参照を実値に書き換えてから"
                 "再監査する。",
-                OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label))
+                OWN_MEASUREMENT_064, "Vector 0.64（実測）", c.label,
+                detail_en=("Unresolved YAML anchor: *"
+                           + str(c.props["_merge_unresolved"])
+                           + " in " + c.label
+                           + ". Vector rejects the config at load.")))
     if global_ack_bool:
         f.append(Finding("V011", "medium", "acknowledgements の bool 省略記法",
                          "global の acknowledgements = true/false は Vector 0.64.0 で読み込み時に拒否される（validate 終了コード78、Expected object、2026-12-23 実測）。アップグレードでパイプライン自体が起動しなくなる。",
@@ -7921,7 +7935,10 @@ def audit_vector(text: str) -> list[Finding]:
                  "読み込みを拒否する（実測、validate 終了コード78）。"
                  "監査側が読み飛ばして正常と報告してはいけない。",
                  "ファイルの文字コード・破損を確認し、UTF-8 で"
-                 "保存し直して再監査する。")] if "\x00" in text else []
+                 "保存し直して再監査する。",
+                 detail_en=("The config contains a raw NUL byte, "
+                            "which Vector refuses to load; nothing "
+                            "was audited."))] if "\x00" in text else []
     parsed = _parse_vector(text)
     if parsed:
         comps, global_ack, global_ack_bool = parsed
@@ -7945,7 +7962,10 @@ def _audit_vector_whole(text: str) -> list[Finding]:
             "できた部分がない。空・構文破損・断片・対象違いの"
             "可能性がある。",
             "設定全体（または sink を含む断片）を渡すか、監査"
-            "対象から外す。")]
+            "対象から外す。",
+            detail_en=("No Vector components (sources / transforms "
+                       "/ sinks) were found, so nothing was "
+                       "audited."))]
     f: list[Finding] = []
     has_sink_marker = _has(text, r"^\s*\[?\s*sinks\b")
     if (_has(text, r"^\s*\[?\s*(sources|transforms)\b")
@@ -17287,7 +17307,9 @@ def _f260_findings(comps) -> list[Finding]:
                 "へ移す。",
                 FLUENT_YAML_0830 + "／" + FLUENT_STREAMS_0530
                 + "／" + OWN_MEASUREMENT_0830,
-                FLUENT_APPLIES, c.label))
+                FLUENT_APPLIES, c.label,
+                detail_en=("Unknown pipeline component: " + name
+                           + ":. Fluent Bit aborts at load.")))
             continue
         shape = c.props.get("_yaml_shape")
         if not shape:
@@ -17335,7 +17357,9 @@ def _f260_findings(comps) -> list[Finding]:
                 "stream_processor:（name/exec のリスト）、"
                 "パーサは parsers: / multiline_parsers: が正規。",
                 FLUENT_YAML_0830 + "／" + OWN_MEASUREMENT_0830,
-                FLUENT_APPLIES, c.label))
+                FLUENT_APPLIES, c.label,
+                detail_en=("Unknown top-level section: " + name
+                           + ":. Fluent Bit aborts at load.")))
     return f
 
 
@@ -22450,7 +22474,13 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "残してから再監査する。複数値を列挙したい場合は"
                 "公式の繰り返し可能キー／リスト形式を使う。",
                 OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）",
-                c.label))
+                c.label,
+                detail_en=("Duplicate key in " + c.label
+                           + (": " + str(c.props["_duplicate_key"])
+                              if c.props.get("_duplicate_key")
+                              not in (None, "true") else "")
+                           + ". One of the two values silently wins "
+                             "or Fluent Bit aborts at load.")))
         if c.props.get("_merge_unresolved"):
             f.append(Finding(
                 "G002", "high",
@@ -22463,7 +22493,11 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "見えるため監査不完全として high にする。",
                 "アンカー定義を追加するか、参照を実値に書き換えてから"
                 "再監査する。",
-                OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）", c.label))
+                OWN_MEASUREMENT_FLUENT, "Fluent Bit 5.2（実測）", c.label,
+                detail_en=("Unresolved YAML anchor: *"
+                           + str(c.props["_merge_unresolved"])
+                           + " in " + c.label
+                           + ". Fluent Bit aborts at load.")))
     f.extend(_f078_f081_findings(comps))
     f.extend(_f082_f083_findings(comps))
     f.extend(_f084_f085_findings(comps))
@@ -25672,7 +25706,10 @@ def audit_fluent_bit(text: str) -> list[Finding]:
             "@INCLUDE / includes: が " + str(len(refs)) + " 件あるが、"
             "テキスト単体の監査では include 先を読めない。指摘はこの"
             "ファイル分だけであり、全体が安全とは言えない。",
-            "CLI で設定ファイルのパスを渡す（include 先まで再帰的に監査する）。"))
+            "CLI で設定ファイルのパスを渡す（include 先まで再帰的に監査する）。",
+            detail_en=("This text-only audit did not follow "
+                       + str(len(refs)) + " include(s); findings "
+                       "cover this file only.")))
     return findings
 
 
@@ -25692,7 +25729,10 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
             "できた部分がない。空・構文破損・断片・対象違いの"
             "可能性がある。",
             "設定全体（または INPUT/OUTPUT を含む断片）を"
-            "渡すか、監査対象から外す。")]
+            "渡すか、監査対象から外す。",
+            detail_en=("No Fluent Bit components (INPUT / OUTPUT / "
+                       "FILTER) were found, so nothing was "
+                       "audited."))]
     f: list[Finding] = []
     has_output_marker = _has(text, r"\[OUTPUT\]|^\s*outputs\s*:")
     if (_has(text, r"\[INPUT\]|^\s*inputs\s*:")
@@ -25993,7 +26033,11 @@ def _unknown_kind_finding(text: str) -> Finding:
             "監査済みとして CI を通してはいけない。",
             "Operator が生成する Fluent Bit 設定（ConfigMap 等）を"
             "レンダリングしてそちらを監査する。",
-            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—")
+            "logpipe-audit 本体の対応範囲（Fluent Operator CRD 未対応）", "—",
+            detail_en=("This is a Fluent Operator CRD, which "
+                       "this tool does not parse yet; nothing in "
+                       "this file was audited. Render the generated "
+                       "Fluent Bit config and audit that instead."))
     # Same false-assurance class as the CRD case above: with no
     # kind detected, nothing was audited at all, so this must fail
     # CI by default (it was info until 2026-12-27, which let an
@@ -26007,7 +26051,11 @@ def _unknown_kind_finding(text: str) -> Finding:
                    "通してはいけない。",
                    "--kind vector|fluent-bit で明示するか、監査"
                    "対象から外す。意図的なら理由を記録して抑制する。",
-                   "logpipe-audit 本体の判定ロジック", "—")
+                   "logpipe-audit 本体の判定ロジック", "—",
+                   detail_en=("No Vector / Fluent Bit features were "
+                              "found, so nothing in this file was "
+                              "audited. Pass --kind explicitly or "
+                              "remove it from the audit targets."))
 
 
 def audit(text: str, kind: str | None = None) -> tuple[str, list[Finding]]:
@@ -26038,13 +26086,15 @@ _MAX_INCLUDE_FILES = 100
 _MAX_FILE_BYTES = 2 * 1024**2
 
 
-def _g002(title: str, detail: str, fix: str, component: str = "") -> Finding:
+def _g002(title: str, detail: str, fix: str, component: str = "",
+          detail_en: str = "") -> Finding:
     return Finding("G002", "high", title, detail, fix,
                    FLUENT_MANUAL + "（Config include file / Includes）／"
                    "https://vector.dev/docs/reference/configuration/"
                    "（Multiple files）",
                    "Fluent Bit <=5.2 / Vector <=0.64"
-                   "（2026-12-22 公式ドキュメント確認）", component)
+                   "（2026-12-22 公式ドキュメント確認）", component,
+                   detail_en=detail_en)
 
 
 def _fluent_include_refs(text: str) -> list[tuple[str, str]]:

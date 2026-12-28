@@ -15034,3 +15034,56 @@ class TestOfficialHelmValues20261229(unittest.TestCase):
         kind, findings = audit(text)
         self.assertEqual(kind, "fluent-bit")
         self.assertIn("F004", {f.rule for f in findings})
+
+
+class TestG002EnglishDetail20261229(unittest.TestCase):
+    """--lang en G001/G002 findings must name the culprit.
+
+    2026-12-29 corpus: the official fluent-bit-kubernetes-logging
+    kafka-rest ConfigMap defines Tag_Key twice. The Japanese title
+    names the key, but English output showed only the generic
+    catalogue text, leaving the user nothing to fix.
+    """
+
+    def test_fluent_duplicate_key_names_key_in_english(self):
+        text = ('[INPUT]\n    Name dummy\n    Dummy {"a": 1}\n'
+                '    Tag app\n'
+                '[OUTPUT]\n    Name kafka-rest\n    Match *\n'
+                '    Tag_Key _fluent-tag\n    Tag_Key My_Tag_Key\n')
+        _, findings = audit(text)
+        g002 = [f for f in findings if f.rule == "G002"]
+        self.assertTrue(g002)
+        self.assertIn("tag_key", g002[0].why_en)
+        self.assertIn("tag_key", g002[0].to_dict("en")["detail"])
+
+    def test_vector_duplicate_key_names_key_in_english(self):
+        text = ("sources:\n"
+                "  app: {type: file, include: ['/var/log/app.log']}\n"
+                "sinks:\n  out:\n    type: http\n"
+                "    type: blackhole\n    inputs: ['app']\n"
+                "    uri: https://example.com\n")
+        _, findings = audit(text)
+        g002 = [f for f in findings if f.rule == "G002"]
+        self.assertTrue(g002)
+        self.assertIn("Duplicate definition", g002[0].why_en)
+
+    def test_unresolved_anchor_names_anchor_in_english(self):
+        text = ("sources:\n  app: {type: demo_logs}\n"
+                "sinks:\n  out:\n    <<: *missing_anchor\n"
+                "    type: blackhole\n    inputs: ['app']\n")
+        _, findings = audit(text)
+        g002 = [f for f in findings if f.rule == "G002"]
+        self.assertTrue(g002, [(f.rule, f.title) for f in findings])
+        self.assertIn("missing_anchor", g002[0].why_en)
+
+    def test_unknown_kind_english_detail(self):
+        _, findings = audit("just some prose\n")
+        self.assertEqual(findings[0].rule, "G001")
+        self.assertIn("nothing in this file was audited",
+                      findings[0].why_en)
+
+    def test_detail_en_absent_from_dict_when_empty(self):
+        _, findings = audit((EXAMPLES / "vector-risky.toml").read_text())
+        for f in findings:
+            if not f.detail_en:
+                self.assertNotIn("detail_en", f.to_dict())

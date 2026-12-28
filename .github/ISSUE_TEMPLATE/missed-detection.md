@@ -2,7 +2,7 @@
 name: Missed detection report / 検出漏れ報告
 about: A silent-loss pattern logpipe-audit does not catch
 title: "[missed-detection] "
-labels: ["missed-detection"]
+labels: ["enhancement"]
 ---
 
 ## Silent-loss pattern / 見逃したパターン

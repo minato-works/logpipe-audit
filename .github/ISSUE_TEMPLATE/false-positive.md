@@ -2,7 +2,7 @@
 name: False positive report / 誤検知報告
 about: A finding that should not fire on this config
 title: "[false-positive] "
-labels: ["false-positive"]
+labels: ["bug"]
 ---
 
 ## Finding / 指摘内容
