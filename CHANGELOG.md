@@ -10,6 +10,26 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Helm values dead configuration, continued: on the
+  fluent-bit-collector chart, `config.extraFiles` is
+  not a chart key (top-level `extraConfig` is), an
+  `extraConfig` entry renders to
+  `/fluent-bit/etc/conf/<key>.yaml` but is read only
+  when `config.includes` lists it, and
+  `config.parsersFile` only substitutes the
+  `parsers_file` string -- the chart creates no file
+  there (the default is image-bundled), so a
+  non-default path without a user mount is G002. On
+  the classic Fluent Bit chart, `args --config`
+  pointing away from the rendered `fluent-bit.conf`
+  (the YAML switch) leaves `config.*` rendered but
+  unread, and an unreferenced `config.extraFiles`
+  entry is never loaded; both are G002. On the
+  Vector chart, `args` replacing the default
+  `--config-dir /etc/vector/` makes `customConfig`
+  dead (G002), while appending `--config` merges
+  and stays clean.
+
 - Helm chart-default shapes: a partial Fluent Bit values
   override copying the chart-default `config.service` no
   longer draws a false G002 for the image-bundled

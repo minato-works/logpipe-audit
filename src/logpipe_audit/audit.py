@@ -27099,6 +27099,260 @@ def _helm_dead_config(texts, lang: str = "ja"):
                 "するフィルタは監査したコードを実行しない。",
                 "luaScripts をトップレベルへ移す。",
                 "config.luaScripts"))
+    # Batch 13 (2026-12-28): more Helm values that look
+    # configured but never take effect, or point at files the
+    # chart does not provide (official fluent/helm-charts
+    # fluent-bit 0.59.1 / fluent-bit-collector 1.2.1 and
+    # vectordotdev/helm-charts values/templates, checked
+    # 2026-12-28):
+    # - collector: config.extraFiles is not a chart key at all
+    #   (the classic chart's key; collector uses top-level
+    #   extraConfig), so it is silently ignored.
+    # - collector: extraConfig entries render to
+    #   /fluent-bit/etc/conf/<key>.yaml but are only read when
+    #   listed in config.includes; unlisted entries are dead.
+    # - collector: config.parsersFile only substitutes the
+    #   service parsers_file string; the chart creates no file
+    #   there. The default /fluent-bit/etc/parsers.conf is
+    #   image-bundled, and extraConfig can provide
+    #   /fluent-bit/etc/conf/<key>.yaml; any other path needs
+    #   a user mount (extraVolumes) or the parser definitions
+    #   are missing/unaudited.
+    # - classic: args --config pointing away from the rendered
+    #   fluent-bit.conf (the YAML switch via
+    #   extraFiles.fluent-bit.yaml) leaves config.service /
+    #   inputs / filters / outputs / customParsers rendered
+    #   but unread: dead configuration audited as live.
+    # - classic: config.extraFiles entries land in
+    #   /fluent-bit/etc/conf but are read only when referenced
+    #   (Parsers_File / @INCLUDE / --config / script); an
+    #   unreferenced entry is a dead file.
+    # - Vector: chart config (customConfig/defaults) is read
+    #   via default args --config-dir /etc/vector/; replacing
+    #   args with a --config/--config-dir elsewhere makes
+    #   customConfig dead. Appending --config while keeping
+    #   /etc/vector merges instead, so that shape stays clean.
+    for text in texts:
+        collector = bool(
+            re.search(r"(?m)^config\s*:\s*$", text)
+            and re.search(r"(?m)^[ ]+pipeline\s*:\s*$", text))
+        classic = bool(
+            re.search(r"(?m)^config\s*:\s*$", text)
+            and re.search(
+                r"(?m)^[ ]+(service|inputs|filters|outputs)"
+                r"\s*:\s*[|>]", text))
+        if collector and re.search(r"(?m)^[ ]+extraFiles\s*:",
+                                   text):
+            findings.append(_g002(
+                "config.extraFiles は後継 chart では死にキー"
+                "（extraConfig が正）",
+                "config.extraFiles is set, but the "
+                "fluent-bit-collector chart has no such key "
+                "(that is the classic fluent-bit chart's key); "
+                "the collector chart renders top-level "
+                "extraConfig entries to /fluent-bit/etc/conf/"
+                "<key>.yaml instead, so these files do not "
+                "exist as deployed."
+                if lang == "en" else
+                "config.extraFiles が設定されているが、"
+                "fluent-bit-collector chart にそのキーは無い"
+                "（旧 fluent-bit chart のキー）。後継 chart が"
+                "描画するのはトップレベル extraConfig"
+                "（/fluent-bit/etc/conf/<key>.yaml）だけなので、"
+                "このファイルは配備状態では存在しない。",
+                "extraConfig へ移し、config.includes に "
+                "<key>.yaml を列挙する。",
+                "config.extraFiles"))
+        extra_keys = []
+        m = re.search(r"(?m)^extraConfig\s*:\s*$\n"
+                      r"((?:[ ]+.*\n?)+)", text)
+        if m:
+            extra_keys = re.findall(
+                r"(?m)^[ ]{2}([\w.-]+)\s*:", m.group(1))
+        if collector and extra_keys:
+            includes = []
+            mi = re.search(r"(?m)^[ ]+includes\s*:\s*"
+                           r"\[([^\]]*)\]", text)
+            if mi:
+                includes = [x.strip().strip("'\"")
+                            for x in mi.group(1).split(",")
+                            if x.strip()]
+            else:
+                mi = re.search(
+                    r"(?m)^[ ]+includes\s*:\s*$\n"
+                    r"((?:[ ]+-\s*\S+\s*$\n?)+)", text)
+                if mi:
+                    includes = re.findall(r"-\s*(\S+)",
+                                          mi.group(1))
+            if not any("{{" in x for x in includes):
+                for key in extra_keys:
+                    if key + ".yaml" not in includes:
+                        findings.append(_g002(
+                            "extraConfig が config.includes "
+                            "未列挙で死にファイル",
+                            "extraConfig." + key + " renders to "
+                            "/fluent-bit/etc/conf/" + key +
+                            ".yaml, but config.includes does "
+                            "not list " + key + ".yaml; the "
+                            "fluent-bit-collector chart does "
+                            "not include it automatically, so "
+                            "this configuration is never read."
+                            if lang == "en" else
+                            "extraConfig." + key + " は "
+                            "/fluent-bit/etc/conf/" + key +
+                            ".yaml に描画されるが、"
+                            "config.includes に " + key +
+                            ".yaml が無い。fluent-bit-collector "
+                            "chart は自動では読み込まないため、"
+                            "この設定は読まれない。",
+                            "config.includes に " + key +
+                            ".yaml を追加するか、extraConfig "
+                            "から削除する。",
+                            "extraConfig." + key))
+        if collector:
+            mp = re.search(
+                r"(?m)^[ ]+parsersFile\s*:\s*['\"]?"
+                r"([^\s'\"]+)['\"]?\s*$", text)
+            if mp:
+                pf = mp.group(1)
+                provided = {
+                    "/fluent-bit/etc/conf/" + k + ".yaml"
+                    for k in extra_keys}
+                if (pf != "/fluent-bit/etc/parsers.conf"
+                        and pf not in provided
+                        and "{{" not in pf
+                        and not re.search(
+                            r"(?m)^extraVolumes?\s*:|"
+                            r"^extraVolumeMounts\s*:", text)):
+                    findings.append(_g002(
+                        "config.parsersFile の指すファイルを"
+                        "chart は提供しない（未監査）",
+                        "config.parsersFile=" + pf + " only "
+                        "substitutes the service parsers_file "
+                        "string; the fluent-bit-collector "
+                        "chart creates no file there (the "
+                        "default /fluent-bit/etc/parsers.conf "
+                        "is image-bundled, and extraConfig "
+                        "provides /fluent-bit/etc/conf/"
+                        "<key>.yaml). Without a user mount "
+                        "the parser definitions at that path "
+                        "are missing or unaudited."
+                        if lang == "en" else
+                        "config.parsersFile=" + pf + " は "
+                        "service の parsers_file 文字列を"
+                        "差し替えるだけで、fluent-bit-collector "
+                        "chart はそのパスにファイルを作らない"
+                        "（既定 /fluent-bit/etc/parsers.conf は"
+                        "イメージ同梱、extraConfig が提供するのは"
+                        " /fluent-bit/etc/conf/<key>.yaml）。"
+                        "自前マウントが無ければ、そのパスの"
+                        "パーサ定義は欠落または未監査。",
+                        "extraConfig で提供して "
+                        "/fluent-bit/etc/conf/<key>.yaml を"
+                        "指すか、extraVolumes でマウントし、"
+                        "その中身も監査対象に含める。",
+                        "config.parsersFile"))
+        if classic and not collector:
+            ma = re.search(
+                r"--config(?:=|\s+)['\"]?([^\s'\"]+)",
+                text) or re.search(
+                r"(?m)^[ ]+-\s*-c\s*$\n[ ]+-\s*['\"]?"
+                r"([^\s'\"]+)", text)
+            if ma and re.search(r"(?m)^args\s*:", text) \
+                    and "{{" not in ma.group(1) and not \
+                    ma.group(1).endswith("fluent-bit.conf"):
+                findings.append(_g002(
+                    "args の --config 切替で config.* "
+                    "classic 設定が死に設定",
+                    "args points --config at " + ma.group(1) +
+                    ", so the Fluent Bit chart still renders "
+                    "fluent-bit.conf from config.service / "
+                    "inputs / filters / outputs / "
+                    "customParsers but the binary never reads "
+                    "it; findings on that embedded copy "
+                    "describe dead configuration, and the "
+                    "effective config is the --config target."
+                    if lang == "en" else
+                    "args の --config が " + ma.group(1) +
+                    " を指しているため、Fluent Bit chart は "
+                    "config.service / inputs / filters / "
+                    "outputs / customParsers から "
+                    "fluent-bit.conf を描画するがバイナリは"
+                    "読まない。埋め込み設定への指摘は死に設定"
+                    "に対するもので、実効設定は --config の"
+                    "指す先。",
+                    "実効設定（--config の指すファイル）を"
+                    "監査し、死んだ config.* を削除する。",
+                    "args"))
+            me = re.search(
+                r"(?m)^([ ]+)extraFiles\s*:\s*$\n"
+                r"((?:[ ]+.*\n?)+)", text)
+            if me:
+                base = len(me.group(1))
+                for name in re.findall(
+                        r"(?m)^[ ]{" + str(base + 2) + r"}"
+                        r"['\"]?([\w./-]+)['\"]?\s*:",
+                        me.group(2)):
+                    if text.count(name) <= 1:
+                        findings.append(_g002(
+                            "config.extraFiles のファイルが"
+                            "未参照で死にファイル",
+                            "config.extraFiles entry " + name +
+                            " is rendered to /fluent-bit/etc/"
+                            "conf/" + name + ", but nothing "
+                            "references it (no Parsers_File / "
+                            "@INCLUDE / --config / script "
+                            "mention); the Fluent Bit chart "
+                            "does not load extraFiles "
+                            "automatically, so this file is "
+                            "never read."
+                            if lang == "en" else
+                            "config.extraFiles の " + name +
+                            " は /fluent-bit/etc/conf/" + name +
+                            " に描画されるが、どこからも参照"
+                            "されていない（Parsers_File / "
+                            "@INCLUDE / --config / script の"
+                            "いずれにも無い）。Fluent Bit chart "
+                            "は extraFiles を自動では読み込ま"
+                            "ないため、このファイルは読まれない。",
+                            "config.service に Parsers_File "
+                            "/fluent-bit/etc/conf/" + name +
+                            " 等の参照を追加するか、"
+                            "extraFiles から削除する。",
+                            "config.extraFiles." + name))
+        if re.search(r"(?m)^customConfig\s*:", text):
+            marg = re.search(
+                r"(?m)^args\s*:\s*(.*)$\n?"
+                r"((?:[ ]+-.*\n?)*)", text)
+            if marg:
+                args_text = marg.group(1) + marg.group(2)
+                if ("{{" not in args_text
+                        and re.search(r"--config(?:-dir)?\b",
+                                      args_text)
+                        and "/etc/vector" not in args_text):
+                    findings.append(_g002(
+                        "args 置換で customConfig が死に設定"
+                        "（実効設定未監査）",
+                        "args replaces the Vector chart's "
+                        "default --config-dir /etc/vector/ "
+                        "with a config location outside "
+                        "/etc/vector, so the chart-rendered "
+                        "config (customConfig) is mounted but "
+                        "never read; the effective config "
+                        "lives at the args target and was not "
+                        "audited here."
+                        if lang == "en" else
+                        "args が Vector chart の既定 "
+                        "--config-dir /etc/vector/ を "
+                        "/etc/vector 外の設定場所に置き換えて"
+                        "いるため、chart が描画した設定"
+                        "（customConfig）はマウントされても"
+                        "読まれない。実効設定は args の指す先"
+                        "にあり、ここでは監査できていない。",
+                        "args に --config-dir /etc/vector/ を"
+                        "残すか、実効設定を監査対象に含めて"
+                        "customConfig を削除する。",
+                        "args"))
     return findings
 
 
@@ -27409,6 +27663,7 @@ def audit_files(paths, kind: str | None = None,
                     f.component = path.name
                     findings.append(f)
         findings += _existing_configmap_dead_config(texts, lang)
+        findings += _helm_dead_config(texts, lang)
         if comps:
             ref_findings, referenced = \
                 _referenced_script_findings(

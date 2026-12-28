@@ -14388,3 +14388,198 @@ class HelmChartDefaultsAndCollector20261228Test(unittest.TestCase):
             "      end\n", 1)
         _, findings = self._run(text)
         self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+
+class HelmDeadConfigBatch13_20261228Test(unittest.TestCase):
+    """2026-12-28 corpus batch 13: Helm values dead config /
+    unprovided files (official fluent/helm-charts fluent-bit
+    0.59.1 / fluent-bit-collector 1.2.1 and
+    vectordotdev/helm-charts values/templates, checked
+    2026-12-28). Collector config.extraFiles is not a chart
+    key; extraConfig renders to /fluent-bit/etc/conf/<key>.yaml
+    but is read only when config.includes lists it;
+    config.parsersFile only substitutes a string and the
+    chart creates no file there (default is image-bundled).
+    Classic args --config away from fluent-bit.conf leaves
+    config.* rendered but unread, and unreferenced
+    config.extraFiles entries are never loaded. Vector args
+    replacing --config-dir /etc/vector/ makes customConfig
+    dead, while appending --config merges and stays clean."""
+
+    def _run(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "values.yaml"
+            p.write_text(text)
+            return audit_files([str(p)])
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    COLLECTOR = (
+        "config:\n"
+        "  pipeline:\n"
+        "    inputs:\n"
+        "      - name: tail\n"
+        "        path: /var/log/app.log\n"
+        "        tag: app.*\n"
+        "        db: /var/log/flb.db\n"
+        "    outputs:\n"
+        "      - name: stdout\n"
+        "        match: \"*\"\n")
+
+    def test_collector_config_extrafiles_dead_key(self):
+        _, findings = self._run(
+            self.COLLECTOR.replace(
+                "config:\n",
+                "config:\n"
+                "  extraFiles:\n"
+                "    my.conf: |\n"
+                "      [PARSER]\n"
+                "          Name x\n", 1))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_collector_extraconfig_unincluded_dead(self):
+        _, findings = self._run(
+            self.COLLECTOR
+            + "extraConfig:\n"
+              "  upstream:\n"
+              "    upstream_servers:\n"
+              "      - name: up1\n"
+              "        host: example.com\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_collector_extraconfig_included_clean(self):
+        text = self.COLLECTOR.replace(
+            "  pipeline:\n",
+            "  includes:\n"
+            "    - upstream.yaml\n"
+            "  pipeline:\n", 1)
+        _, findings = self._run(
+            text
+            + "extraConfig:\n"
+              "  upstream:\n"
+              "    upstream_servers:\n"
+              "      - name: up1\n"
+              "        host: example.com\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_collector_parsersfile_unprovided_g002(self):
+        _, findings = self._run(self.COLLECTOR.replace(
+            "  pipeline:\n",
+            "  parsersFile: /custom/my-parsers.conf\n"
+            "  pipeline:\n", 1))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_collector_parsersfile_default_clean(self):
+        _, findings = self._run(self.COLLECTOR.replace(
+            "  pipeline:\n",
+            "  parsersFile: /fluent-bit/etc/parsers.conf\n"
+            "  pipeline:\n", 1))
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_collector_parsersfile_extraconfig_provided(self):
+        text = self.COLLECTOR.replace(
+            "  pipeline:\n",
+            "  parsersFile: /fluent-bit/etc/conf/myparsers.yaml\n"
+            "  includes: [myparsers.yaml]\n"
+            "  pipeline:\n", 1)
+        _, findings = self._run(
+            text
+            + "extraConfig:\n"
+              "  myparsers:\n"
+              "    parsers:\n"
+              "      - name: x\n"
+              "        format: json\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    CLASSIC = (
+        "config:\n"
+        "  service: |\n"
+        "    [SERVICE]\n"
+        "        Flush 1\n"
+        "        Parsers_File /fluent-bit/etc/parsers.conf\n"
+        "  inputs: |\n"
+        "    [INPUT]\n"
+        "        Name tail\n"
+        "        Path /var/log/app.log\n"
+        "        Tag app.*\n"
+        "        DB /var/log/flb.db\n"
+        "  outputs: |\n"
+        "    [OUTPUT]\n"
+        "        Name stdout\n"
+        "        Match *\n")
+
+    def test_classic_args_yaml_switch_dead_config(self):
+        _, findings = self._run(
+            "args:\n"
+            "  - --workdir=/fluent-bit/etc\n"
+            "  - --config=/fluent-bit/etc/conf/fluent-bit.yaml\n"
+            + self.CLASSIC
+            + "  extraFiles:\n"
+              "    fluent-bit.yaml: |\n"
+              "      pipeline:\n"
+              "        inputs:\n"
+              "          - name: tail\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_classic_args_default_config_clean(self):
+        _, findings = self._run(
+            "args:\n"
+            "  - --workdir=/fluent-bit/etc\n"
+            "  - --config=/fluent-bit/etc/conf/fluent-bit.conf\n"
+            + self.CLASSIC)
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_classic_extrafiles_unreferenced_dead(self):
+        _, findings = self._run(
+            self.CLASSIC
+            + "  extraFiles:\n"
+              "    my-parsers.conf: |\n"
+              "      [PARSER]\n"
+              "          Name myparser\n"
+              "          Format json\n")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_classic_extrafiles_referenced_clean(self):
+        text = self.CLASSIC.replace(
+            "Parsers_File /fluent-bit/etc/parsers.conf\n",
+            "Parsers_File /fluent-bit/etc/parsers.conf\n"
+            "        Parsers_File /fluent-bit/etc/conf/"
+            "my-parsers.conf\n")
+        _, findings = self._run(
+            text
+            + "  extraFiles:\n"
+              "    my-parsers.conf: |\n"
+              "      [PARSER]\n"
+              "          Name myparser\n"
+              "          Format json\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    VECTOR = (
+        "customConfig:\n"
+        "  sources:\n"
+        "    in:\n"
+        "      type: stdin\n"
+        "  sinks:\n"
+        "    out:\n"
+        "      type: console\n"
+        "      inputs: [in]\n")
+
+    def test_vector_args_replaced_customconfig_dead(self):
+        kind, findings = self._run(
+            "args:\n"
+            "  - --config\n"
+            "  - /etc/other/vector.yaml\n"
+            + self.VECTOR)
+        self.assertEqual(kind, "vector")
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_vector_args_appended_config_merges_clean(self):
+        _, findings = self._run(
+            "args:\n"
+            "  - --config-dir\n"
+            "  - /etc/vector/\n"
+            "  - --config\n"
+            "  - /etc/other/extra.yaml\n"
+            + self.VECTOR)
+        self.assertEqual(self._sev(findings, "G002"), [])
