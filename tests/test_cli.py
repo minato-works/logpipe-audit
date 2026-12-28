@@ -1233,6 +1233,15 @@ class TestReferencedScriptFiles(unittest.TestCase):
         self.assertIn("V016", out)
         self.assertNotIn("G002", out)
 
+    def test_remap_files_plural_followed(self):
+        self.write("vector.yaml", self.VEC.replace(
+            "file: drop.vrl", "files: [a.vrl, missing.vrl]"))
+        self.write("a.vrl", "abort\n")
+        code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])
+        self.assertEqual(code, 1)
+        self.assertIn("V016", out)
+        self.assertIn("missing.vrl", out)
+
     def test_missing_lua_script_is_g002(self):
         self.write("fluent-bit.conf", self.FB)
         code, out, _ = run_cli(["audit", str(self.dir), "--no-config"])

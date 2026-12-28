@@ -26817,63 +26817,77 @@ def _resolve_referenced_file(ref: str, origin: str):
 
 
 def _referenced_script_findings(comps, lang: str = "ja"):
-    """Follow remap `file:` / lua `script` references: inject the
-    referenced file's content as the component's inline source so
-    the existing drop-logic rules (V016 abort, F281 lua return
-    codes, F290 undefined call) see it, and report a relative
-    reference that resolves nowhere as G002 instead of passing
-    with the drop logic unaudited (2026-12-28 corpus batch 10:
-    `file: drop.vrl` with no drop.vrl audited clean, exit 0,
-    while Vector validate exits 78; a present drop.vrl with
-    `abort` drew only a generic unknown-file G002)."""
+    """Follow remap `file:`/`files:` / lua `script` references:
+    inject the referenced files' content as the component's
+    inline source so the existing drop-logic rules (V016 abort,
+    F281 lua return codes, F290 undefined call) see it, and
+    report a relative reference that resolves nowhere as G002
+    instead of passing with the drop logic unaudited
+    (2026-12-28 corpus batch 10: `file: drop.vrl` with no
+    drop.vrl audited clean, exit 0, while Vector validate
+    exits 78; a present drop.vrl with `abort` drew only a
+    generic unknown-file G002)."""
     findings = []
     referenced = set()
     for c in comps:
         ctype = (c.get("type") or c.get("name") or "").strip().lower()
-        ref = None
+        refs = []
         inject_key = None
         if c.kind == "transform" and ctype == "remap" \
                 and not (c.get("source") or "").strip():
-            ref, inject_key = c.get("file"), "source"
+            inject_key = "source"
+            if c.get("file"):
+                refs = [c.get("file")]
+            elif c.get("files"):
+                # remap `files:` arrives as a flow-list string
+                # or block-list lines.
+                raw = c.get("files").strip().strip("[]")
+                refs = [r.strip().strip("- ").strip("\"'")
+                        for r in re.split(r"[,\n]", raw)
+                        if r.strip().strip("- ")]
         elif c.kind == "filter" and ctype == "lua" \
                 and not (c.get("code") or "").strip().strip("|>"):
-            ref, inject_key = c.get("script"), "code"
-        if not ref:
-            continue
-        target, is_relative = _resolve_referenced_file(
-            ref, c.props.get("_origin", ""))
-        if target is not None:
-            try:
-                c.props[inject_key] = target.read_text(
-                    encoding="utf-8-sig", errors="replace")
-                referenced.add(target.resolve())
-                continue
-            except OSError:
-                pass
-        if is_relative:
-            findings.append(_g002(
-                "参照先スクリプトファイルが無く破棄ロジックを"
-                "監査できていない",
-                c.label + " references " + ref.strip()
-                + ", which exists neither beside the config nor "
-                "under the working directory; the referenced "
-                "drop logic was not audited, and the pipeline "
-                "does not start as-is (measured 2026-12-28: "
-                "Vector 0.64.0 validate exits 78 on a missing "
-                "remap file, Fluent Bit 5.2.2 --dry-run exits 1 "
-                "on a missing lua script)."
-                if lang == "en" else
-                c.label + " が参照する " + ref.strip()
-                + " が設定ファイルの隣にも作業ディレクトリ"
-                "配下にも無く、参照先の破棄ロジックを監査"
-                "できていない。このままでは起動もしない"
-                "（2026-12-28 実測: remap file 欠落で Vector "
-                "0.64.0 validate 終了コード78、lua script "
-                "欠落で Fluent Bit 5.2.2 --dry-run 終了"
-                "コード1）。",
-                "参照先ファイルを設定と一緒に監査対象へ含める"
-                "か、パスを直す。",
-                c.label))
+            inject_key = "code"
+            if c.get("script"):
+                refs = [c.get("script")]
+        injected = []
+        for ref in refs:
+            target, is_relative = _resolve_referenced_file(
+                ref, c.props.get("_origin", ""))
+            if target is not None:
+                try:
+                    injected.append(target.read_text(
+                        encoding="utf-8-sig", errors="replace"))
+                    referenced.add(target.resolve())
+                    continue
+                except OSError:
+                    pass
+            if is_relative:
+                findings.append(_g002(
+                    "参照先スクリプトファイルが無く破棄ロジックを"
+                    "監査できていない",
+                    c.label + " references " + ref.strip()
+                    + ", which exists neither beside the config "
+                    "nor under the working directory; the "
+                    "referenced drop logic was not audited, and "
+                    "the pipeline does not start as-is (measured "
+                    "2026-12-28: Vector 0.64.0 validate exits 78 "
+                    "on a missing remap file, Fluent Bit 5.2.2 "
+                    "--dry-run exits 1 on a missing lua script)."
+                    if lang == "en" else
+                    c.label + " が参照する " + ref.strip()
+                    + " が設定ファイルの隣にも作業ディレクトリ"
+                    "配下にも無く、参照先の破棄ロジックを監査"
+                    "できていない。このままでは起動もしない"
+                    "（2026-12-28 実測: remap file 欠落で Vector "
+                    "0.64.0 validate 終了コード78、lua script "
+                    "欠落で Fluent Bit 5.2.2 --dry-run 終了"
+                    "コード1）。",
+                    "参照先ファイルを設定と一緒に監査対象へ"
+                    "含めるか、パスを直す。",
+                    c.label))
+        if injected:
+            c.props[inject_key] = "\n".join(injected)
     return findings, referenced
 
 
