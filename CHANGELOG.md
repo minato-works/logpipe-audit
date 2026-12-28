@@ -10,6 +10,8 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Embedded-config corpus check, continued (Fluent Bit Helm values shape): `config.parsers: |` / `config.customParsers: |` blocks now satisfy the `Parsers_File parsers.conf` / `custom_parsers.conf` references in `config.service` instead of drawing a false G002 incomplete-audit high -- the chart renders those blocks into exactly those files and the embedded copy was already being audited; repeated classic `Parsers_File` lines (each loads, measured on Fluent Bit 5.2.2) no longer draw a duplicate-key G002 either. The English V004 explanation now covers both stagings (below the ~256MiB official minimum, and the effective-capacity note at or below 512MiB) instead of only the former.
+
 - Embedded-config corpus check (Helm values / Kubernetes
   ConfigMap shapes): a Fluent Bit ConfigMap whose
   `fluent-bit.conf` references `Parsers_File parsers.conf`

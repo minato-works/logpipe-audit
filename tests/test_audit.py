@@ -6343,6 +6343,58 @@ class Session1730RulesTest(unittest.TestCase):
             _, findings = audit_files([str(p)])
             self.assertEqual(self._sev(findings, "G002"), ["high"])
 
+    def test_helm_values_parsers_block_no_g002(self):
+        # 2026-12-28 corpus: Fluent Bit Helm values carry the
+        # parser definitions under the bare key config.parsers
+        # (rendered into parsers.conf by the chart) while
+        # config.service references Parsers_File parsers.conf.
+        # The embedded copy is audited, so G002 must not fire;
+        # without the parsers block it is genuinely unresolved.
+        import tempfile
+        from pathlib import Path
+        from logpipe_audit.audit import audit_files
+        values = (
+            "config:\n"
+            "  service: |\n"
+            "    [SERVICE]\n"
+            "        Flush 5\n"
+            "        Parsers_File parsers.conf\n"
+            "        Parsers_File custom_parsers.conf\n"
+            "  inputs: |\n"
+            "    [INPUT]\n"
+            "        Name tail\n"
+            "        Path /var/log/containers/*.log\n"
+            "        Tag kube.*\n"
+            "        DB /var/log/flb.db\n"
+            "        storage.type filesystem\n"
+            "        Refresh_Interval 5\n"
+            "  outputs: |\n"
+            "    [OUTPUT]\n"
+            "        Name stdout\n"
+            "        Match kube.*\n"
+            "  parsers: |\n"
+            "    [PARSER]\n"
+            "        Name docker\n"
+            "        Format json\n"
+            "        Time_Key time\n"
+            "  customParsers: |\n"
+            "    [PARSER]\n"
+            "        Name custom\n"
+            "        Format regex\n"
+            "        Regex ^(?<message>.*)$\n")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "values.yaml"
+            p.write_text(values)
+            kind, findings = audit_files([str(p)])
+            self.assertEqual(kind, "fluent-bit")
+            self.assertEqual(self._sev(findings, "G002"), [])
+            p.write_text(values.split("  parsers:")[0])
+            _, findings = audit_files([str(p)])
+            # Both parsers.conf and custom_parsers.conf are
+            # now unresolved: one G002 each.
+            self.assertEqual(self._sev(findings, "G002"),
+                             ["high", "high"])
+
     def test_g002_english_detail_names_missing_include(self):
         # --lang en G002 must name the missing include target,
         # not only the generic catalogue why (2026-12-28 corpus:

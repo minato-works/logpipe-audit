@@ -1689,7 +1689,13 @@ def _parse_fluent_classic(text: str):
                     _REPEATABLE_FLUENT_KEYS and key not in (
                     "systemd_filter", "remove", "remove_wildcard",
                     "remove_regex", "rename", "set", "add", "copy",
-                    "hard_rename", "hard_copy", "hard_add"):
+                    "hard_rename", "hard_copy", "hard_add",
+                    # Repeated Parsers_File lines each load
+                    # (measured 5.2.2; the Helm chart service
+                    # block lists parsers.conf and
+                    # custom_parsers.conf this way), so they
+                    # are not a duplicate-key overwrite.
+                    "parsers_file"):
                 # Duplicate single-valued key in one section
                 # (measured 5.2.2, 2026-12-27): plugin properties
                 # abort the load ("property 'path' is set 2
@@ -25877,13 +25883,39 @@ def _embedded_sibling_keys(text: str) -> set:
     filesystem and reporting G002 was a false incomplete-audit
     high on the standard ConfigMap layout (measured
     2026-12-28 corpus: parsers.conf sibling present and its
-    [PARSER] audited, yet G002 fired)."""
+    [PARSER] audited, yet G002 fired).
+
+    The Fluent Bit Helm chart values use bare keys instead:
+    `config.parsers: |` is rendered into parsers.conf (likewise
+    customParsers -> custom_parsers.conf, inputs/filters/
+    outputs -> inputs.conf etc.), while config.service still
+    says `Parsers_File parsers.conf`. The same false G002 fired
+    on that standard values shape (2026-12-28 corpus), so bare
+    block keys map to the file the chart renders them into."""
     keys = set()
     for m in re.finditer(
             r"(?m)^[ ]+['\"]?([\w.\-/]+\.(?:conf|yaml|yml|toml|json))"
             r"['\"]?\s*:\s*[|>][+-]?\s*$", text):
         keys.add(m.group(1).rsplit("/", 1)[-1])
+    for m in re.finditer(
+            r"(?m)^[ ]+['\"]?([\w\-]+)['\"]?\s*:\s*[|>][+-]?\s*$",
+            text):
+        mapped = _HELM_EMBEDDED_KEYS.get(m.group(1).lower())
+        if mapped:
+            keys.add(mapped)
     return keys
+
+
+_HELM_EMBEDDED_KEYS = {
+    "parsers": "parsers.conf",
+    "customparsers": "custom_parsers.conf",
+    "custom_parsers": "custom_parsers.conf",
+    "multilineparsers": "multiline_parsers.conf",
+    "multiline_parsers": "multiline_parsers.conf",
+    "inputs": "inputs.conf",
+    "filters": "filters.conf",
+    "outputs": "outputs.conf",
+}
 
 
 def _collect_fluent_files(roots, stdin_text=None, lang: str = "ja"):
