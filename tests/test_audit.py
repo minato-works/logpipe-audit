@@ -14816,3 +14816,142 @@ class HelmBatch14_20261228Test(unittest.TestCase):
             "    port: 8686\n")
         _, findings = self._run(text)
         self.assertEqual(self._sev(findings, "G002"), [])
+
+
+class TestOfficialCorpus20261228(unittest.TestCase):
+    """Official example configs audited 2026-12-28 (false-positive check).
+
+    Sources: vector.dev/docs/reference/configuration (popular example),
+    fluent/helm-charts fluent-bit chart default values (rendered),
+    docs.fluentbit.io buffering-and-storage, AWS FireLens recommended
+    complete configuration. Expected: the AWS recommended config passes
+    with info only; the official defaults/examples are flagged only for
+    documented real risks (ack/buffer/retry defaults), no G002.
+    """
+
+    def _rules(self, text):
+        _, findings = audit(text)
+        return findings, {f.rule for f in findings}
+
+    def test_aws_firelens_recommended_passes(self):
+        text = """
+[SERVICE]
+    Flush 1
+    Grace 120
+    storage.path /var/log/flb-storage/
+    storage.max_chunks_up 32
+    storage.backlog.flush_on_shutdown On
+    scheduler.base 10
+    scheduler.cap 60
+[INPUT]
+    Name forward
+    unix_path /var/run/fluent.sock
+    threaded true
+    storage.type filesystem
+[OUTPUT]
+    Name cloudwatch_logs
+    Match *
+    region us-west-2
+    log_group_name /aws/ecs/my-app
+    log_stream_name $(ecs_task_id)
+    workers 2
+    retry_limit 15
+    storage.total_limit_size 10G
+"""
+        findings, _ = self._rules(text)
+        self.assertFalse(
+            [f for f in findings if f.severity in ("high", "medium", "low")])
+
+    def test_vector_popular_example_real_risks_only(self):
+        text = """
+data_dir: "/var/lib/vector"
+sources:
+  apache_logs:
+    type: "file"
+    include: ["/var/log/apache2/*.log"]
+    ignore_older_secs: 86400
+transforms:
+  apache_parser:
+    inputs: ["apache_logs"]
+    type: "remap"
+    source: ". = parse_apache_log(.message, format: \\"common\\")"
+  apache_sampler:
+    inputs: ["apache_parser"]
+    type: "sample"
+    rate: 2
+sinks:
+  es_cluster:
+    inputs: ["apache_sampler"]
+    type: "elasticsearch"
+    endpoints: ["http://79.12.221.222:9200"]
+    bulk:
+      index: "vector-%Y-%m-%d"
+  s3_archives:
+    inputs: ["apache_parser"]
+    type: "aws_s3"
+    region: "us-east-1"
+    bucket: "my-log-archives"
+    key_prefix: "date=%Y-%m-%d"
+    compression: "gzip"
+    framing:
+      method: "newline_delimited"
+    encoding:
+      codec: "json"
+"""
+        _, rules = self._rules(text)
+        self.assertTrue({"V001", "V002", "V014"} <= rules)
+        self.assertNotIn("G002", rules)
+
+    def test_fluent_chart_default_real_risks(self):
+        text = """
+[SERVICE]
+    Flush 1
+    Log_Level info
+[INPUT]
+    Name tail
+    Path /var/log/containers/*.log
+    multiline.parser docker, cri
+    Tag kube.*
+    Mem_Buf_Limit 5MB
+    Skip_Long_Lines On
+[FILTER]
+    Name kubernetes
+    Match kube.*
+    Merge_Log On
+    Keep_Log Off
+    K8S-Logging.Parser On
+    K8S-Logging.Exclude On
+[OUTPUT]
+    Name es
+    Match kube.*
+    Host elasticsearch-master
+    Logstash_Format On
+    Retry_Limit False
+"""
+        _, rules = self._rules(text)
+        self.assertTrue({"F003", "F004", "F258"} <= rules)
+        self.assertNotIn("G002", rules)
+
+    def test_fluent_docs_buffering_retry_default(self):
+        text = """
+service:
+  flush: 1
+  log_level: info
+  storage.path: /var/log/flb-storage/
+  storage.max_chunks_up: 128
+  storage.backlog.mem_limit: 5M
+pipeline:
+  inputs:
+    - name: cpu
+      storage.type: filesystem
+  outputs:
+    - name: stackdriver
+      match: '*'
+      storage.total_limit_size: 5M
+"""
+        findings, rules = self._rules(text)
+        # filesystem buffering is recognised (no F003); the only high
+        # is the documented Retry_Limit default of 1.
+        self.assertNotIn("F003", rules)
+        self.assertEqual(
+            [f.severity for f in findings if f.rule == "F001"], ["high"])
