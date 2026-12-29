@@ -1,16 +1,16 @@
 # logpipe-audit
 
-[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](LICENSE) [![CI](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![Python](https://img.shields.io/pypi/pyversions/logpipe-audit)](https://pypi.org/project/logpipe-audit/) [![License](https://img.shields.io/pypi/l/logpipe-audit)](https://github.com/minato-works/logpipe-audit/blob/main/LICENSE) [![CI](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/minato-works/logpipe-audit/actions/workflows/ci.yml)
 
 A local-only audit CLI that statically analyses Vector / Fluent Bit log
 pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
-every rule. Config files never leave your machine. [Japanese](README.md)
+every rule. Config files never leave your machine. [Japanese](https://github.com/minato-works/logpipe-audit/blob/main/README.md)
 
 > Status: alpha (v0.2.0, 513 rules + G001/G002). Rules are grounded
 > in official documentation and in measurements against the real
 > Vector 0.64.0 / Fluent Bit 5.2.2 binaries. When `main` is ahead of
-> the PyPI release, [CHANGELOG.md](CHANGELOG.md) lists what is not
+> the PyPI release, [CHANGELOG.md](https://github.com/minato-works/logpipe-audit/blob/main/CHANGELOG.md) lists what is not
 > released yet.
 
 ## Why
@@ -1391,4 +1391,4 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## License
 
-Apache License 2.0 (see [LICENSE](LICENSE)).
+Apache License 2.0 (see [LICENSE](https://github.com/minato-works/logpipe-audit/blob/main/LICENSE)).

@@ -293,6 +293,19 @@ class DiscoverabilityDocsTest(unittest.TestCase):
         self.assertIn("never sends your", sec)
         self.assertIn("redact", sec.lower())
 
+    def test_english_readme_links_absolute_for_pypi(self):
+        # README.en.md is the PyPI long description and PyPI does not
+        # rewrite relative links: ](README.md) resolved to
+        # pypi.org/project/logpipe-audit/README.md (404, measured
+        # 2026-12-29). In-repo links in the English README stay
+        # absolute; the Japanese README is GitHub-only and relative.
+        en = (ROOT / "README.en.md").read_text(encoding="utf-8")
+        for rel in ("](LICENSE)", "](README.md)", "](CHANGELOG.md)"):
+            self.assertNotIn(rel, en)
+        self.assertIn(
+            "](https://github.com/minato-works/logpipe-audit"
+            "/blob/main/LICENSE)", en)
+
 
 
 class TestMergedConfigIntegrity(unittest.TestCase):

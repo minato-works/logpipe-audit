@@ -21,6 +21,13 @@ Fluent Bit 5.2.2 binaries.
 
 ### Documentation
 
+- English README in-repo links (LICENSE, Japanese
+  README, CHANGELOG) are absolute GitHub URLs:
+  README.en.md is the PyPI long description and PyPI
+  does not rewrite relative links, so they 404ed on
+  the project page. The fix reaches PyPI with the
+  next release; GitHub rendering is unchanged.
+
 - README (Japanese and English) now clarifies that the
   locale-following report language is unreleased (`main`
   only): v0.2.0 defaults to Japanese unless `--lang en` /
