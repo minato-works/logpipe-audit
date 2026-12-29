@@ -20,11 +20,17 @@ risks, with a severity, reason, fix, and source per rule.
 ## Usage
 
 ```bash
-pipx install logpipe-audit   # or: pip install logpipe-audit
-logpipe-audit audit vector.yaml
-logpipe-audit audit fluent-bit.conf
-logpipe-audit audit --sarif vector.yaml   # CI / code scanning
+# No install needed (runs the PyPI release):
+uvx logpipe-audit audit --lang en vector.yaml
+uvx logpipe-audit audit --lang en fluent-bit.conf
+# Or install once: pipx install logpipe-audit
+logpipe-audit audit --lang en --json vector.yaml   # machine-readable
+logpipe-audit audit --lang en --sarif vector.yaml  # CI / code scanning
 ```
+
+Always pass `--lang en` for English findings: the v0.2.0 release
+defaults to Japanese unless `--lang` is given. Prefer `--json`
+when you need to parse findings programmatically.
 
 Exit code 1 means a finding at or above `--fail-on`
 (default `high`) exists; exit code 0 means none do. Use
@@ -42,6 +48,7 @@ https://github.com/minato-works/logpipe-audit
    checking the mechanism it names; several rules are based
    on real-binary reproduction where validate/dry-run pass.
 3. Suppressions for intentional configurations go in the
-   committed suppression config documented in the README,
-   each with a mandatory reason and optional expiry; never
-   suppress silently.
+   committed `.logpipe-audit.yaml` at the repository root
+   (auto-detected; format in the README), each with a
+   mandatory reason and optional expiry; never suppress
+   silently.

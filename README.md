@@ -79,6 +79,13 @@ uvx logpipe-audit audit path/to/vector.toml
 uvx logpipe-audit audit path/to/fluent-bit.conf
 ```
 
+AIコーディングエージェントを使う場合は、本リポジトリ同梱の
+Agent Skill ラッパー
+[skills/logpipe-audit/SKILL.md](skills/logpipe-audit/SKILL.md)
+をエージェントの skills フォルダへコピー（またはシンボリック
+リンク）すると、監査を実行すべき場面と指摘の報告方法を
+エージェントが把握できます。
+
 リポジトリのサンプルで試す場合（出力は抜粋）:
 
 ```sh

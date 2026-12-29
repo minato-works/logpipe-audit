@@ -95,6 +95,12 @@ uvx logpipe-audit audit --lang en path/to/vector.toml
 uvx logpipe-audit audit --lang en path/to/fluent-bit.conf
 ```
 
+Using an AI coding agent? This repository ships an Agent Skill
+wrapper at
+[skills/logpipe-audit/SKILL.md](https://github.com/minato-works/logpipe-audit/blob/main/skills/logpipe-audit/SKILL.md):
+copy or symlink that directory into your agent's skills folder and
+it will know when to run the audit and how to report findings.
+
 Sample output (`audit --lang en examples/vector-risky.toml`,
 excerpt; in v0.2.0 the report is Japanese unless you pass
 `--lang en` — following your locale environment automatically
