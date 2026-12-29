@@ -1648,6 +1648,25 @@ class TestSarif(unittest.TestCase):
         rule = log["runs"][0]["tool"]["driver"]["rules"][0]
         self.assertEqual(rule["helpUri"], "https://example.com/")
 
+    def test_sarif_absolute_path_relativized_and_encoded(self):
+        # CI commonly passes absolute paths; GitHub code scanning maps
+        # alerts by repo-relative uri, and a raw space is not a URI.
+        from pathlib import Path as _Path
+        from logpipe_audit.audit import Finding
+        from logpipe_audit.sarif import to_sarif
+        fs = [Finding("V001", "high", "t", "d", "fix",
+                      source="https://example.com/", component="sinks.x")]
+        abs_path = _Path.cwd() / "config dir" / "vector.yaml"
+        log = to_sarif(fs, [str(abs_path)], "vector")
+        uri = (log["runs"][0]["results"][0]["locations"][0]
+               ["physicalLocation"]["artifactLocation"]["uri"])
+        self.assertFalse(uri.startswith("/"))
+        self.assertTrue(uri.endswith("config%20dir/vector.yaml"))
+        driver = log["runs"][0]["tool"]["driver"]
+        self.assertEqual(
+            driver["informationUri"],
+            "https://github.com/minato-works/logpipe-audit")
+
     def test_sarif_empty_findings(self):
         from logpipe_audit.sarif import to_sarif
         log = to_sarif([], ["safe.toml"], "vector")

@@ -8,6 +8,17 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+### Fixed
+
+- SARIF `artifactLocation.uri` is now repo-relative when an
+  absolute config path is passed (the usual CI form), and is
+  percent-encoded: GitHub code scanning maps alerts by
+  repo-relative URI and converts absolute URIs only with a
+  matching source root, so bare absolute paths left alerts
+  unmapped to any committed file. Relative paths are unchanged,
+  so their alert fingerprints do not move. The SARIF driver
+  also carries `informationUri` now that the project is public.
+
 ### Documentation
 
 - README (Japanese and English) now clarifies that the

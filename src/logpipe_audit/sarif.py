@@ -13,6 +13,9 @@ carry the component as a logical location instead of inventing a line.
 from __future__ import annotations
 
 import hashlib
+import os
+from pathlib import Path
+from urllib.parse import quote
 
 from . import __version__
 
@@ -37,11 +40,38 @@ def _fingerprint(finding, uri: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
+def _repo_root(start: Path):
+    for d in (start, *start.parents):
+        if (d / ".git").exists():
+            return d
+    return None
+
+
 def _normalize_uri(path) -> str:
+    # GitHub code scanning reads a relative uri as relative to the
+    # repository root, and converts an absolute uri only when a source
+    # root is supplied (checkout_path / checkout_uri /
+    # invocations[].workingDirectory.uri) with a matching URI scheme.
+    # A bare absolute path like /home/runner/work/.../vector.yaml has
+    # no scheme and no source root here, so alerts would not map to a
+    # committed file. Relativize absolute paths against the repo root
+    # (falling back to cwd) when the file is under it; that also keeps
+    # the fingerprint stable across machines. Relative paths are left
+    # as given, so existing fingerprints do not change. Percent-encode
+    # characters a URI cannot carry raw (spaces, #, ...).
     uri = str(path).replace("\\", "/")
+    p = Path(uri)
+    if p.is_absolute():
+        p = Path(os.path.normpath(p))
+        cwd = Path.cwd()
+        base = _repo_root(cwd) or cwd
+        try:
+            uri = p.relative_to(base).as_posix()
+        except ValueError:
+            uri = p.as_posix()
     while uri.startswith("./"):
         uri = uri[2:]
-    return uri
+    return quote(uri, safe="/._-~")
 
 
 def _rule_metadata(findings) -> list[dict]:
@@ -147,8 +177,8 @@ def to_sarif(findings, files, kind: str = "") -> dict:
                 "driver": {
                     "name": "logpipe-audit",
                     "semanticVersion": __version__,
-                    # No informationUri until the project is published;
-                    # a placeholder URL would be worse than none.
+                    "informationUri":
+                        "https://github.com/minato-works/logpipe-audit",
                     "rules": rules,
                 },
             },
