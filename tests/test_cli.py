@@ -1178,6 +1178,40 @@ class TestEnglishCatalog(unittest.TestCase):
         # No Japanese notes may leak into the English report.
         self.assertTrue(all(ord(c) < 0x3000 for c in out), out)
 
+    def test_lang_en_source_lists_every_cited_url(self):
+        # G002 cites both vendors' docs; English output used to
+        # keep only the first URL, pointing Vector readers at
+        # Fluent Bit documentation. Every cited URL must survive
+        # in text, JSON and SARIF (helpUri stays a single URL).
+        import json as _json
+        code, out, _ = run_cli(
+            ["audit", "/nonexistent/vector.toml",
+             "--no-config", "--lang", "en"])
+        self.assertEqual(code, 1)
+        self.assertIn("source: https://docs.fluentbit.io / "
+                      "https://vector.dev/docs/reference/"
+                      "configuration/", out)
+        code, out, _ = run_cli(
+            ["audit", "/nonexistent/vector.toml", "--no-config",
+             "--lang", "en", "--json"])
+        self.assertEqual(code, 1)
+        g002 = [f for f in _json.loads(out)["findings"]
+                if f["rule"] == "G002"]
+        self.assertTrue(g002)
+        self.assertIn("https://vector.dev/docs/reference/"
+                      "configuration/", g002[0]["source"])
+        code, out, _ = run_cli(
+            ["audit", "/nonexistent/vector.toml", "--no-config",
+             "--lang", "en", "--sarif"])
+        self.assertEqual(code, 1)
+        rules = _json.loads(out)["runs"][0]["tool"]["driver"]["rules"]
+        g002_rule = [r for r in rules if r["id"] == "G002"][0]
+        self.assertEqual(g002_rule["helpUri"],
+                         "https://docs.fluentbit.io")
+        self.assertIn("https://vector.dev/docs/reference/"
+                      "configuration/",
+                      g002_rule["help"]["markdown"])
+
 
 class TestStdinConfig(unittest.TestCase):
     """`-` reads stdin so rendered configs can be piped in

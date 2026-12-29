@@ -389,8 +389,9 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
                 if f.why_en:
                     print(f"      {f.why_en}")
                     print(f"      fix: {f.fix_en}")
-                if f.source_url:
-                    print(f"      source: {f.source_url}")
+                if f.source_urls:
+                    print("      source: "
+                          + " / ".join(f.source_urls))
                 continue
             print(f"  [{f.severity.upper()}] {f.rule}{where} {f.title}")
             print(f"      {f.detail}")

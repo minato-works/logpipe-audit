@@ -10,6 +10,14 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- English output (`--lang en` text and JSON, SARIF help and
+  properties) now lists every cited source URL instead of
+  only the first. G002 cites both vendors' documentation, so
+  English readers auditing a Vector config were pointed at
+  Fluent Bit docs alone; rules citing an official doc plus
+  an issue link likewise lost the issue link. SARIF
+  `helpUri` remains a single (first) URL.
+
 - SARIF `artifactLocation.uri` is now repo-relative when an
   absolute config path is passed (the usual CI form), and is
   percent-encoded: GitHub code scanning maps alerts by

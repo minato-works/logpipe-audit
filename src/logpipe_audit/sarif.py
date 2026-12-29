@@ -90,8 +90,9 @@ def _rule_metadata(findings) -> list[dict]:
             "fullDescription": {"text": f.why_en or f.detail},
             "help": ({"text": f"{f.why_en}\n\nfix: {f.fix_en}",
                       "markdown": (f"{f.why_en}\n\n**fix:** {f.fix_en}"
-                                   + (f"\n\nsource: {f.source_url}"
-                                      if f.source_url else ""))}
+                                   + ("\n\nsource: "
+                                      + " / ".join(f.source_urls)
+                                      if f.source_urls else ""))}
                      if f.why_en else
                      {"text": f"{f.detail}\n\n修正: {f.fix}",
                       "markdown": (f"{f.detail}\n\n**修正:** {f.fix}"
@@ -164,7 +165,7 @@ def to_sarif(findings, files, kind: str = "") -> dict:
                 "component": f.component,
                 # SARIF is the English-facing surface: bare URL
                 # and version range, no Japanese notes.
-                "source": f.source_url or f.source,
+                "source": " / ".join(f.source_urls) or f.source,
                 "applies_to": f.applies_to.split("（")[0].strip(),
             },
         }

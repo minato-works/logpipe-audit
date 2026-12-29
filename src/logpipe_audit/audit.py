@@ -635,15 +635,26 @@ class Finding:
         return self._why_fix_en()[1]
 
     @property
+    def source_urls(self) -> list[str]:
+        # source mixes URLs with Japanese notes, e.g.
+        # "https://docs.fluentbit.io（Buffering and storage）/"
+        # "https://github.com/fluent/fluent-bit/issues/7887".
+        # Each URL is the ASCII run after the scheme; full-width
+        # punctuation and notes must not leak into --lang en
+        # output or SARIF. Keep every cited URL (deduped, in
+        # order): G002 cites both vendors' docs, and keeping
+        # only the first pointed English readers auditing a
+        # Vector config at Fluent Bit documentation.
+        urls = re.findall(
+            r"https?://[^\s\u3000\uff08\uff09\u3001\uff0f]+",
+            self.source)
+        return list(dict.fromkeys(urls))
+
+    @property
     def source_url(self) -> str:
-        # source mixes the URL with Japanese notes, e.g.
-        # "https://docs.fluentbit.io（Buffering and storage）/自社実測".
-        # The URL is the ASCII run after the scheme; full-width
-        # punctuation and notes must not leak into --lang en output
-        # or SARIF helpUri.
-        m = re.search(r"https?://[^\s\u3000\uff08\uff09\u3001\uff0f]+",
-                      self.source)
-        return m.group(0) if m else ""
+        # Single-URL consumers (SARIF helpUri) get the first.
+        urls = self.source_urls
+        return urls[0] if urls else ""
 
     @property
     def title_en(self) -> str:
@@ -670,9 +681,10 @@ class Finding:
             d["title"] = self.title_en
             d["detail"] = self.why_en
             d["fix"] = self.fix_en
-            if self.source_url and self.source_url != self.source:
+            joined = " / ".join(self.source_urls)
+            if joined and joined != self.source:
                 d["source_ja"] = self.source
-                d["source"] = self.source_url
+                d["source"] = joined
             applies = self.applies_to.split("（")[0].strip()
             if applies != self.applies_to:
                 d["applies_to_ja"] = self.applies_to
