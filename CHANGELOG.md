@@ -10,6 +10,16 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Five cited source URLs that returned 404 now point at the live
+  official pages: Fluent Bit TCP output (`tcp-and-tls`),
+  `log_to_metrics` filter, kernel-logs (`kmsg`) input,
+  `metrics-selector` processor, and the Vector pipeline
+  components reference for the memory enrichment table
+  (V167/V169). Found by checking all 260 cited URLs on
+  2026-12-30; the remaining citations resolved (253 with 200,
+  plus two New Relic ingest endpoints that answer 401 without
+  credentials and are examples, not citations).
+
 - Fluent Bit findings that cited the manual homepage
   (`https://docs.fluentbit.io`) now cite the manual section
   page for the rule (buffering, tail input, scheduling and

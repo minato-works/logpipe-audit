@@ -10297,7 +10297,7 @@ RABBITMQ_CONFIRMS = "https://www.rabbitmq.com/docs/confirms"
 FLUENT_FILE_OUT = ("https://docs.fluentbit.io/manual/"
                    "pipeline/outputs/file")
 FLUENT_TCP_OUT = ("https://docs.fluentbit.io/manual/"
-                  "pipeline/outputs/tcp")
+                  "data-pipeline/outputs/tcp-and-tls")
 FLUENT_STACKDRIVER = ("https://docs.fluentbit.io/manual/"
                       "pipeline/outputs/stackdriver")
 FLUENT_MULTILINE = ("https://docs.fluentbit.io/manual/"
@@ -11334,9 +11334,9 @@ FLUENT_INPUTS = ("https://docs.fluentbit.io/manual/pipeline/"
 FLUENT_BLOB = ("https://docs.fluentbit.io/manual/data-pipeline/"
                "inputs/blob")
 FLUENT_LOG_TO_METRICS = ("https://docs.fluentbit.io/manual/"
-                         "pipeline/filters/log-to-metrics")
-FLUENT_KMSG = ("https://docs.fluentbit.io/manual/pipeline/"
-               "inputs/kernel-log")
+                         "data-pipeline/filters/log_to_metrics")
+FLUENT_KMSG = ("https://docs.fluentbit.io/manual/data-pipeline/"
+               "inputs/kernel-logs")
 FLUENT_HEAD = ("https://docs.fluentbit.io/manual/pipeline/"
                "inputs/head")
 
@@ -13305,7 +13305,7 @@ FLUENT_LOKI_1230 = ("https://docs.fluentbit.io/manual/"
 FLUENT_ES_1230 = ("https://docs.fluentbit.io/manual/"
                   "pipeline/outputs/elasticsearch")
 FLUENT_TCP_1230 = ("https://docs.fluentbit.io/manual/"
-                   "pipeline/outputs/tcp")
+                   "data-pipeline/outputs/tcp-and-tls")
 FLUENT_KINESIS = ("https://docs.fluentbit.io/manual/"
                   "pipeline/outputs/kinesis")
 FLUENT_S3_1230 = ("https://docs.fluentbit.io/manual/"
@@ -16199,7 +16199,7 @@ VECTOR_API_0030 = ("https://vector.dev/docs/reference/"
 VECTOR_SQS_0030 = ("https://vector.dev/docs/reference/"
                    "configuration/sources/aws_sqs/")
 VECTOR_ENRICH_0030 = ("https://vector.dev/docs/reference/"
-                      "configuration/enrichment-tables/memory/")
+                      "configuration/pipeline-components/")
 VECTOR_DD_0030 = ("https://vector.dev/docs/reference/"
                   "configuration/sources/datadog_agent/")
 
@@ -16376,7 +16376,7 @@ def _v164_v168_findings(comps) -> list[Finding]:
 OWN_MEASUREMENT_0230_V = ("自社実測（2026-12-26、Vector 0.64.0 "
                           "generate-schema／validate）")
 VECTOR_ENRICH_0230 = ("https://vector.dev/docs/reference/"
-                      "configuration/enrichment-tables/memory/")
+                      "configuration/pipeline-components/")
 
 
 def _v169_findings(comps) -> list[Finding]:
@@ -17435,7 +17435,7 @@ def _f260_findings(comps) -> list[Finding]:
 OWN_MEASUREMENT_0930 = ("自社実測（2026-12-26、Fluent Bit 5.2.2 "
                         "実バイナリ再現）")
 FLUENT_PROCESSORS_0930 = ("https://docs.fluentbit.io/manual/"
-                          "pipeline/processors/metrics_selector")
+                          "data-pipeline/processors/metrics-selector")
 
 
 def _f261_f263_findings(comps) -> list[Finding]:

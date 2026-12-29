@@ -15236,3 +15236,69 @@ class HelmSubchartNested20261229Test(unittest.TestCase):
             "        Name stdout\n"
             "        Match *\n"))
         self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+
+class TestSourceUrlsLive20261230(unittest.TestCase):
+    """Cited source URLs must not be the known-dead forms.
+
+    2026-12-30 link check of all 260 cited URLs found five 404s
+    (tcp output, log_to_metrics filter, kmsg input,
+    metrics_selector processor, Vector memory enrichment table);
+    each was repointed at the live official page. This pins the
+    dead fragments out of the module constants so a later edit
+    cannot silently reintroduce them. It does not fetch the
+    network: liveness is rechecked manually before releases.
+    """
+
+    DEAD = (
+        "manual/pipeline/outputs/tcp",
+        "filters/log-to-metrics",
+        "processors/metrics_selector",
+        "enrichment-tables/memory",
+    )
+    # Exact-match only: the dead kmsg URL is a prefix of the live
+    # kernel-logs URL, so a substring check would flag the fix.
+    DEAD_EXACT = (
+        "https://docs.fluentbit.io/manual/pipeline/inputs/kernel-log",
+    )
+    LIVE = (
+        "https://docs.fluentbit.io/manual/data-pipeline/outputs/tcp-and-tls",
+        "https://docs.fluentbit.io/manual/data-pipeline/filters/log_to_metrics",
+        "https://docs.fluentbit.io/manual/data-pipeline/inputs/kernel-logs",
+        "https://docs.fluentbit.io/manual/data-pipeline/processors/metrics-selector",
+        "https://vector.dev/docs/reference/configuration/pipeline-components/",
+    )
+
+    def _module_strings(self):
+        import importlib
+        mod = importlib.import_module(audit.__module__)
+        out = []
+
+        def scan(obj):
+            if isinstance(obj, str):
+                out.append(obj)
+            elif isinstance(obj, dict):
+                for k, v in obj.items():
+                    scan(k)
+                    scan(v)
+            elif isinstance(obj, (list, tuple, set)):
+                for v in obj:
+                    scan(v)
+
+        for name in dir(mod):
+            if not name.startswith("__"):
+                scan(getattr(mod, name))
+        return out
+
+    def test_no_known_dead_source_urls(self):
+        strings = self._module_strings()
+        for dead in self.DEAD:
+            hits = [s for s in strings if dead in s]
+            self.assertEqual(hits, [], f"dead source fragment {dead!r}: {hits[:2]}")
+        for dead in self.DEAD_EXACT:
+            self.assertNotIn(dead, strings)
+
+    def test_corrected_source_urls_present(self):
+        joined = "\n".join(self._module_strings())
+        for url in self.LIVE:
+            self.assertIn(url, joined)
