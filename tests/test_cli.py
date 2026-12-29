@@ -5,6 +5,7 @@ is what CI integration depends on, so it is pinned here separately
 from the rule tests in test_audit.py.
 """
 import contextlib
+import os
 import pathlib
 import io
 import subprocess
@@ -14,15 +15,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from logpipe_audit import __version__  # noqa: E402
-from logpipe_audit.cli import main  # noqa: E402
+from logpipe_audit.cli import _default_lang, main  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 
 
-def run_cli(argv):
+def run_cli(argv, env=None):
+    # Pin the locale so default-language output does not depend on
+    # the ambient environment (CI runners are en_US, the dev box
+    # may be ja_JP): Japanese unless a test passes its own env.
+    import unittest.mock as mock
+    if env is None:
+        env = {"LANG": "ja_JP.UTF-8"}
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    with mock.patch.dict(os.environ, env, clear=True), \
+            contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(err):
         try:
             code = main(argv)
         except SystemExit as e:  # argparse --help/--version/errors
@@ -255,7 +264,8 @@ class ActionLangInputTest(unittest.TestCase):
     def test_action_lang_input(self):
         action = (ROOT / "action.yml").read_text(encoding="utf-8")
         self.assertIn("  lang:\n", action)
-        self.assertIn("default: ja", action)
+        self.assertIn('default: ""', action)
+        self.assertIn("lang_args", action)
         self.assertIn("--lang", action)
         self.assertIn("inputs.lang", action)
 
@@ -1303,3 +1313,35 @@ class TestReferencedScriptFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultLangTest(unittest.TestCase):
+    """--lang omitted: locale env decides, explicit flag wins."""
+
+    def test_locale_matrix(self):
+        cases = [
+            ({"LANG": "ja_JP.UTF-8"}, "ja"),
+            ({"LANG": "en_US.UTF-8"}, "en"),
+            ({"LANG": "C.UTF-8"}, "en"),
+            ({"LANG": "de_DE.UTF-8"}, "en"),
+            ({}, "ja"),
+            ({"LC_ALL": "en_US.UTF-8", "LANG": "ja_JP.UTF-8"}, "en"),
+            ({"LC_ALL": "", "LANG": "ja_JP.UTF-8"}, "ja"),
+            ({"LANGUAGE": "ja:en"}, "ja"),
+        ]
+        for env, want in cases:
+            self.assertEqual(_default_lang(env), want, env)
+
+    def test_env_locale_drives_report_and_flag_overrides(self):
+        cfg = str(EXAMPLES / "vector-risky.toml")
+        code, out, _ = run_cli(["audit", cfg],
+                               env={"LANG": "en_US.UTF-8"})
+        self.assertEqual(code, 1)
+        self.assertIn("acknowledgements disabled", out)
+        code, out, _ = run_cli(["audit", "--lang", "ja", cfg],
+                               env={"LANG": "en_US.UTF-8"})
+        self.assertEqual(code, 1)
+        self.assertNotIn("acknowledgements disabled", out)
+        code, out, _ = run_cli(["audit", cfg], env={})
+        self.assertEqual(code, 1)
+        self.assertNotIn("acknowledgements disabled", out)

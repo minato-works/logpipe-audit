@@ -10,6 +10,17 @@ Fluent Bit 5.2.2 binaries.
 
 ### Changed
 
+- Report language now follows the locale environment when
+  `--lang` is omitted (LC_ALL / LC_MESSAGES / LANG /
+  LANGUAGE): a Japanese locale or no locale keeps Japanese,
+  any other locale (including `C.UTF-8` in CI containers)
+  gets English. The GitHub Action `lang` input likewise
+  defaults to the runner locale instead of fixed Japanese;
+  set `lang: ja` / `lang: en` to pin it. An explicit
+  `--lang` always wins.
+
+### Changed
+
 - README symptom sections (Japanese and English) now name
   representative rule IDs per symptom (e.g. V001/V002/F003/F004
   for logs missing after a restart), so a visitor arriving

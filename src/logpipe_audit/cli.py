@@ -50,6 +50,27 @@ from .suppress import (SuppressionError, apply_suppressions,
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
 
 
+def _default_lang(env=None) -> str:
+    """Report language when --lang is omitted.
+
+    Follows the POSIX locale environment (LC_ALL, then LC_MESSAGES,
+    then LANG, then LANGUAGE): a Japanese locale gets Japanese,
+    any other set locale (en_US, C.UTF-8 in CI containers, ...)
+    gets English, and no locale at all keeps the historical
+    Japanese default so existing Japanese users on locale-less
+    shells (e.g. Windows) see no change. An explicit --lang
+    always wins over this.
+    """
+    import os
+    env = os.environ if env is None else env
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        value = (env.get(key) or "").strip()
+        if value:
+            first = value.split(":")[0].lower()
+            return "ja" if first.startswith("ja") else "en"
+    return "ja"
+
+
 def _stdin_bytes(configs):
     # Read stdin once, only when "-" is named, so normal runs never
     # block on a terminal. Duplicate "-" is de-duplicated downstream.
@@ -111,8 +132,10 @@ def main(argv=None) -> int:
                    help="do not auto-detect .logpipe-audit.yaml")
     a.add_argument("--show-suppressed", action="store_true",
                    help="list suppressed findings with their reasons")
-    a.add_argument("--lang", choices=["ja", "en"], default="ja",
-                   help="report language (default: ja; en prints "
+    a.add_argument("--lang", choices=["ja", "en"], default=None,
+                   help="report language (default: from locale "
+                        "env; ja locale or unset = ja, "
+                        "otherwise en; en prints "
                         "the English rule title, component and "
                         "source URL, plus an English why/fix "
                         "for every rule)")
@@ -135,8 +158,9 @@ def main(argv=None) -> int:
     t.add_argument("--avg-event-bytes", type=float, default=None,
                    help="average event size in bytes "
                         "(with --events-per-sec)")
-    t.add_argument("--lang", choices=["ja", "en"], default="ja",
-                   help="report language (default: ja)")
+    t.add_argument("--lang", choices=["ja", "en"], default=None,
+                   help="report language (default: from "
+                        "locale env, as in audit)")
     r = sub.add_parser("rules",
                        help="list every rule ID with its title")
     r.add_argument("--lang", choices=["ja", "en"], default="en",
@@ -144,6 +168,8 @@ def main(argv=None) -> int:
                         "the English catalogue too, since "
                         "Japanese titles live in README.md)")
     args = p.parse_args(argv)
+    if getattr(args, "lang", None) is None:
+        args.lang = _default_lang()
 
     if args.cmd == "rules":
         from .catalog import RULE_TITLES_EN

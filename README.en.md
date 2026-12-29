@@ -88,7 +88,9 @@ uvx logpipe-audit audit --lang en path/to/fluent-bit.conf
 ```
 
 Sample output (`audit --lang en examples/vector-risky.toml`,
-excerpt; the default report language is Japanese):
+excerpt; without `--lang` the report language follows your
+locale environment — Japanese locale or unset = Japanese,
+otherwise English):
 
 ```text
 logpipe-audit audit: examples/vector-risky.toml (kind=vector)
