@@ -67,6 +67,14 @@ the failure shapes the rules cover:
 - A config that passes `vector validate` / `fluent-bit --dry-run`
   but loses logs during an outage.
 
+Near-miss field-name detection (e.g. `.levle`) works by comparing
+references against fields assigned upstream inside the audited config
+set. A field that only arrives in the input payload, with no assignment
+visible in the config, cannot be told apart from a correct name, so it
+is not flagged (to avoid false positives). To get near-miss checks,
+pass the whole config set including the remap / modify stage that
+assigns the field.
+
 ## Install
 
 ```sh
@@ -1361,6 +1369,10 @@ The finding text changes with the output and with `throttle`.
   whole config set together or suppress with a recorded reason.
 - A Fluent Bit config with no INPUT in the audited set still gets F003:
   `storage.type` cannot be confirmed to be `filesystem`.
+- Near-miss field-name checks (V188/V199 etc.) presuppose an upstream
+  assignment inside the audited set to compare against. Payload-only
+  fields with no visible assignment are not flagged (see "Symptoms
+  this checks for" above).
 - V006 (`ewma_alpha` out of range panics with exit code 0) and V007
   (`initial_concurrency=0` deadlock) were reproduced against the real
   Vector 0.64.0 binary. The V005 stall symptom did not reproduce in

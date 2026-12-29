@@ -8,6 +8,16 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+### Documentation
+
+- README (Japanese and English) now states up front, in the
+  symptom sections and known limitations, that near-miss
+  field-name detection compares against fields assigned
+  upstream inside the audited config set: a payload-only
+  field with no visible assignment is not flagged, so pass
+  the whole config set including the assigning remap /
+  modify stage to get those checks.
+
 ### Changed
 
 - Report language now follows the locale environment when
