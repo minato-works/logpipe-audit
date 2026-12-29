@@ -2382,26 +2382,30 @@ def _collector_extra_config(text):
 
 
 def _vector_custom_config(text):
-    """(child_keys, api_enabled) for top-level customConfig in
-    Vector chart values, or (None, None) when absent/empty.
+    """(child_keys, api_enabled) for customConfig in Vector
+    chart values (top-level, or nested under a parent chart's
+    `vector:` subchart key), or (None, None) when absent/empty.
     customConfig replaces the chart default config wholesale
     (official vectordotdev/helm-charts values: "if used all
     options need to be specified", checked 2026-12-28), so a
     partial map silently drops the default sources/sinks/api."""
     lines = text.splitlines()
     start = None
+    base = 0
     for i, line in enumerate(lines):
-        m = re.match(r"^customConfig\s*:\s*(.*)$", line)
+        m = re.match(r"^([ ]*)customConfig\s*:\s*(.*)$", line)
         if m:
-            if m.group(1).strip() in ("{}", "null", "~"):
+            if m.group(2).strip() in ("{}", "null", "~"):
                 return None, None
             start = i
+            base = len(m.group(1))
             break
     if start is None:
         return None, None
     block = []
     for line in lines[start + 1:]:
-        if line.strip() and not line.startswith((" ", "\t")):
+        if line.strip() and \
+                len(line) - len(line.lstrip(" ")) <= base:
             break
         block.append(line)
     child = [len(x) - len(x.lstrip(" "))
@@ -27202,8 +27206,8 @@ def _existing_configmap_dead_config(texts, lang: str = "ja"):
     findings = []
     for text in texts:
         m = re.search(
-            r"(?m)^existingConfigMap\s*:\s*['\"]?([^\s'\"#{]+)",
-            text)
+            r"(?m)^[ ]*existingConfigMap\s*:\s*"
+            r"['\"]?([^\s'\"#{]+)", text)
         if m and m.group(1) not in ("", "null", "~"):
             findings.append(_g002(
                 "existingConfigMap 指定で values 内の config は"
@@ -27229,18 +27233,30 @@ def _existing_configmap_dead_config(texts, lang: str = "ja"):
                 "existingConfigMap"))
             continue
         m = re.search(
-            r"(?m)^existingConfigMaps\s*:\s*\[([^\]]+)\]", text)
+            r"(?m)^[ ]*existingConfigMaps\s*:\s*"
+            r"\[([^\]]+)\]", text)
         names = []
         if m:
             names = [x.strip().strip("'\"")
                      for x in m.group(1).split(",") if x.strip()]
         else:
             m = re.search(
-                r"(?m)^existingConfigMaps\s*:\s*$\n"
+                r"(?m)^[ ]*existingConfigMaps\s*:\s*$\n"
                 r"((?:[ ]+-\s*\S+\s*$\n?)+)", text)
             if m:
                 names = re.findall(r"-\s*(\S+)", m.group(1))
         names = [n for n in names if "{{" not in n]
+        # Parent-chart pattern (official vectordotdev/helm-charts
+        # README, checked 2026-12-29): the parent writes
+        # global.vectorConfig into a ConfigMap and points the
+        # subchart's existingConfigMaps at it, so the effective
+        # config is in this file and already audited; with no
+        # dead customConfig beside it there is nothing to flag.
+        if (names and re.search(r"(?m)^[ ]+vectorConfig\s*:",
+                                text)
+                and not re.search(r"(?m)^[ ]*customConfig\s*:",
+                                  text)):
+            names = []
         if names:
             findings.append(_g002(
                 "existingConfigMaps 指定で customConfig は"
@@ -27396,7 +27412,7 @@ def _helm_dead_config(texts, lang: str = "ja"):
             re.search(r"(?m)^config\s*:\s*$", text)
             and re.search(r"(?m)^[ ]+pipeline\s*:\s*$", text))
         classic = bool(
-            re.search(r"(?m)^config\s*:\s*$", text)
+            re.search(r"(?m)^[ ]*config\s*:\s*$", text)
             and re.search(
                 r"(?m)^[ ]+(service|inputs|filters|outputs)"
                 r"\s*:\s*[|>]", text))
@@ -27615,7 +27631,7 @@ def _helm_dead_config(texts, lang: str = "ja"):
                 text) or re.search(
                 r"(?m)^[ ]+-\s*-c\s*$\n[ ]+-\s*['\"]?"
                 r"([^\s'\"]+)", text)
-            if ma and re.search(r"(?m)^args\s*:", text) \
+            if ma and re.search(r"(?m)^[ ]*args\s*:", text) \
                     and "{{" not in ma.group(1) and not \
                     ma.group(1).endswith("fluent-bit.conf"):
                 findings.append(_g002(
@@ -27677,9 +27693,9 @@ def _helm_dead_config(texts, lang: str = "ja"):
                             " 等の参照を追加するか、"
                             "extraFiles から削除する。",
                             "config.extraFiles." + name))
-        if re.search(r"(?m)^customConfig\s*:", text):
+        if re.search(r"(?m)^[ ]*customConfig\s*:", text):
             marg = re.search(
-                r"(?m)^args\s*:\s*(.*)$\n?"
+                r"(?m)^[ ]*args\s*:\s*(.*)$\n?"
                 r"((?:[ ]+-.*\n?)*)", text)
             if marg:
                 args_text = marg.group(1) + marg.group(2)
@@ -27718,7 +27734,7 @@ def _helm_dead_config(texts, lang: str = "ja"):
         # values audited clean (exit 0) before this check.
         # existingConfigMaps takes precedence and is already
         # reported as dead customConfig, so it is skipped here.
-        if not re.search(r"(?m)^existingConfigMaps\s*:\s*"
+        if not re.search(r"(?m)^[ ]*existingConfigMaps\s*:\s*"
                          r"(\[[^\]]+\]|$\n[ ]+-)", text):
             keys, api_enabled = _vector_custom_config(text)
             if keys:
@@ -27755,7 +27771,7 @@ def _helm_dead_config(texts, lang: str = "ja"):
                         "使う。",
                         "customConfig"))
                 probe = re.search(
-                    r"(?m)^(readinessProbe|livenessProbe|"
+                    r"(?m)^[ ]*(readinessProbe|livenessProbe|"
                     r"startupProbe)\s*:\s*$\n"
                     r"((?:[ ]+.*\n?)+)", text)
                 if probe and re.search(r"httpGet|grpc",

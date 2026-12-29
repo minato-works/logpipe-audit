@@ -17,6 +17,15 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Helm values checks for dead/partial `customConfig`, `args`
+  replacement, probe-without-API, and `existingConfigMap(s)`
+  now also match values nested under a `vector:` /
+  `fluent-bit:` subchart key (umbrella charts); previously a
+  nested dead `customConfig` audited clean. The official
+  parent-chart pattern (`global.vectorConfig` rendered into a
+  ConfigMap, referenced via `existingConfigMaps`) is not
+  flagged, since the effective config is in the same file.
+
 - English report text for 14 Fluent Bit rules (F073, F075,
   F077, F085, F086, F088, F090, F091, F092, F095, F098,
   F101, F102, F114) now matches the finding: an explicitly

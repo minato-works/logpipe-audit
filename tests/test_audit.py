@@ -15087,3 +15087,133 @@ class TestG002EnglishDetail20261229(unittest.TestCase):
         for f in findings:
             if not f.detail_en:
                 self.assertNotIn("detail_en", f.to_dict())
+
+
+class HelmSubchartNested20261229Test(unittest.TestCase):
+    """2026-12-29 corpus: umbrella-chart values nest the Vector /
+    Fluent Bit chart values under a subchart key (`vector:` /
+    `fluent-bit:`), and the official Vector chart README shows a
+    parent-managed ConfigMap pattern (global.vectorConfig +
+    existingConfigMaps). The dead-config / partial-customConfig /
+    probe guards only matched top-level keys, so nested dead
+    customConfig audited clean (exit 0) as if live."""
+
+    def _run(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "values.yaml"
+            p.write_text(text)
+            return audit_files([str(p)])
+
+    def _sev(self, findings, rule):
+        return [f.severity for f in findings if f.rule == rule]
+
+    @staticmethod
+    def _nest(key, text):
+        return key + ":\n" + "".join(
+            "  " + line + "\n" if line else "\n"
+            for line in text.splitlines())
+
+    VECTOR_FULL = (
+        "customConfig:\n"
+        "  data_dir: /vector-data-dir\n"
+        "  api:\n"
+        "    enabled: true\n"
+        "    address: 0.0.0.0:8686\n"
+        "  sources:\n"
+        "    in:\n"
+        "      type: stdin\n"
+        "  sinks:\n"
+        "    out:\n"
+        "      type: console\n"
+        "      inputs: [in]\n"
+        "      encoding:\n"
+        "        codec: json\n"
+        "      target: stdout\n")
+
+    def test_nested_vector_existing_dead_custom_g002(self):
+        _, findings = self._run(self._nest(
+            "vector",
+            "existingConfigMaps: [vector-config]\n"
+            "dataDir: /vector-data-dir\n" + self.VECTOR_FULL))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_nested_vector_args_replacement_g002(self):
+        _, findings = self._run(self._nest(
+            "vector",
+            'args: ["--config", "/etc/other/vector.yaml"]\n'
+            + self.VECTOR_FULL))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_nested_vector_partial_custom_g002(self):
+        _, findings = self._run(self._nest(
+            "vector",
+            "customConfig:\n"
+            "  sources:\n"
+            "    in:\n"
+            "      type: stdin\n"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_nested_vector_probe_without_api_g002(self):
+        text = self.VECTOR_FULL.replace(
+            "  api:\n    enabled: true\n"
+            "    address: 0.0.0.0:8686\n", "")
+        _, findings = self._run(self._nest(
+            "vector", text
+            + "readinessProbe:\n"
+              "  httpGet:\n"
+              "    path: /health\n"
+              "    port: 8686\n"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_nested_vector_complete_clean(self):
+        _, findings = self._run(
+            self._nest("vector", self.VECTOR_FULL))
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_global_vector_config_existing_clean(self):
+        config = self.VECTOR_FULL.split("customConfig:\n", 1)[1]
+        config = "".join(
+            line[2:] + "\n" if line.startswith("  ") else line
+            for line in config.splitlines())
+        _, findings = self._run(
+            "global:\n"
+            + self._nest("  vectorConfig", config).replace(
+                "  vectorConfig:\n", "  vectorConfig:\n", 1)
+            + "vector:\n"
+              "  existingConfigMaps: [vector-config]\n"
+              "  dataDir: /vector-data-dir\n")
+        self.assertEqual(self._sev(findings, "G002"), [])
+
+    def test_nested_fluent_bit_existing_g002(self):
+        _, findings = self._run(self._nest(
+            "fluent-bit",
+            "existingConfigMap: fluent-bit-config\n"
+            "config:\n"
+            "  inputs: |\n"
+            "    [INPUT]\n"
+            "        Name tail\n"
+            "        Path /var/log/app.log\n"
+            "        Tag app.*\n"
+            "  outputs: |\n"
+            "    [OUTPUT]\n"
+            "        Name stdout\n"
+            "        Match *\n"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
+
+    def test_nested_fluent_bit_args_switch_g002(self):
+        _, findings = self._run(self._nest(
+            "fluent-bit",
+            "args:\n"
+            "  - --config\n"
+            "  - /fluent-bit/etc/conf/fluent-bit.yaml\n"
+            "config:\n"
+            "  inputs: |\n"
+            "    [INPUT]\n"
+            "        Name tail\n"
+            "        Path /var/log/app.log\n"
+            "        Tag app.*\n"
+            "  outputs: |\n"
+            "    [OUTPUT]\n"
+            "        Name stdout\n"
+            "        Match *\n"))
+        self.assertEqual(self._sev(findings, "G002"), ["high"])
