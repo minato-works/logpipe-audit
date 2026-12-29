@@ -138,7 +138,7 @@ Duplicate keys are G002 (high), never silently merged: Vector TOML plain/dotted/
 GitHub Action:
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
 - uses: minato-works/logpipe-audit@v0.2.0
   with:
     paths: config/vector.yaml
@@ -198,7 +198,7 @@ descriptor; the descriptor itself pins the package version.
   ```yaml
   - run: logpipe-audit audit config/vector.yaml --sarif > logpipe-audit.sarif
     continue-on-error: true  # upload even when findings fail the step
-  - uses: github/codeql-action/upload-sarif@v3
+  - uses: github/codeql-action/upload-sarif@v4
     with: { sarif_file: logpipe-audit.sarif }
   ```
 - `--format errorformat` emits reviewdog / Vim errorformat lines

@@ -114,7 +114,7 @@ logpipe-audit tolerance <config> [<config> ...] --events-per-sec 1000 --avg-even
 GitHub Action:
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
 - uses: minato-works/logpipe-audit@v0.2.0
   with:
     paths: config/vector.yaml
@@ -167,7 +167,7 @@ URL は有効化済み descriptor を含むリリースタグが出るまで `ma
   ```yaml
   - run: logpipe-audit audit config/vector.yaml --sarif > logpipe-audit.sarif
     continue-on-error: true  # 指摘で落ちても SARIF は上げる
-  - uses: github/codeql-action/upload-sarif@v3
+  - uses: github/codeql-action/upload-sarif@v4
     with: { sarif_file: logpipe-audit.sarif }
   ```
 - `--format errorformat` で reviewdog / Vim errorformat 形式

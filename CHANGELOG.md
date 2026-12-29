@@ -10,6 +10,14 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- README GitHub Action examples now use Node 24 majors
+  (`actions/checkout@v7`, `github/codeql-action/upload-sarif@v4`)
+  instead of the Node 20 lines (`checkout@v4`, `upload-sarif@v3`),
+  so copying the example no longer triggers GitHub's Node 20
+  deprecation warning. Verified against the actions' official
+  changelogs on 2026-12-30 (checkout v5+ and codeql-action v4 run
+  on Node 24; v7 / v4 are the current majors).
+
 - Five cited source URLs that returned 404 now point at the live
   official pages: Fluent Bit TCP output (`tcp-and-tls`),
   `log_to_metrics` filter, kernel-logs (`kmsg`) input,
