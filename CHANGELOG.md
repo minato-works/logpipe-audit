@@ -10,6 +10,16 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- Fluent Bit findings that cited the manual homepage
+  (`https://docs.fluentbit.io`) now cite the manual section
+  page for the rule (buffering, tail input, scheduling and
+  retries, backpressure, router, and similar; 56 citations).
+  English output strips the parenthetical section name, so
+  those findings previously pointed at a page with no bearing
+  on the rule; Japanese output keeps the section name and now
+  links it directly. Each target page was verified to resolve
+  to the named section.
+
 - English output (`--lang en` text and JSON, SARIF help and
   properties) now lists every cited source URL instead of
   only the first. G002 cites both vendors' documentation, so

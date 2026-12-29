@@ -62,9 +62,22 @@ VECTOR_FILE_SOURCE = "https://vector.dev/docs/reference/configuration/sources/ku
 # 1-2s intervals (2026 benchmark, checked 2026-12-22).
 DISCOVERY_MEASUREMENT = "https://victoriametrics.com/blog/log-collectors-benchmark-2026/"
 FLUENT_5_2 = "https://fluentbit.io/announcements/v5.2.0/"
-# Fluent Bit's manual is served as a single-page app; the stable entry point
-# is cited rather than a guessed deep link. Section names are given in text.
-FLUENT_MANUAL = "https://docs.fluentbit.io"
+# Fluent Bit manual section pages (each verified 2026-12-29 to
+# resolve to the named section). Citing the manual homepage
+# instead left English output -- which strips the parenthetical
+# section name -- pointing at a page with no bearing on the rule.
+FLUENT_ROUTER_DOC = "https://docs.fluentbit.io/manual/data-pipeline/router"
+FLUENT_METRICS_INPUT_DOC = "https://docs.fluentbit.io/manual/data-pipeline/inputs/fluentbit-metrics"
+FLUENT_FILE_OUTPUT_DOC = "https://docs.fluentbit.io/manual/data-pipeline/outputs/file"
+FLUENT_BACKPRESSURE_DOC = "https://docs.fluentbit.io/manual/administration/backpressure"
+FLUENT_BUFFERING_DOC = "https://docs.fluentbit.io/manual/data-pipeline/buffering"
+FLUENT_TAIL_DOC = "https://docs.fluentbit.io/manual/data-pipeline/inputs/tail"
+FLUENT_COUNTER_DOC = "https://docs.fluentbit.io/manual/data-pipeline/outputs/counter"
+FLUENT_NULL_DOC = "https://docs.fluentbit.io/manual/data-pipeline/outputs/null"
+FLUENT_SCHEDULING_DOC = "https://docs.fluentbit.io/manual/administration/scheduling-and-retries"
+FLUENT_KUBERNETES_DOC = "https://docs.fluentbit.io/manual/data-pipeline/filters/kubernetes"
+FLUENT_SERVICE_DOC = "https://docs.fluentbit.io/manual/administration/configuring-fluent-bit/yaml/service-section"
+FLUENT_CONFIG_FILE_DOC = "https://docs.fluentbit.io/manual/administration/configuring-fluent-bit/classic-mode/configuration-file"
 # Blackhole: "Send observability events nowhere, which can be useful for
 # debugging purposes" (official components index, checked 2026-12-22).
 VECTOR_COMPONENTS = "https://vector.dev/components/"
@@ -2840,7 +2853,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "自動で追う）。意図的な断片単体監査なら理由を記録"
                 "して抑制する。意図的に捨てるなら null output で"
                 "明示する。",
-                FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_NODEST,
+                FLUENT_ROUTER_DOC + "（Router）／" + OWN_MEASUREMENT_NODEST,
                 FLUENT_APPLIES, inputs[0].label))
         return f
     rewrite_filters = [c for c in comps if c.kind == "filter"
@@ -2910,7 +2923,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "（5.2.2 実測: その形では配送される）。",
                 "streams_file も一緒に監査する（CLI でメイン設定の"
                 "パスを渡せば自動で追う）。",
-                FLUENT_MANUAL + "（Router）／" + FLUENT_STREAMS_0530
+                FLUENT_ROUTER_DOC + "（Router）／" + FLUENT_STREAMS_0530
                 + "／" + OWN_MEASUREMENT_0630,
                 FLUENT_APPLIES, c.label))
             continue
@@ -2929,7 +2942,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "データはルーティング時に削除される（公式）。",
                 "展開後の Match がこの Tag を拾うか確認する。拾わないなら "
                 "Match を直すか、意図的破棄なら null output で明示する。",
-                FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_ROUTING,
+                FLUENT_ROUTER_DOC + "（Router）／" + OWN_MEASUREMENT_ROUTING,
                 FLUENT_APPLIES, c.label))
         elif internal_input:
             f.append(Finding(
@@ -2938,7 +2951,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "ない。内部メトリクスの欠落はログ損失と同列ではないため "
                 "info とした。メトリクスを収集する設計なら Match を合わせる。",
                 "意図的なら対応不要。収集するなら Match を合わせた OUTPUT を置く。",
-                FLUENT_MANUAL + "（Fluent Bit Metrics input）",
+                FLUENT_METRICS_INPUT_DOC + "（Fluent Bit Metrics input）",
                 FLUENT_APPLIES, c.label))
         else:
             f.append(Finding(
@@ -2953,7 +2966,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "なら Match を合わせた null output で明示する。別ファイルの"
                 "OUTPUT で拾っているなら、そのファイルも一緒に監査する"
                 "（@INCLUDE は自動で追う）。",
-                FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_ROUTING,
+                FLUENT_ROUTER_DOC + "（Router）／" + OWN_MEASUREMENT_ROUTING,
                 FLUENT_APPLIES, c.label))
     # F068: rewrite_tag re-emits under a new tag; F011 is suppressed
     # whenever a rewrite_tag may retag an input, so a new tag with no
@@ -2998,7 +3011,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                    else "原本は残るが再発行された複製は消える。"),
                 "展開後の新タグ例で Match を確認する。受け口が"
                 "なければ Match を合わせた OUTPUT を追加する。",
-                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
+                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_ROUTER_DOC
                 + "（Router）／" + OWN_MEASUREMENT_0330,
                 FLUENT_APPLIES, flt.label))
             continue
@@ -3046,7 +3059,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "実効値次第では一致しうるため info とした。"
                 "一致しないタグのデータは削除される（公式）。",
                 "展開後の Match が新タグを拾うか確認する。",
-                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
+                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_ROUTER_DOC
                 + "（Router）／" + OWN_MEASUREMENT_0330,
                 FLUENT_APPLIES, flt.label))
         else:
@@ -3069,7 +3082,7 @@ def _audit_fluent_routing(comps) -> list[Finding]:
                 "追加するか、Rule の新タグを既存 Match に合わせる。"
                 "別ファイルの OUTPUT で拾っているなら、その"
                 "ファイルも一緒に監査する（@INCLUDE は自動で追う）。",
-                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_MANUAL
+                FLUENT_REWRITE_TAG + "（Rule）／" + FLUENT_ROUTER_DOC
                 + "（Router）／" + OWN_MEASUREMENT_0330,
                 FLUENT_APPLIES, flt.label))
     f.extend(_f257_findings(comps, streams, outputs))
@@ -8996,7 +9009,7 @@ def _f110_f113_findings(comps) -> list[Finding]:
                     "上流パーサの生成キーと一致させる。"
                     "全フィールドが要るなら format json 等に"
                     "戻す。",
-                    FLUENT_MANUAL + "（File output: format "
+                    FLUENT_FILE_OUTPUT_DOC + "（File output: format "
                     "template）／" + OWN_MEASUREMENT_0030,
                     FLUENT_APPLIES, c.label))
         if name in ("kinesis_streams", "kinesis_firehose"):
@@ -17052,7 +17065,7 @@ def _f257_findings(comps, streams, outputs) -> list[Finding]:
                 "一致しうるため info とした。一致しないタグの"
                 "データはルーティング時に削除される（公式）。",
                 "展開後の Match がこのタグを拾うか確認する。",
-                FLUENT_STREAMS_0530 + "／" + FLUENT_MANUAL
+                FLUENT_STREAMS_0530 + "／" + FLUENT_ROUTER_DOC
                 + "（Router）／" + OWN_MEASUREMENT_0630,
                 FLUENT_APPLIES, st["label"]))
             continue
@@ -17080,7 +17093,7 @@ def _f257_findings(comps, streams, outputs) -> list[Finding]:
             "追加するか、WITH (tag='...') を既存 Match に"
             "合わせる。別ファイルの OUTPUT で拾っているなら、"
             "そのファイルも一緒に監査する。",
-            FLUENT_STREAMS_0530 + "／" + FLUENT_MANUAL
+            FLUENT_STREAMS_0530 + "／" + FLUENT_ROUTER_DOC
             + "（Router）／" + OWN_MEASUREMENT_0630,
             FLUENT_APPLIES, st["label"]))
     return f
@@ -17271,7 +17284,7 @@ def _f258_f259_findings(comps) -> list[Finding]:
             "送信側リトライ）が障害想定時間に足りるか"
             "確認して記録する。paused ログ／メトリクス監視も。",
             FLUENT_RETRIES_0730 + "（Retry_Limit）／"
-            + FLUENT_MANUAL + "（Backpressure）／"
+            + FLUENT_BACKPRESSURE_DOC + "（Backpressure）／"
             + OWN_MEASUREMENT_0730,
             FLUENT_APPLIES, c.label))
     return f
@@ -17579,7 +17592,7 @@ def _f261_f263_findings(comps) -> list[Finding]:
                 "する。最新優先の破棄が意図的なら Retry_Limit "
                 "無制限を外して設計を明示し、リングサイズを"
                 "障害想定時間×流量から逆算する。",
-                FLUENT_MANUAL + "（Buffering and storage）／"
+                FLUENT_BUFFERING_DOC + "（Buffering and storage）／"
                 + FLUENT_RETRIES_0730 + "（Retry_Limit）／"
                 + OWN_MEASUREMENT_0930,
                 FLUENT_APPLIES, c.label))
@@ -23149,7 +23162,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             f.append(Finding("F006", "medium", "storage.type = memrb（最古チャンク破棄）",
                              "memrb は固定サイズのメモリリングバッファで、満杯になると入力を pause する代わりに最古のチャンクを捨てて読み続ける（公式 Buffering and storage、設計仕様）。明示的な破棄ポリシーだが、2026-12-26 実測では破棄が起きても /api/v1/metrics と Prometheus 形式のどちらにも memrb_dropped 系は現れず、output の dropped_records も 0 のままだった。監視で気づく前提にしないこと。",
                              "最新データ優先の意図的設計か確認し、破棄メトリクスを監視する。許容しないなら storage.type filesystem ＋ storage.path にする。",
-                             FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+                             FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES, c.label))
         elif storage != "filesystem":
             storage_placeholder = _is_placeholder(
                 c.get("storage.type") or inherit_storage)
@@ -23159,13 +23172,13 @@ def _audit_fluent_components(comps) -> list[Finding]:
                              + ("ただし値はプレースホルダで実効値は不明なため info とした。展開後の値が filesystem か確認すること。"
                                 if storage_placeholder else ""),
                              "storage.type filesystem ＋ storage.path を設定する。",
-                             FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+                             FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES, c.label))
         if ("mem_buf_limit" not in c.props
                 and storage not in ("filesystem", "memrb")):
             f.append(Finding("F002", "medium", "Mem_Buf_Limit 未設定",
                              "Mem_Buf_Limit は既定で無効。入力側の上限がないとメモリ膨張し、上限を設定した場合は到達時に入力が一時停止して、ローテーションで未読分が消えうる。",
                              "Mem_Buf_Limit を明示し、入力停止（paused ログ）を監視する。filesystem バッファ時は Mem_Buf_Limit は効かない点に注意。",
-                             FLUENT_MANUAL + "（Backpressure）", FLUENT_APPLIES, c.label))
+                             FLUENT_BACKPRESSURE_DOC + "（Backpressure）", FLUENT_APPLIES, c.label))
         if (c.get("name") or "").lower() == "tail" and not (
                 "db" in c.props or c.has_suffix("db.sync") or "db.sync" in c.props):
             # Measured 5.2.2: without DB the restart position is decided
@@ -23185,7 +23198,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "DB ファイルを指定してオフセットを永続化する（置き場所は"
                     "再起動後も残るボリューム）。重複を許容する設計なら"
                     "下流の dedup を確認する。",
-                    FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                    FLUENT_TAIL_DOC + "（Tail input: DB / Read_From_Head）／"
                     + OWN_MEASUREMENT_TAIL_DB,
                     FLUENT_APPLIES, c.label))
             elif _is_placeholder(c.get("read_from_head")):
@@ -23195,7 +23208,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "無効なら再起動時に末尾から再開し停止中の行が消え、"
                     "有効なら先頭から読み直して重複する（5.2.2 実測）。",
                     "DB ファイルを指定してオフセットを永続化する。",
-                    FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                    FLUENT_TAIL_DOC + "（Tail input: DB / Read_From_Head）／"
                     + OWN_MEASUREMENT_TAIL_DB,
                     FLUENT_APPLIES, c.label))
             else:
@@ -23211,7 +23224,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "DB ファイルを指定してオフセットを永続化する（置き場所は"
                     "再起動後も残るボリューム。揮発領域の DB は実質同じ"
                     "損失になる）。",
-                    FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                    FLUENT_TAIL_DOC + "（Tail input: DB / Read_From_Head）／"
                     + OWN_MEASUREMENT_TAIL_DB,
                     FLUENT_APPLIES, c.label))
         if storage == "filesystem" and "mem_buf_limit" in c.props:
@@ -23231,7 +23244,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "storage.pause_on_chunks_overlimit を検討する"
                 "（pause 中のローテーション損失とトレードオフ）。"
                 "ディスク上限は storage.total_limit_size で明示する。",
-                FLUENT_MANUAL + "（Backpressure / Buffering and storage）",
+                FLUENT_BACKPRESSURE_DOC + "（Backpressure / Buffering and storage）",
                 FLUENT_APPLIES, c.label))
         if (c.get("name") or "").lower() == "tail":
             # F023: Ignore_Older judges by mtime. A value shorter than a
@@ -23261,7 +23274,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "想定する最大停止時間より長くする（FD 削減が目的でも "
                     "1d 等の長い値で足りることが多い）。"
                     "ignore_active_older_files の併用は特に慎重に。",
-                    FLUENT_MANUAL + "（Tail input: Ignore_Older）／"
+                    FLUENT_TAIL_DOC + "（Tail input: Ignore_Older）／"
                     "https://github.com/fluent/fluent-bit/issues/11406",
                     FLUENT_APPLIES, c.label))
             # F024: pause_on_chunks_overlimit is a per-INPUT setting
@@ -23284,7 +23297,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "ディスク有界化とのトレードオフ提示として info とした。",
                     "pause 中のローテーション保持期間と、宛先障害の想定"
                     "時間を見比べて選ぶ。pause ログの監視も確認する。",
-                    FLUENT_MANUAL + "（Buffering and storage / Backpressure）",
+                    FLUENT_BUFFERING_DOC + "（Buffering and storage / Backpressure）",
                     FLUENT_APPLIES, c.label))
             paths = " ".join(str(v) for v in c.props.values())
             if "/var/log/containers" in paths:
@@ -23301,7 +23314,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         "エラーなく失われ、1〜2秒に下げると全量配送された。",
                         "Refresh_Interval を 1〜2 秒程度に下げる。CPU 負荷との"
                         "トレードオフは実測で確認する。",
-                        FLUENT_MANUAL + "（Tail input: Refresh_Interval）／"
+                        FLUENT_TAIL_DOC + "（Tail input: Refresh_Interval）／"
                         + DISCOVERY_MEASUREMENT,
                         FLUENT_APPLIES, c.label))
             if _truthy(c.get("truncate_long_lines") or ""):
@@ -23337,7 +23350,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "切り捨てが意図的なら理由を記録して抑制する。"
                     "長行自体を捨てる方が安全なら Skip_Long_Lines "
                     "のみにする（F009）。",
-                    FLUENT_MANUAL + "（Tail input: truncate_long_lines / "
+                    FLUENT_TAIL_DOC + "（Tail input: truncate_long_lines / "
                     "Buffer_Max_Size）／" + OWN_MEASUREMENT_0730,
                     FLUENT_APPLIES, c.label))
             elif not _truthy(c.get("skip_long_lines") or ""):
@@ -23358,7 +23371,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                         "Skip_Long_Lines On にして長行だけを破棄する形にし、"
                         "Buffer_Max_Size も想定最大行長に合わせて上げる"
                         "（On でも長行自体は破棄される点は F009 参照）。",
-                        FLUENT_MANUAL + "（Tail input: Skip_Long_Lines / "
+                        FLUENT_TAIL_DOC + "（Tail input: Skip_Long_Lines / "
                         "Buffer_Max_Size）／" + OWN_MEASUREMENT_TAIL_LONG,
                         FLUENT_APPLIES, c.label))
         if _truthy(c.get("skip_long_lines") or "") and not _truthy(
@@ -23367,7 +23380,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             f.append(Finding("F009", "low", "Skip_Long_Lines が有効",
                              "Buffer_Chunk_Size を超える行は読み飛ばされて破棄される。長いスタックトレースや1行JSONが無言で消える。",
                              "意図した破棄か確認。必要なら Buffer_Chunk_Size / Buffer_Max_Size を上げる。",
-                             FLUENT_MANUAL + "（Tail input）", FLUENT_APPLIES, c.label))
+                             FLUENT_TAIL_DOC + "（Tail input）", FLUENT_APPLIES, c.label))
 
     if not inputs and not (
             any(c.kind in ("parser", "multiline_parser") for c in comps)
@@ -23379,13 +23392,13 @@ def _audit_fluent_components(comps) -> list[Finding]:
         f.append(Finding("F003", "high", "storage.type = memory",
                          "このファイルに INPUT が無く、storage.type が filesystem であることを確認できない（既定はmemory）。@INCLUDE 先にある場合はそのファイルも監査すること。",
                          "storage.type filesystem ＋ storage.path を設定する。",
-                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+                         FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES))
 
     if any_filesystem and not (service and service.get("storage.path")):
         f.append(Finding("F007", "high", "filesystem バッファに storage.path がない",
                          "storage.type filesystem には SERVICE 側の storage.path が必須。無いとディスクにバッファできず、永続化したつもりでメモリ保持になる。",
                          "[SERVICE]（service）に storage.path を設定し、再起動後も残るボリュームに置く。",
-                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES,
+                         FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES,
                          "SERVICE"))
 
     # F014: several tail inputs sharing one DB file. Official docs say
@@ -23409,7 +23422,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "通過し通常配送もされたが、再起動時に片側の停止中行だけが"
             "配送されなかった（offset の競合）。",
             "tail 入力ごとに別々の DB ファイルを指定する。",
-            FLUENT_MANUAL + "（Tail input: DB）／"
+            FLUENT_TAIL_DOC + "（Tail input: DB）／"
             + OWN_MEASUREMENT_TAIL_DB,
             FLUENT_APPLIES, users[0].label))
 
@@ -23428,7 +23441,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "storage.total_limit_size。",
                 "Mem_Buf_Limit を OUTPUT から外し、必要なら入力側へ移す。"
                 "出力の総量上限は storage.total_limit_size で指定する。",
-                FLUENT_MANUAL + "（Buffering and storage）／"
+                FLUENT_BUFFERING_DOC + "（Buffering and storage）／"
                 + OWN_MEASUREMENT_TAIL_DB,
                 FLUENT_APPLIES, c.label))
         if out_name in ("counter", "flowcounter"):
@@ -23446,7 +23459,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "出力と併設されているなら対応不要。",
                 "意図した計数なら対応不要。本番経路なら実 output "
                 "を併設／差し替える。",
-                FLUENT_MANUAL + "（Counter output）／"
+                FLUENT_COUNTER_DOC + "（Counter output）／"
                 + OWN_MEASUREMENT_0030,
                 FLUENT_APPLIES, c.label))
             continue
@@ -23457,7 +23470,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             f.append(Finding("F010", "info", "null output（意図的破棄）",
                              "null 出力はイベントを捨てるためのプラグイン。リトライのルールは適用しない。本番設定に残っていないかだけ確認する。",
                              "意図した破棄なら対応不要。本番経路なら実 output に差し替える。",
-                             FLUENT_MANUAL + "（NULL output）", FLUENT_APPLIES, c.label))
+                             FLUENT_NULL_DOC + "（NULL output）", FLUENT_APPLIES, c.label))
             continue
         if out_name == "forward":
             retain = c.get("retain_metadata_in_forward_mode")
@@ -23680,12 +23693,12 @@ def _audit_fluent_components(comps) -> list[Finding]:
                              + ("ただし出力プラグイン名がプレースホルダで実効型が不明なため info とした。展開後の型を確認すること。"
                                 if name_placeholder else ""),
                              "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",
-                             FLUENT_MANUAL + "（Scheduling and retries）", FLUENT_APPLIES, c.label))
+                             FLUENT_SCHEDULING_DOC + "（Scheduling and retries）", FLUENT_APPLIES, c.label))
         if unlimited and any_filesystem and "storage.total_limit_size" not in c.props:
             f.append(Finding("F008", "medium", "無制限リトライ＋filesystem で総量上限がない",
                              "Retry_Limit 無制限では送信先障害中チャンクが溜まり続ける。storage.total_limit_size が無いとディスクを食い潰し、設定した場合は上限超過で最古チャンクが破棄される。",
                              "storage.total_limit_size をディスク容量から逆算して明示し、破棄とディスク残量を監視する。",
-                             FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES, c.label))
+                             FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES, c.label))
         total_limit = c.get("storage.total_limit_size")
         if total_limit is not None:
             # Candidate 6 (verified 2026-12-22 against official docs):
@@ -23712,7 +23725,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "実効値不明。上限到達時は最古チャンクが破棄される"
                     "明示的破棄ポリシーである点だけ確認すること。",
                     "展開後の値が流量×想定障害時間に見合うか確認する。",
-                    FLUENT_MANUAL + "（Buffering and storage）",
+                    FLUENT_BUFFERING_DOC + "（Buffering and storage）",
                     FLUENT_APPLIES, c.label))
             elif size is not None and size <= 4 * 1024**2:
                 f.append(Finding(
@@ -23724,7 +23737,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "流量次第では実質常時破棄になる。",
                     "流量×想定障害時間から上限を逆算し直す。破棄を"
                     "許容する設計ならその旨を明記する。",
-                    FLUENT_MANUAL + "（Buffering and storage）",
+                    FLUENT_BUFFERING_DOC + "（Buffering and storage）",
                     FLUENT_APPLIES, c.label))
             else:
                 f.append(Finding(
@@ -23738,7 +23751,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "（fluent-bit#7887、現行版での現況は未確認）。",
                     "意図した破棄ポリシーか確認し、上限到達と破棄を"
                     "監視する。流量×想定障害時間と見合うか定期的に見直す。",
-                    FLUENT_MANUAL + "（Buffering and storage）／"
+                    FLUENT_BUFFERING_DOC + "（Buffering and storage）／"
                     "https://github.com/fluent/fluent-bit/issues/7887",
                     FLUENT_APPLIES, c.label))
         if (c.get("name") or "").lower() in ("http", "opentelemetry", "es",
@@ -24975,7 +24988,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "できない。永続化したつもりで実効しない形。",
                     "[SERVICE] に storage.path を設定し、再起動後も残る"
                     "ボリュームに置く。",
-                    source + "（emitter_storage.type）／" + FLUENT_MANUAL
+                    source + "（emitter_storage.type）／" + FLUENT_BUFFERING_DOC
                     + "（Buffering and storage）", FLUENT_APPLIES, c.label))
         elif emitter in ("", "memory"):
             limit = c.get("emitter_mem_buf_limit") or "10M（既定）"
@@ -25058,7 +25071,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "grep を kubernetes フィルタより前に置くか、"
                     "Keep_Log On にするか、マージ後のフィールド名で"
                     "参照する。",
-                    FLUENT_MANUAL + "（Grep / Kubernetes filter、"
+                    FLUENT_KUBERNETES_DOC + "（Grep / Kubernetes filter、"
                     "Merge_Log / Keep_Log）／" + OWN_MEASUREMENT_DISCARD,
                     FLUENT_APPLIES, c.label))
 
@@ -25189,7 +25202,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "Grace を送信先の応答・リトライ時間とオーケスト"
                 "レータの終了猶予（terminationGracePeriod 等）に"
                 "合わせて十分大きくする（AWS は30秒推奨）。",
-                FLUENT_MANUAL + "（Service: Grace）／"
+                FLUENT_SERVICE_DOC + "（Service: Grace）／"
                 "https://github.com/fluent/fluent-bit/issues/13157／"
                 + OWN_MEASUREMENT_RETRY_GRACE,
                 FLUENT_APPLIES, "SERVICE"))
@@ -25233,7 +25246,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "オーケストレータの終了猶予（terminationGracePeriod 等）も"
             "合わせて延ばす。同一ボリューム再開が保証されるなら、"
             "理由を記録して抑制してよい。",
-            FLUENT_MANUAL + "（Service: storage.backlog.flush_on_shutdown）／"
+            FLUENT_SERVICE_DOC + "（Service: storage.backlog.flush_on_shutdown）／"
             "https://github.com/fluent/fluent-bit-docs/issues/2350／"
             + OWN_MEASUREMENT_BACKLOG,
             FLUENT_APPLIES, "SERVICE"))
@@ -25257,7 +25270,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
             "優先される場合は実効値が異なる。",
             "info 以上に戻すか、pause・破棄をメトリクス"
             "（fluentbit_metrics 等）で監視していることを確認する。",
-            FLUENT_MANUAL + "（Service: Log_Level）",
+            FLUENT_SERVICE_DOC + "（Service: Log_Level）",
             FLUENT_APPLIES, "SERVICE"))
 
     # F020: scheduler.cap left large (default 2000s) while some output
@@ -25292,7 +25305,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                 "の出力（" + ", ".join(retry_heavy) + "）ではリトライ待ちが"
                 "上限まで伸び、送信先復旧後も再送が遅れうる。",
                 "展開後の値を確認し、復旧後の許容遅延から逆算する。",
-                FLUENT_MANUAL + "（Scheduling and retries: scheduler.cap）",
+                FLUENT_SCHEDULING_DOC + "（Scheduling and retries: scheduler.cap）",
                 FLUENT_APPLIES, "SERVICE"))
         else:
             cap = _to_float(cap_raw)
@@ -25318,7 +25331,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "（AWS の FireLens ガイドは cap 60 を推奨）。短くする"
                     "ほど復旧直後の宛先負荷・リトライ集中が増える点と"
                     "トレードオフ。",
-                    FLUENT_MANUAL + "（Scheduling and retries: "
+                    FLUENT_SCHEDULING_DOC + "（Scheduling and retries: "
                     "scheduler.base / scheduler.cap）／"
                     "https://docs.aws.amazon.com/AmazonECS/latest/"
                     "developerguide/firelens-docker-buffer-limit.html",
@@ -25403,7 +25416,7 @@ def _audit_fluent_components(comps) -> list[Finding]:
                     "max_chunks_up が足りるか見積もる。増やす場合は"
                     "メモリ増と交換になる。宛先ごとに分離したい場合は "
                     "Fluent Bit インスタンス分割を検討する。",
-                    FLUENT_MANUAL + "（Backpressure / Buffering and "
+                    FLUENT_BACKPRESSURE_DOC + "（Backpressure / Buffering and "
                     "storage）／https://github.com/fluent/fluent-bit/"
                     "issues/11370",
                     FLUENT_APPLIES, "SERVICE"))
@@ -25775,7 +25788,7 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
             "OUTPUT を含む設定全体を一緒に監査する（@INCLUDE は"
             "自動で追う）。意図的な断片単体監査なら理由を記録して"
             "抑制する。",
-            FLUENT_MANUAL + "（Router）／" + OWN_MEASUREMENT_NODEST,
+            FLUENT_ROUTER_DOC + "（Router）／" + OWN_MEASUREMENT_NODEST,
             FLUENT_APPLIES))
     filesystem = _has(text, r"storage\.type\s+filesystem|storage\.type\s*[:=]\s*\"?filesystem")
     memrb = _has(text, r"storage\.type\s+memrb|storage\.type\s*[:=]\s*\"?memrb")
@@ -25786,33 +25799,33 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
         f.append(Finding("F001", "high", "Retry_Limit が小さい",
                          "Retry_Limit既定は1で、未設定でも1回再試行して破棄される。送信先の短い障害でも失われる。",
                          "Retry_Limit を十分大きく（または False / no_limits = 無制限＋バッファ設計）する。",
-                         FLUENT_MANUAL + "（Scheduling and retries）", FLUENT_APPLIES))
+                         FLUENT_SCHEDULING_DOC + "（Scheduling and retries）", FLUENT_APPLIES))
     if (not _has(text, r"mem_buf_limit") and not filesystem
             and not memrb):
         f.append(Finding("F002", "medium", "Mem_Buf_Limit 未設定",
                          "Mem_Buf_Limit は既定で無効。入力側の上限がないとメモリ膨張し、上限を設定した場合は到達時に入力が一時停止して、ローテーションで未読分が消えうる。",
                          "Mem_Buf_Limit を明示し、入力停止（paused ログ）を監視する。filesystem バッファ時は Mem_Buf_Limit は効かない点に注意。",
-                         FLUENT_MANUAL + "（Backpressure）", FLUENT_APPLIES))
+                         FLUENT_BACKPRESSURE_DOC + "（Backpressure）", FLUENT_APPLIES))
     if memrb:
         f.append(Finding("F006", "high", "storage.type = memrb（最古チャンク破棄）",
                          "memrb は固定サイズのメモリリングバッファで、満杯になると最古のチャンクを捨てて読み続ける。入力停止ではなく無言の破棄になる。",
                          "損失を許容する設計か確認。許容しないなら storage.type filesystem ＋ storage.path にする。",
-                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+                         FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES))
     elif not filesystem:
         f.append(Finding("F003", "high", "storage.type = memory",
                          "storage.type既定はmemoryで、未設定でもメモリ保持になる。SIGKILL/再起動で滞留分が消える。",
                          "storage.type filesystem ＋ storage.path を設定する。",
-                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+                         FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES))
     if filesystem and not _has(text, r"storage\.path"):
         f.append(Finding("F007", "high", "filesystem バッファに storage.path がない",
                          "storage.type filesystem には SERVICE 側の storage.path が必須。無いとディスクにバッファできず、永続化したつもりでメモリ保持になる。",
                          "[SERVICE]（service）に storage.path を設定し、再起動後も残るボリュームに置く。",
-                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+                         FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES))
     if filesystem and unlimited_retry and not _has(text, r"storage\.total_limit_size"):
         f.append(Finding("F008", "medium", "無制限リトライ＋filesystem で総量上限がない",
                          "Retry_Limit 無制限では送信先障害中チャンクが溜まり続ける。storage.total_limit_size が無いとディスクを食い潰し、設定した場合は上限超過で最古チャンクが破棄される。",
                          "storage.total_limit_size をディスク容量から逆算して明示し、破棄とディスク残量を監視する。",
-                         FLUENT_MANUAL + "（Buffering and storage）", FLUENT_APPLIES))
+                         FLUENT_BUFFERING_DOC + "（Buffering and storage）", FLUENT_APPLIES))
     if _has(text, r"\[INPUT\]|name\s+tail|name\s*[:=]\s*\"?tail") and not _has(text, r"\bDB\b|db\s*[:=]"):
         if _has(text, r"read_from_head\s*[:=\s]\s*\"?([Oo]n|true|yes)"):
             f.append(Finding(
@@ -25822,7 +25835,7 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
                 "有効では再起動のたびに各ファイルを先頭から読み直す"
                 "（5.2.2 実測）。停止中の行は拾えるが重複する。",
                 "DB ファイルを指定してオフセットを永続化する。",
-                FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                FLUENT_TAIL_DOC + "（Tail input: DB / Read_From_Head）／"
                 + OWN_MEASUREMENT_TAIL_DB, FLUENT_APPLIES))
         else:
             f.append(Finding(
@@ -25834,13 +25847,13 @@ def _audit_fluent_whole(text: str) -> list[Finding]:
                 "（5.2.2 実測）。",
                 "DB ファイルを指定してオフセットを永続化する（置き場所は"
                 "再起動後も残るボリューム）。",
-                FLUENT_MANUAL + "（Tail input: DB / Read_From_Head）／"
+                FLUENT_TAIL_DOC + "（Tail input: DB / Read_From_Head）／"
                 + OWN_MEASUREMENT_TAIL_DB, FLUENT_APPLIES))
     if _has(text, r"Skip_Long_Lines\s*[:=\s]\s*\"?(On|true)\"?\b"):
         f.append(Finding("F009", "low", "Skip_Long_Lines が有効",
                          "Buffer_Chunk_Size を超える行は読み飛ばされて破棄される。長いスタックトレースや1行JSONが無言で消える。",
                          "意図した破棄か確認。必要なら Buffer_Chunk_Size / Buffer_Max_Size を上げる。",
-                         FLUENT_MANUAL + "（Tail input）", FLUENT_APPLIES))
+                         FLUENT_TAIL_DOC + "（Tail input）", FLUENT_APPLIES))
     if _has(text, r"Name\s+(http|opentelemetry|es|elasticsearch|opensearch)\b"
             r"|name\s*[:=]\s*\"?(http|opentelemetry|es|elasticsearch|opensearch)\b"):
         f.append(_f005_finding(_has(text, r"(?im)^\s*throttle\s*[:=\s]\s*\"?(On|true|yes)\"?\s*$")))
@@ -26115,7 +26128,7 @@ _MAX_FILE_BYTES = 2 * 1024**2
 def _g002(title: str, detail: str, fix: str, component: str = "",
           detail_en: str = "") -> Finding:
     return Finding("G002", "high", title, detail, fix,
-                   FLUENT_MANUAL + "（Config include file / Includes）／"
+                   FLUENT_CONFIG_FILE_DOC + "（Config include file / Includes）／"
                    "https://vector.dev/docs/reference/configuration/"
                    "（Multiple files）",
                    "Fluent Bit <=5.2 / Vector <=0.64"

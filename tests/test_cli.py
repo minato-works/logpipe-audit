@@ -1174,7 +1174,16 @@ class TestEnglishCatalog(unittest.TestCase):
              "--no-config", "--lang", "en"])
         self.assertEqual(code, 1)
         self.assertIn("fix: Set storage.type filesystem", out)
-        self.assertIn("source: https://docs.fluentbit.io", out)
+        # Sources link the manual section page, not the homepage:
+        # English output strips the parenthetical section name,
+        # so a homepage citation carried no bearing on the rule.
+        self.assertIn(
+            "source: https://docs.fluentbit.io/manual/"
+            "data-pipeline/buffering", out)
+        self.assertIn(
+            "source: https://docs.fluentbit.io/manual/"
+            "data-pipeline/inputs/tail", out)
+        self.assertNotIn("source: https://docs.fluentbit.io\n", out)
         # No Japanese notes may leak into the English report.
         self.assertTrue(all(ord(c) < 0x3000 for c in out), out)
 
@@ -1188,9 +1197,11 @@ class TestEnglishCatalog(unittest.TestCase):
             ["audit", "/nonexistent/vector.toml",
              "--no-config", "--lang", "en"])
         self.assertEqual(code, 1)
-        self.assertIn("source: https://docs.fluentbit.io / "
-                      "https://vector.dev/docs/reference/"
-                      "configuration/", out)
+        self.assertIn(
+            "source: https://docs.fluentbit.io/manual/"
+            "administration/configuring-fluent-bit/classic-mode/"
+            "configuration-file / "
+            "https://vector.dev/docs/reference/configuration/", out)
         code, out, _ = run_cli(
             ["audit", "/nonexistent/vector.toml", "--no-config",
              "--lang", "en", "--json"])
@@ -1206,8 +1217,10 @@ class TestEnglishCatalog(unittest.TestCase):
         self.assertEqual(code, 1)
         rules = _json.loads(out)["runs"][0]["tool"]["driver"]["rules"]
         g002_rule = [r for r in rules if r["id"] == "G002"][0]
-        self.assertEqual(g002_rule["helpUri"],
-                         "https://docs.fluentbit.io")
+        self.assertEqual(
+            g002_rule["helpUri"],
+            "https://docs.fluentbit.io/manual/administration/"
+            "configuring-fluent-bit/classic-mode/configuration-file")
         self.assertIn("https://vector.dev/docs/reference/"
                       "configuration/",
                       g002_rule["help"]["markdown"])
