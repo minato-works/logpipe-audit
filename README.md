@@ -112,9 +112,10 @@ GitHub Action:
   with:
     paths: config/vector.yaml
     fail-on: high
+    lang: ja
 ```
 
-Action の `lang` 入力（未指定ならランナーのロケールに従う。`ja` / `en` で固定）も使える。CLI も `--lang` 未指定時はロケール環境変数（LC_ALL / LC_MESSAGES / LANG）に従い、日本語ロケールまたは未設定なら日本語、それ以外は英語になる。
+Action の `lang` 入力でレポート言語を固定できる（上の例は `ja`）。CLI の `--lang` も同様。なお、ロケール環境変数（LC_ALL / LC_MESSAGES / LANG）に従う自動判定は未リリース（`main` のみ）で、v0.2.0 では未指定だと日本語になるため、英語が要る場合は `--lang en` / `lang: en` を明示すること。
 Action はランナーの `python3` 3.11+ が必要（無い self-hosted では
 `actions/setup-python` を足す）。`paths` は空白区切りのため空白入り
 パスは不可。`@v0` は最新 0.x に追随する浮動タグで、ルール変更を

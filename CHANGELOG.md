@@ -10,6 +10,13 @@ Fluent Bit 5.2.2 binaries.
 
 ### Documentation
 
+- README (Japanese and English) now clarifies that the
+  locale-following report language is unreleased (`main`
+  only): v0.2.0 defaults to Japanese unless `--lang en` /
+  `lang: en` is set, and the Japanese GitHub Action example
+  pins `lang: ja` so it stays Japanese on any runner locale
+  and across that change.
+
 - README (Japanese and English) now states up front, in the
   symptom sections and known limitations, that near-miss
   field-name detection compares against fields assigned
