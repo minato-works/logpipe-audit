@@ -94,6 +94,14 @@ Fluent Bit 5.2.2 binaries.
 
 ### Documentation
 
+- The English README now carries the Differentiation section the
+  Japanese README already had (how this differs from
+  `vector validate` / `fluent-bit --dry-run` and from
+  pipeline-replacement platforms). README.en.md is the PyPI long
+  description, so English visitors previously never saw it; the
+  section reaches PyPI with the next release and is already on
+  GitHub `main`.
+
 - English README in-repo links (LICENSE, Japanese
   README, CHANGELOG) are absolute GitHub URLs:
   README.en.md is the PyPI long description and PyPI

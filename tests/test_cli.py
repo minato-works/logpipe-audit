@@ -304,6 +304,21 @@ class DiscoverabilityDocsTest(unittest.TestCase):
         self.assertIn("never sends your", sec)
         self.assertIn("redact", sec.lower())
 
+    def test_differentiation_section_in_both_languages(self):
+        # The Japanese README had a differentiation section that the
+        # English README (also the PyPI long description) lacked
+        # until 2026-12-30, so English visitors never saw how this
+        # differs from validate/--dry-run or pipeline platforms.
+        en = (ROOT / "README.en.md").read_text(encoding="utf-8")
+        ja = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Differentiation", en)
+        self.assertLess(en.index("## Differentiation"),
+                        en.index("## Known limitations"))
+        self.assertIn("Cribl", en)
+        self.assertIn("## \u5dee\u5225\u5316", ja)
+        self.assertLess(ja.index("## \u5dee\u5225\u5316"),
+                        ja.index("## \u65e2\u77e5\u306e\u9650\u754c"))
+
     def test_english_readme_links_absolute_for_pypi(self):
         # README.en.md is the PyPI long description and PyPI does not
         # rewrite relative links: ](README.md) resolved to

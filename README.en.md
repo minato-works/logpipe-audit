@@ -1354,6 +1354,28 @@ ignored by default on both versions and, on 5.2+, honoured only with
 an explicit per-output `throttle On` (measured on all four outputs).
 The finding text changes with the output and with `throttle`.
 
+## Differentiation
+
+- `vector validate` / `fluent-bit --dry-run` are the first line of
+  defence: they check that a config loads and is well-formed (Vector
+  also checks topology and sink health). Whether a valid config
+  protects logs during an outage is outside their design scope, and
+  that is the gap this tool fills. It detects known silent-loss
+  patterns; it does not prove that nothing will be lost. A route
+  with no destination draws no warning at all in Fluent Bit, and
+  only a warning with exit code 0 in Vector, so CI passes
+  (measured 2026-12-22). logpipe-audit reports it as high and fails CI.
+  In short, it audits operational semantics -- whether a correctly
+  running config silently discards logs when something fails --
+  and its core is surfacing default-value traps (unset does not
+  mean safe).
+- Platforms such as Cribl / Bindplane replace the pipeline itself.
+  logpipe-audit keeps your existing Vector / Fluent Bit and audits only
+  the configuration: adoption cost and migration risk are orders
+  of magnitude smaller, and in return it does no runtime control.
+- It is a local CLI that sends no configuration anywhere, so it
+  can be tried on sensitive configs.
+
 ## Known limitations (honestly)
 
 - Component-level parsing (Vector TOML via `tomllib`, JSON via `json`,
