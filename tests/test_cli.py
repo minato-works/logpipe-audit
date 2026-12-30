@@ -1431,3 +1431,55 @@ class DefaultLangTest(unittest.TestCase):
         code, out, _ = run_cli(["audit", cfg], env={})
         self.assertEqual(code, 1)
         self.assertNotIn("acknowledgements disabled", out)
+
+
+class TestHostileInputRobustness(unittest.TestCase):
+    """CI runs this on other people's configs: pathological YAML must
+    finish promptly, never traceback, and never report unaudited
+    input as clean. Measured 2026-12-30 (all cases < 1s)."""
+
+    def audit_text(self, name, text):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / name
+            p.write_text(text)
+            return run_cli(["audit", str(p), "--no-config"])
+
+    def test_nested_anchor_aliases_do_not_expand_exponentially(self):
+        lines = ["x0: &x0 [in, in, in, in, in, in, in, in, in]"]
+        for i in range(1, 8):
+            lines.append("x%d: &x%d [%s]" % (i, i, ", ".join(["*x%d" % (i - 1)] * 9)))
+        lines += ["sources:", "  in:", "    type: demo_logs",
+                  "sinks:", "  out:", "    type: blackhole",
+                  "    inputs: *x7"]
+        code, out, err = self.audit_text("anchor.yaml", "\n".join(lines))
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(code, 0)
+        self.assertIn("V012", out)
+
+    def test_cyclic_anchor_reference_terminates(self):
+        text = ("a: &a\n  self: *a\n"
+                "sources:\n  in:\n    type: demo_logs\n"
+                "sinks:\n  out:\n    type: blackhole\n"
+                "    inputs: [in]\n")
+        code, out, err = self.audit_text("cycle.yaml", text)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(code, 0)
+        self.assertIn("V012", out)
+
+    def test_deeply_nested_input_is_unaudited_failure_not_clean(self):
+        code, out, err = self.audit_text(
+            "deep.yaml", "x: " + "[" * 5000 + "]" * 5000 + "\n")
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(code, 1)
+        self.assertIn("G001", out)
+
+    def test_many_components_complete(self):
+        lines = ["sources:", "  in:", "    type: demo_logs", "sinks:"]
+        for i in range(300):
+            lines += ["  s%d:" % i, "    type: blackhole",
+                      "    inputs: [in]"]
+        code, out, err = self.audit_text("big.yaml", "\n".join(lines))
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(code, 0)
+        self.assertIn("V012", out)
