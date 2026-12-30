@@ -62,6 +62,9 @@ class TestSafeExamples(unittest.TestCase):
         self.assertEqual(kind, "fluent-bit")
         self.assertFalse([f for f in findings if f.severity in ("high", "medium")],
                          [f.rule for f in findings])
+        # Pin the exact remaining set so the example header comment
+        # (F009 low, F005/F016 info) cannot drift from reality.
+        self.assertEqual({f.rule for f in findings}, {"F005", "F009", "F016"})
 
 
 class TestRegressions(unittest.TestCase):
