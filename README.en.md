@@ -164,12 +164,13 @@ repos:
 ```
 
 pre-commit only passes staged files matching the hook's `files`
-pattern (names containing `vector` or `fluent-bit`), so split
-configs with other names are silently skipped and an
-include-spanning audit can differ from auditing the whole set.
+pattern (file names containing `vector` or `fluent-bit`, or config
+files directly under a `vector/` / `fluent-bit/` directory), so
+split configs with other names or layouts are silently skipped and
+an include-spanning audit can differ from auditing the whole set.
 Override `files:` in your `.pre-commit-config.yaml` if your config
-names differ, and keep the full-set audit in CI. Python 3.11+ is
-required.
+names or layout differ, and keep the full-set audit in CI.
+Python 3.11+ is required.
 
 MegaLinter: add the plugin descriptor (it installs the pinned PyPI
 release and audits the matched files as one merged configuration):

@@ -5,4 +5,4 @@
   language: python
   require_serial: true
   types: [file]
-  files: '(?i)(vector|fluent[-_]?bit)[^/]*\.(ya?ml|toml|json|conf)$'
+  files: '(?i)((^|/)[^/]*(vector|fluent[-_]?bit)[^/]*\.(ya?ml|toml|json|conf)$|(^|/)(vector|fluent[-_]?bit)[^/]*/[^/]*\.(ya?ml|toml|json|conf)$)'

@@ -10,6 +10,18 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- The pre-commit hook's `files` pattern now also matches config
+  files directly under a `vector/` / `fluent-bit/` directory
+  (e.g. `vector/config.toml`, `fluent-bit/main.conf`), not only
+  file names containing `vector` / `fluent-bit`. Measured
+  2026-12-30 with the README's own `rev: v0.2.0` setup: safe
+  configs passed and risky Vector / Fluent Bit configs failed as
+  expected, but a risky config in a directory layout was silently
+  skipped (`(no files to check)`, exit 0) -- the exact silent
+  unaudited state this tool exists to prevent. Deeper paths such
+  as Helm templates under `fluent-bit/templates/` still do not
+  match. Pinned by `tests/test_precommit_hook.py`.
+
 - README GitHub Action examples now use Node 24 majors
   (`actions/checkout@v7`, `github/codeql-action/upload-sarif@v4`)
   instead of the Node 20 lines (`checkout@v4`, `upload-sarif@v3`),

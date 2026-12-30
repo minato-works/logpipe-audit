@@ -138,11 +138,13 @@ repos:
       - id: logpipe-audit
 ```
 
-pre-commit は hook の `files` パターン（名前に `vector` / `fluent-bit`
-を含むもの）に一致するステージ済みファイルしか渡さないため、別名の
-分割設定は無言で対象外になり、include 跨ぎの監査が全体監査とずれ得る。
-名前が違う場合は `.pre-commit-config.yaml` で `files:` を上書きし、
-全体監査は CI に残すこと。Python 3.11+ が必要。
+pre-commit は hook の `files` パターン（ファイル名に `vector` /
+`fluent-bit` を含むもの、または `vector/` / `fluent-bit/`
+ディレクトリ直下の設定ファイル）に一致するステージ済みファイルしか
+渡さないため、それ以外の名前・配置の分割設定は無言で対象外になり、
+include 跨ぎの監査が全体監査とずれ得る。名前・配置が違う場合は
+`.pre-commit-config.yaml` で `files:` を上書きし、全体監査は CI に
+残すこと。Python 3.11+ が必要。
 
 MegaLinter: プラグイン descriptor を追加する（固定版 PyPI パッケージを
 入れ、一致ファイルを1つのマージ済み設定として監査する）:
