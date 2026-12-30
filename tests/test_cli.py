@@ -332,6 +332,57 @@ class DiscoverabilityDocsTest(unittest.TestCase):
             "](https://github.com/minato-works/logpipe-audit"
             "/blob/main/LICENSE)", en)
 
+    def test_readme_flags_exist_in_cli_help(self):
+        # Every --flag the READMEs tell a visitor to type must exist
+        # in the CLI help; a renamed flag would strand announcement
+        # arrivals at a usage error. Vector's --config-dir and
+        # Fluent Bit's --dry-run are the tools' own flags mentioned
+        # in prose, not ours (measured 2026-12-30: those two are the
+        # only README flags absent from our help, in both languages
+        # and both trees).
+        import re
+        help_text = ""
+        for argv in (["--help"], ["audit", "--help"],
+                     ["tolerance", "--help"], ["rules", "--help"]):
+            code, out, _ = run_cli(argv)
+            self.assertEqual(code, 0, argv)
+            help_text += out
+        help_flags = set(re.findall(r"--[a-z][a-z0-9-]*", help_text))
+        foreign = {"--config-dir", "--dry-run"}
+        for name in ("README.md", "README.en.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            readme_flags = set(re.findall(r"--[a-z][a-z0-9-]*", text))
+            self.assertEqual(readme_flags - help_flags - foreign,
+                             set(), name)
+
+    def test_readme_suppression_example_works_verbatim(self):
+        # The suppression example in README.en.md is the first thing
+        # a new user copies when a finding is intentional. Copied
+        # verbatim it must suppress the F016 info finding on the
+        # safe Fluent Bit example (component "OUTPUT http" matching
+        # "OUTPUT http (Match *)") without a stale-suppression
+        # warning (measured 2026-12-30, both trees).
+        import re
+        import tempfile
+        import textwrap
+        en = (ROOT / "README.en.md").read_text(encoding="utf-8")
+        m = re.search(r"```yaml\n([ ]*suppressions:\n(?:[ ]+.*\n)*?)"
+                      r"[ ]*```", en)
+        self.assertIsNotNone(m)
+        block = textwrap.dedent(m.group(1))
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "suppressions.yaml"
+            cfg.write_text(block, encoding="utf-8")
+            code, out, err = run_cli(
+                ["audit", str(EXAMPLES / "fluent-bit-safe.conf"),
+                 "--config", str(cfg), "--show-suppressed",
+                 "--lang", "en"])
+        self.assertEqual(code, 0)
+        self.assertIn("suppressed: 1", out)
+        self.assertIn("[SUPPRESSED] F016", out)
+        self.assertNotIn("matched no finding", err)
+
+
 
 
 class TestMergedConfigIntegrity(unittest.TestCase):
