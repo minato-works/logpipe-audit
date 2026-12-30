@@ -190,12 +190,9 @@ class TestCliContract(unittest.TestCase):
 class TestMegaLinterDescriptor(unittest.TestCase):
     """MegaLinter external-plugin descriptor contract.
 
-    The descriptor ships before PyPI publication with its install
-    blocks commented out (MegaLinter executes install RUN lines
-    without checking `disabled`, so an active install of an
-    unpublished package would break for anyone referencing it).
-    These tests pin the CLI shape, the content markers and the
-    commented version pins so activation is a mechanical uncomment.
+    logpipe-audit is published on PyPI, so the install blocks are
+    active; these tests pin the CLI shape, the content markers and
+    the version pins so a release cannot ship a stale pin.
     """
 
     DESCRIPTOR = (ROOT / "mega-linter-plugin-logpipe-audit"
@@ -268,6 +265,20 @@ class ActionLangInputTest(unittest.TestCase):
         self.assertIn("lang_args", action)
         self.assertIn("--lang", action)
         self.assertIn("inputs.lang", action)
+
+    def test_action_inputs_via_env_not_shell_interpolation(self):
+        # Inputs must reach the shell through env, never through
+        # ${{ inputs.* }} interpolation inside the run block: a value
+        # like $(touch x) in paths would otherwise execute on the
+        # runner. Measured 2026-12-30: env + unquoted expansion
+        # word-splits/globs but does not re-evaluate substitutions,
+        # and unmatched globs / empty dirs fail as G002, never clean.
+        action = (ROOT / "action.yml").read_text(encoding="utf-8")
+        env_part, _, run_part = action.partition("run: |")
+        self.assertTrue(run_part)
+        self.assertNotIn("${{ inputs", run_part)
+        for name in ("paths", "fail-on", "kind", "lang"):
+            self.assertIn("${{ inputs.%s }}" % name, env_part)
 
 
 class DiscoverabilityDocsTest(unittest.TestCase):
