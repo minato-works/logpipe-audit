@@ -349,8 +349,15 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
         # 1 (not invented precision, same as SARIF) and the component
         # rides in the message. One finding per line, always.
         sev_char = {"high": "e", "medium": "w", "low": "i", "info": "n"}
-        uri = args.config[0] if args.config else "config"
+        # Fallback anchor is the first expanded file, not the
+        # directory/glob argument as given: a directory uri maps
+        # to no committed file in code scanning / reviewdog.
+        expanded = expand_config_paths(args.config)[0]
+        default_uri = (str(expanded[0]) if expanded
+                       else args.config[0] if args.config
+                       else "config")
         for f in findings:
+            uri = getattr(f, "file", "") or default_uri
             where = f" ({f.component})" if f.component else ""
             if getattr(args, "lang", "ja") == "en":
                 msg = f"[{f.rule}]{where} {f.title_en}"
@@ -361,7 +368,10 @@ def _emit_audit_report(args, kind, findings, suppressed, sup_warnings, fmt):
             msg = " ".join(msg.split())
             print(f"{uri}:1:1: {sev_char[f.severity]}: {msg}")
     elif fmt == "sarif":
-        print(json.dumps(to_sarif(findings, args.config, kind),
+        expanded = [str(p) for p in
+                    expand_config_paths(args.config)[0]]
+        print(json.dumps(to_sarif(findings,
+                                  expanded or args.config, kind),
                          ensure_ascii=False, indent=2))
     elif fmt == "json":
         print(json.dumps({

@@ -1670,6 +1670,33 @@ class TestSarif(unittest.TestCase):
             driver["informationUri"],
             "https://github.com/minato-works/logpipe-audit")
 
+    def test_sarif_mixed_files_anchor_to_originating_file(self):
+        # Regression (2026-12-30): a mixed Vector + Fluent Bit audit
+        # anchored every SARIF result (and errorformat line) to the
+        # first argument, so GitHub code scanning alerts for the
+        # second file pointed at the wrong file; a directory audit
+        # anchored to the directory itself.
+        from logpipe_audit.sarif import to_sarif
+        vec = str(EXAMPLES / "vector-risky.toml")
+        flu = str(EXAMPLES / "fluent-bit-risky.conf")
+        kind, findings = audit_files([vec, flu])
+        self.assertEqual(kind, "mixed")
+        self.assertTrue(findings)
+        self.assertTrue(all(f.file in (vec, flu) for f in findings))
+        log = to_sarif(findings, [vec, flu], kind)
+        uris = {r["locations"][0]["physicalLocation"]
+                ["artifactLocation"]["uri"]
+                for r in log["runs"][0]["results"]}
+        self.assertTrue(any(u.endswith("vector-risky.toml")
+                            for u in uris))
+        self.assertTrue(any(u.endswith("fluent-bit-risky.conf")
+                            for u in uris))
+        # Same rule+component in two files must not share a
+        # fingerprint now that the uri differs per finding.
+        fps = [r["partialFingerprints"]["logpipe-audit/v1"]
+               for r in log["runs"][0]["results"]]
+        self.assertEqual(len(fps), len(findings))
+
     def test_sarif_empty_findings(self):
         from logpipe_audit.sarif import to_sarif
         log = to_sarif([], ["safe.toml"], "vector")

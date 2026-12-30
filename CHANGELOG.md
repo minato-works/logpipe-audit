@@ -10,6 +10,20 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- SARIF and errorformat results now anchor to the config file each
+  finding came from. Previously every result pointed at the first
+  command-line argument, so a mixed Vector + Fluent Bit audit sent
+  GitHub code scanning alerts for the second file to the wrong
+  file, and a directory audit anchored all alerts to the directory
+  itself (measured 2026-12-30; SARIF output itself validated
+  against the official 2.1.0 schema with zero errors). Findings
+  now carry their originating file where determinable (single-file
+  and mixed-kind audits, Vector/Fluent Bit multi-file component
+  prefixes, duplicate-component and unknown-file G002), and the
+  fallback anchor is the first expanded file instead of the
+  directory/glob argument. JSON findings gain a `file` field when
+  attributed.
+
 - The pre-commit hook no longer silently skips symlinked
   configs. identify tags a symlink as only `symlink` (not
   `file`), so the manifest's `types: [file]` made pre-commit

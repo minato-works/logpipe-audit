@@ -117,16 +117,19 @@ def _rule_metadata(findings) -> list[dict]:
 def to_sarif(findings, files, kind: str = "") -> dict:
     """Build a SARIF 2.1.0 log dict from audit findings.
 
-    `files` are the audited paths as given on the command line; the first
-    one anchors result locations (findings do not track which merged file
-    a component came from).
+    `files` are the audited paths as given on the command line. A
+    finding with a known originating file (Finding.file) anchors to
+    that file; the rest fall back to the first argument, since a
+    merged audit cannot always attribute a component to one file.
     """
-    uri = _normalize_uri(files[0]) if files else "config"
+    default_uri = _normalize_uri(files[0]) if files else "config"
     rules = _rule_metadata(findings)
     rule_index = {r["id"]: i for i, r in enumerate(rules)}
     seen: dict[str, int] = {}
     results = []
     for f in findings:
+        uri = (_normalize_uri(f.file) if getattr(f, "file", "")
+               else default_uri)
         message = (f"{f.title_en} — {f.why_en} fix: {f.fix_en}"
                    if f.why_en else
                    f"{f.title} — {f.detail} 修正: {f.fix}")

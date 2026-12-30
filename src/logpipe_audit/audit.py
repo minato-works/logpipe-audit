@@ -615,6 +615,11 @@ class Finding:
     applies_to: str = ""
     component: str = ""  # e.g. "sinks.risky", "OUTPUT http (Match risky.*)"
     detail_en: str = ""  # instance-specific English detail, appended to why_en
+    file: str = ""  # originating config file when determinable
+    # (single-file audit, mixed-kind group, Vector multi-file
+    # component prefix); "" when a merged audit cannot attribute
+    # it. SARIF/errorformat locations use it instead of anchoring
+    # every result to the first command-line argument.
 
     def _why_fix_en(self) -> tuple[str, str]:
         from .catalog import RULE_WHY_FIX_EN, RULE_WHY_FIX_EN_INFO
@@ -681,6 +686,8 @@ class Finding:
         d = asdict(self)
         if not d.get("detail_en"):
             d.pop("detail_en", None)
+        if not d.get("file"):
+            d.pop("file", None)
         d["title_en"] = self.title_en
         if self.why_en:
             d["why_en"] = self.why_en
@@ -27975,6 +27982,23 @@ def _unreferenced_script_findings(files, referenced, suffix,
 def audit_files(paths, kind: str | None = None,
                 stdin_bytes: bytes | None = None,
                 lang: str = "ja") -> tuple[str, list[Finding]]:
+    kind, findings = _audit_files_impl(paths, kind, stdin_bytes, lang)
+    files, _problems = expand_config_paths(paths, stdin_bytes, lang)
+    if len(files) == 1 and str(files[0]) != "-":
+        # One audited file (also the mixed-kind group recursion and
+        # a directory holding one config): every finding belongs
+        # to it, so SARIF/errorformat point at the real file
+        # instead of the directory or first argument. Fluent Bit
+        # include findings anchor to the including file, as before.
+        for f in findings:
+            if not f.file:
+                f.file = str(files[0])
+    return kind, findings
+
+
+def _audit_files_impl(paths, kind: str | None = None,
+                stdin_bytes: bytes | None = None,
+                lang: str = "ja") -> tuple[str, list[Finding]]:
     """Audit one or more config files (or directories) as one merged
     configuration, following Fluent Bit includes. Unresolved includes
     and unreadable inputs are G002 high findings, never a clean pass."""
@@ -28013,7 +28037,7 @@ def audit_files(paths, kind: str | None = None,
                     stdin_bytes=stdin_bytes, lang=lang)
                 findings += group_findings
             for path in unknown:
-                findings.append(_g002(
+                unknown_finding = _g002(
                     "異種混在入力で種別不明のファイルを監査できていない",
                     str(path) + " has no Vector / Fluent Bit markers, "
                     "so it could not be assigned to either config "
@@ -28023,7 +28047,9 @@ def audit_files(paths, kind: str | None = None,
                     "どちらの設定として監査すべきか決められない。"
                     "このファイルへの指摘は出ていない。",
                     "ファイル単体で --kind を明示して監査するか、"
-                    "監査対象から外す。", path.name))
+                    "監査対象から外す。", path.name)
+                unknown_finding.file = str(path)
+                findings.append(unknown_finding)
             return ("mixed" if len(groups) > 1
                     else next(iter(groups))), findings
     if kind is None:
@@ -28059,6 +28085,20 @@ def audit_files(paths, kind: str | None = None,
         else:
             findings += _audit_fluent_whole(
                 "\n".join(t for _, t, _via in collected))
+        if len(collected) > 1:
+            # Component labels carry the originating basename
+            # prefix (see _merge_fluent_components); map unique
+            # basenames back, leave ambiguous ones unattributed.
+            by_name: dict[str, str] = {}
+            for path, _text, _via in collected:
+                by_name[path.name] = ("" if path.name in by_name
+                                      else str(path))
+            for f in findings:
+                if f.file or not f.component:
+                    continue
+                name = f.component.split(": ", 1)[0]
+                if by_name.get(name):
+                    f.file = by_name[name]
         return kind, findings
 
     if kind == "vector":
@@ -28103,7 +28143,7 @@ def audit_files(paths, kind: str | None = None,
                     if c.kind in ("source", "transform", "sink"):
                         prev = seen_components.get(comp_name)
                         if prev is not None and prev[0] != str(path):
-                            findings.append(_g002(
+                            dup_finding = _g002(
                                 "コンポーネント名がファイル跨ぎで重複"
                                 "（Vector が読み込み拒否）",
                                 comp_name + " is defined in both "
@@ -28121,7 +28161,9 @@ def audit_files(paths, kind: str | None = None,
                                 "この設定はそのままでは起動しない。",
                                 "重複した定義を1つに統合するか、"
                                 "名前を分けてから再監査する。",
-                                c.label))
+                                c.label)
+                            dup_finding.file = str(path)
+                            findings.append(dup_finding)
                         seen_components.setdefault(comp_name, (str(path), path.name))
                     if multi:
                         c.label = path.name + ": " + c.label
@@ -28153,6 +28195,20 @@ def audit_files(paths, kind: str | None = None,
                     _wildcard_relaxed(t) for t in texts))
         elif not findings:
             findings += _audit_vector_whole("\n".join(texts))
+        if multi:
+            by_name: dict[str, str] = {}
+            for path in files:
+                # Same basename in two directories is ambiguous;
+                # leave those findings unattributed rather than
+                # pointing at the wrong file.
+                by_name[path.name] = ("" if path.name in by_name
+                                      else str(path))
+            for f in findings:
+                if f.file or not f.component:
+                    continue
+                name = f.component.split(": ", 1)[0]
+                if by_name.get(name):
+                    f.file = by_name[name]
         return kind, findings
 
     findings.append(_unknown_kind_finding("\n".join(texts)))
