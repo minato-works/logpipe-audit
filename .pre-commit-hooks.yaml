@@ -4,5 +4,10 @@
   entry: logpipe-audit audit
   language: python
   require_serial: true
-  types: [file]
+  # identify tags a symlink as only "symlink" (not "file"), so
+  # types: [file] silently skipped symlinked configs. types is
+  # ANDed with types_or, hence the empty list. The CLI follows
+  # the link; a broken link is G002, never a clean pass.
+  types: []
+  types_or: [file, symlink]
   files: '(?i)((^|/)[^/]*(vector|fluent[-_]?bit)[^/]*\.(ya?ml|toml|json|conf)$|(^|/)(vector|fluent[-_]?bit)[^/]*/[^/]*\.(ya?ml|toml|json|conf)$)'

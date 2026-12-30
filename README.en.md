@@ -170,6 +170,8 @@ split configs with other names or layouts are silently skipped and
 an include-spanning audit can differ from auditing the whole set.
 Override `files:` in your `.pre-commit-config.yaml` if your config
 names or layout differ, and keep the full-set audit in CI.
+Symlinked configs matching the pattern are audited through the
+link (a broken link is a G002 high finding, not a clean pass).
 Python 3.11+ is required.
 
 MegaLinter: add the plugin descriptor (it installs the pinned PyPI

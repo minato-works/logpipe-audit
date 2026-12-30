@@ -9,6 +9,13 @@ config file directly under a vector*/fluent-bit* directory as
 well as a matching file name. Deeper paths (e.g. Helm templates
 under fluent-bit/templates/) stay out: those are manifests, not
 configs, and auditing them would block commits spuriously.
+
+Also measured 2026-12-30: identify tags a symlinked config as
+only "symlink", so the manifest's types: [file] made pre-commit
+skip a risky symlinked vector.yaml entirely ("(no files to
+check)"). The manifest must admit both tags via types_or with
+an empty types list (types is ANDed with types_or); the CLI
+follows the link and reports a broken one as G002.
 """
 import pathlib
 import re
@@ -26,6 +33,24 @@ def hook_files_pattern():
             assert value.startswith("'") and value.endswith("'"), value
             return value[1:-1].replace("''", "'")
     raise AssertionError("no files: pattern in .pre-commit-hooks.yaml")
+
+
+def hook_types():
+    types = {}
+    for line in (ROOT / ".pre-commit-hooks.yaml").read_text(
+            encoding="utf-8").splitlines():
+        stripped = line.strip()
+        for key in ("types:", "types_or:"):
+            if stripped.startswith(key):
+                types[key[:-1]] = stripped[len(key):].strip()
+    return types
+
+
+class PreCommitTypesTest(unittest.TestCase):
+    def test_symlinked_configs_are_not_skipped(self):
+        self.assertEqual(
+            hook_types(),
+            {"types": "[]", "types_or": "[file, symlink]"})
 
 
 class PreCommitFilesPatternTest(unittest.TestCase):

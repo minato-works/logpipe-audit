@@ -10,6 +10,17 @@ Fluent Bit 5.2.2 binaries.
 
 ### Fixed
 
+- The pre-commit hook no longer silently skips symlinked
+  configs. identify tags a symlink as only `symlink` (not
+  `file`), so the manifest's `types: [file]` made pre-commit
+  report `(no files to check)` and exit 0 for a risky
+  symlinked `vector.yaml` (measured 2026-12-30 with
+  `pre-commit try-repo`). The manifest now uses
+  `types: []` with `types_or: [file, symlink]` (`types` is
+  ANDed with `types_or`); the CLI follows the link and a
+  broken link is a G002 high finding. Pinned by
+  `tests/test_precommit_hook.py`.
+
 - The pre-commit hook's `files` pattern now also matches config
   files directly under a `vector/` / `fluent-bit/` directory
   (e.g. `vector/config.toml`, `fluent-bit/main.conf`), not only
