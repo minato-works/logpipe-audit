@@ -8,6 +8,13 @@ Fluent Bit 5.2.2 binaries.
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-02
+
+Patch release before the public announcement: no new rules
+(513 + G001/G002, as in 0.2.0); fixes silent-skip paths in
+the pre-commit hook and other places where findings or
+citations could silently point at nothing.
+
 ### Fixed
 
 - SARIF and errorformat results now anchor to the config file each
@@ -99,22 +106,21 @@ Fluent Bit 5.2.2 binaries.
   `vector validate` / `fluent-bit --dry-run` and from
   pipeline-replacement platforms). README.en.md is the PyPI long
   description, so English visitors previously never saw it; the
-  section reaches PyPI with the next release and is already on
-  GitHub `main`.
+  section is on GitHub `main` and reaches PyPI with this
+  release.
 
 - English README in-repo links (LICENSE, Japanese
   README, CHANGELOG) are absolute GitHub URLs:
   README.en.md is the PyPI long description and PyPI
   does not rewrite relative links, so they 404ed on
-  the project page. The fix reaches PyPI with the
-  next release; GitHub rendering is unchanged.
+  the project page. The fix reaches PyPI with this
+  release; GitHub rendering is unchanged.
 
-- README (Japanese and English) now clarifies that the
-  locale-following report language is unreleased (`main`
-  only): v0.2.0 defaults to Japanese unless `--lang en` /
-  `lang: en` is set, and the Japanese GitHub Action example
-  pins `lang: ja` so it stays Japanese on any runner locale
-  and across that change.
+- README (Japanese and English) now describes the
+  locale-following report language shipped in this release
+  (see Changed below), and the Japanese GitHub Action
+  example pins `lang: ja` so it stays Japanese on any
+  runner locale.
 
 - README (Japanese and English) now states up front, in the
   symptom sections and known limitations, that near-miss

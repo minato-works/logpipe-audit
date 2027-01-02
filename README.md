@@ -6,7 +6,7 @@ Vector / Fluent Bit のログパイプライン設定を静的解析し、エラ
 「サイレントロス」のリスクを、重大度・理由・修正方法・出典つきで指摘する監査CLI。
 設定ファイルは外部送信せず、ローカルで完結する。[English](README.en.md)
 
-> 状態: alpha（v0.2.0、513ルール＋G001/G002）。ルールは公式
+> 状態: alpha（v0.2.1、513ルール＋G001/G002）。ルールは公式
 > ドキュメントと実バイナリ（Vector 0.64.0 / Fluent Bit 5.2.2）での
 > 実測に基づく。`main` が PyPI 版より新しい場合は、未リリース分が
 > [CHANGELOG.md](CHANGELOG.md) に一覧されている。
@@ -115,14 +115,14 @@ GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: minato-works/logpipe-audit@v0.2.0
+- uses: minato-works/logpipe-audit@v0.2.1
   with:
     paths: config/vector.yaml
     fail-on: high
     lang: ja
 ```
 
-Action の `lang` 入力でレポート言語を固定できる（上の例は `ja`）。CLI の `--lang` も同様。なお、ロケール環境変数（LC_ALL / LC_MESSAGES / LANG）に従う自動判定は未リリース（`main` のみ）で、v0.2.0 では未指定だと日本語になるため、英語が要る場合は `--lang en` / `lang: en` を明示すること。
+Action の `lang` 入力でレポート言語を固定できる（上の例は `ja`）。CLI の `--lang` も同様。なお、ロケール環境変数（LC_ALL / LC_MESSAGES / LANG）に従う自動判定は v0.2.1 から有効で、未指定だとロケールに従う（日本語ロケールまたは未設定なら日本語、それ以外は英語）。言語を固定したい場合は `--lang en` / `lang: en` のように明示すること。
 Action はランナーの `python3` 3.11+ が必要（無い self-hosted では
 `actions/setup-python` を足す）。`paths` は空白区切りのため空白入り
 パスは不可。`@v0` は最新 0.x に追随する浮動タグで、ルール変更を
@@ -133,7 +133,7 @@ pre-commit:
 ```yaml
 repos:
   - repo: https://github.com/minato-works/logpipe-audit
-    rev: v0.2.0
+    rev: v0.2.1
     hooks:
       - id: logpipe-audit
 ```

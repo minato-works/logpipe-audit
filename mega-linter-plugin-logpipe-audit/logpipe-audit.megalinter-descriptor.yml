@@ -86,12 +86,12 @@ linters:
       - "logpipe-audit audit --format sarif --output report.sarif -- vector.toml fluent-bit.conf"
     install:
       dockerfile:
-        - RUN pip install --no-cache-dir "logpipe-audit==0.2.0"
+        - RUN pip install --no-cache-dir "logpipe-audit==0.2.1"
     native_install:
       method: pip
-      version: "0.2.0"
+      version: "0.2.1"
       packages:
-        - "logpipe-audit==0.2.0"
+        - "logpipe-audit==0.2.1"
       requires:
         - runtime: python
           version: ">=3.11"

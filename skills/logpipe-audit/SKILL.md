@@ -28,8 +28,9 @@ logpipe-audit audit --lang en --json vector.yaml   # machine-readable
 logpipe-audit audit --lang en --sarif vector.yaml  # CI / code scanning
 ```
 
-Always pass `--lang en` for English findings: the v0.2.0 release
-defaults to Japanese unless `--lang` is given. Prefer `--json`
+Always pass `--lang en` for English findings: since v0.2.1 the
+report language follows the locale environment when `--lang` is
+omitted, so pin it explicitly for deterministic output. Prefer `--json`
 when you need to parse findings programmatically.
 
 Exit code 1 means a finding at or above `--fail-on`

@@ -7,7 +7,7 @@ pipeline configurations and reports "silent loss" risks — ways logs can
 disappear without any error — with severity, reason, fix, and a source for
 every rule. Config files never leave your machine. [Japanese](https://github.com/minato-works/logpipe-audit/blob/main/README.md)
 
-> Status: alpha (v0.2.0, 513 rules + G001/G002). Rules are grounded
+> Status: alpha (v0.2.1, 513 rules + G001/G002). Rules are grounded
 > in official documentation and in measurements against the real
 > Vector 0.64.0 / Fluent Bit 5.2.2 binaries. When `main` is ahead of
 > the PyPI release, [CHANGELOG.md](https://github.com/minato-works/logpipe-audit/blob/main/CHANGELOG.md) lists what is not
@@ -102,9 +102,8 @@ copy or symlink that directory into your agent's skills folder and
 it will know when to run the audit and how to report findings.
 
 Sample output (`audit --lang en examples/vector-risky.toml`,
-excerpt; in v0.2.0 the report is Japanese unless you pass
-`--lang en` — following your locale environment automatically
-is on `main`, not yet released):
+excerpt; since v0.2.1 the report language follows your locale
+environment automatically — pass `--lang en` to pin English):
 
 ```text
 logpipe-audit audit: examples/vector-risky.toml (kind=vector)
@@ -139,7 +138,7 @@ GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: minato-works/logpipe-audit@v0.2.0
+- uses: minato-works/logpipe-audit@v0.2.1
   with:
     paths: config/vector.yaml
     fail-on: high
@@ -158,7 +157,7 @@ pre-commit:
 ```yaml
 repos:
   - repo: https://github.com/minato-works/logpipe-audit
-    rev: v0.2.0
+    rev: v0.2.1
     hooks:
       - id: logpipe-audit
 ```
